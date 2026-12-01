@@ -2,40 +2,57 @@
 
 The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, canvas overlays). It is not the design system for the things you design on the canvas — that lives per project in `.canvas/system/`.
 
-- **Source:** extracted from paper-mirror's `web/style.css` (MIT), the UI of Paper Mirror.
-- **Change:** made strictly **monochrome**. Every hue is removed (no blue, green, amber, red). Hierarchy comes from lightness, weight, size, opacity and shape only.
-- **Theme:** dark only, permanently.
+- **Sources:**
+  - **Look and materials:** paper-mirror's `web/style.css` (MIT).
+  - **Control structure and interaction model:** DialKit by Josh Puckett (MIT) — filled rows with the label inside, scrub-to-change, click-to-type, its keyboard behavior.
+  - **Editor-grade control ideas:** darkroom.engineering's DialKit fork demo (scaena.darkroom.engineering) — fields rows, per-channel color fields, anchor grid, reset-when-changed, dashed nested dividers, pointer-vs-keyboard focus. Ideas only (no license found), re-implemented in our own code.
+- **Strictly monochrome.** No hue anywhere in the UI chrome.
+- **Minimal.** Proper interaction and working behavior; motion only where it explains a change.
+- **Dark only, permanently.**
 - **Implementation:** `packages/ui/tokens.css` (§12) + CSS Modules on Base UI primitives.
+- Research behind this file: [docs/research/11-dialkit-scaena-components.md](docs/research/11-dialkit-scaena-components.md).
 
 ---
 
 ## 1. Principles
 
 1. **Quiet chrome, loud canvas.** The UI is near-black and low-contrast at rest so your designs are the brightest thing on screen.
-2. **Monochrome only.** State is shown with lightness, fill, weight, icon shape and motion, never hue. The only "color" in the app is whatever you put on the canvas.
-3. **Elevated, not floating.** Surfaces separate with a 1px hairline, not drop shadows. Only modal dialogs cast a shadow.
-4. **Glass for things that float over the canvas** (tool pill, menus, tooltips), solid surfaces for docked panels.
-5. **Fast, small, precise motion.** Things grow out of what opened them and leave faster than they arrive.
+2. **Monochrome only.** State is shown with lightness, fill, weight and icon shape, never hue. The only color in the app is whatever you put on the canvas.
+3. **Elevated, not floating.** Surfaces separate with a 1px line, not drop shadows. Only modal dialogs cast a shadow.
+4. **Glass only for things that float over the canvas** (tool pill, menus/tooltips over the canvas). Docked panels are solid.
+5. **Instant by default.** Animate only to explain a change you would otherwise miss: one property, ≤120ms, no scale, no blur, no springs, nothing looping. Exits are instant.
 6. **Nothing jumps.** Labels and icons that swap share one grid cell, so widths never change.
-7. **Respect preferences:** reduced motion and reduced transparency are first-class.
+7. **Every control is a row.** Inspector controls are 28px filled rows with the label inside, values in tabular numbers, drag to scrub, click to type.
+8. **Keyboard-complete.** Every control works without a mouse; focus rings appear for keyboard focus only.
 
 ---
 
-## 2. Extraction map (paper-mirror → monochrome)
+## 2. Extraction map
+
+### 2.1 paper-mirror → monochrome
 
 | paper-mirror value | Role there | Canvas Studio value |
 |---|---|---|
-| `#020202` + grain | page background | `--bg-0` `#020202` (kept) |
+| `#020202` + grain | page background | `--bg-0` `#020202` (grain now static, off by default) |
 | `#eceeec` | body text (green tint) | `--fg` `#fafafa` |
 | `#a3a89f` `--muted` | muted text (green tint) | `--fg-muted` `#a3a3a3` |
-| `#7ed5a1` `--accent` | success / live | removed → `--fg` + solid dot / check icon |
+| `#7ed5a1` `--accent` | success / live | removed → solid `--fg` dot / check icon |
 | `#2563eb` `--focus` | focus ring (blue) | `--focus` `rgb(255 255 255 / 90%)` |
-| `#fbbf24`, `#e0af57` | waiting / warning (amber) | removed → pulsing `--fg-subtle` dot + icon |
+| `#fbbf24`, `#e0af57` | waiting / warning (amber) | removed → hollow ring / warning icon |
 | `#f0b1a8` | error text (red) | removed → `--fg` + filled alert icon + text |
 | `#222620`, `#f3f5f1`, `#e1e5df`, `#101110`, `#222322` | tinted button/dialog colors | `--inverse-fg`, `--inverse-bg`, `--fg-2`, `--surface-1`, `--surface-2` |
-| `rgb(32 33 32 / 80%)` `--surface` | badge surface | `--glass` |
 | `saturate(160%)` in glass filter | glass | `saturate(100%)` so colorful frames behind don't tint the UI |
-| `#171717`, `#262626`, `#a3a3a3`, `#d4d4d4`, `#e5e5e5`, `#fafafa`, `#737373`, `#525252`, `#8f8f8f` | neutral scale | kept as-is |
+| `#171717`, `#262626`, `#a3a3a3`, `#d4d4d4`, `#e5e5e5`, `#fafafa`, `#737373`, `#525252`, `#8f8f8f` | neutral scale | kept |
+
+### 2.2 DialKit → monochrome
+
+| DialKit value | Role there | Canvas Studio value |
+|---|---|---|
+| `#ff3b30` | preset delete hover | `--fg` + filled trash icon |
+| `#ef7777` | invalid color value | `--fg` text, 1px `--fg` underline, `aria-invalid`, `circle-alert` icon |
+| 36px rows, 13px text | control density | 28px rows (`--row-h`), 12px text |
+| rows rest fill 5% white | control fill | `--fill-control` 4% |
+| springs, rubber band, sliding pill | motion | removed (see §7) |
 
 ---
 
@@ -63,28 +80,31 @@ The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, 
 
 | Token | Value | Use |
 |---|---|---|
-| `--bg-0` | `#020202` | app background behind everything (+ grain) |
+| `--bg-0` | `#020202` | app background behind everything |
 | `--bg-canvas` | `#0a0a0a` | infinite canvas |
-| `--surface-1` | `#171717` | docked panels, menus, cards, tooltips (solid) |
-| `--surface-2` | `#222222` | dialogs |
-| `--hairline` | `#262626` | panel borders, dividers, card inset ring |
-| `--line` | `rgb(255 255 255 / 8%)` | hairlines on glass |
-| `--line-strong` | `rgb(255 255 255 / 16%)` | kbd chips, input borders |
-| `--fill-hover` | `rgb(255 255 255 / 5%)` | row hover |
+| `--surface-1` | `#171717` | docked panels, menus, cards |
+| `--surface-2` | `#222222` | dialogs, tooltips |
+| `--hairline` | `#262626` | panel edges |
+| `--line` | `rgb(255 255 255 / 8%)` | hairlines on glass, grids |
+| `--line-strong` | `rgb(255 255 255 / 16%)` | kbd chips, ticks, swatch hover ring |
+| `--divider` | `rgb(255 255 255 / 6%)` | section dividers inside panels |
+| `--fill-control` | `rgb(255 255 255 / 4%)` | control rows at rest |
+| `--fill-hover` | `rgb(255 255 255 / 7%)` | row/control hover, focus-within, edit box |
 | `--fill-hover-2` | `rgb(255 255 255 / 8%)` | icon-button hover |
-| `--fill-active` | `rgb(255 255 255 / 10%)` | pressed / open state |
-| `--fill-selected` | `rgb(255 255 255 / 11%)` | selected segment thumb, selected row |
-| `--fg` | `#fafafa` | primary text, titles, active icons |
-| `--fg-2` | `#e5e5e5` | menu text, row labels |
+| `--fill-active` | `rgb(255 255 255 / 10%)` | pressed state, slider value fill at rest, switch track off |
+| `--fill-selected` | `rgb(255 255 255 / 11%)` | selected segment, selected option, anchor cell |
+| `--fill-track-active` | `rgb(255 255 255 / 16%)` | slider fill while hovered/dragged/focused |
+| `--fg` | `#fafafa` | primary text, active values, active icons |
+| `--fg-2` | `#e5e5e5` | menu text, values at rest |
 | `--fg-3` | `#d4d4d4` | highlighted secondary, checked icons |
-| `--fg-muted` | `#a3a3a3` | secondary text, descriptions |
+| `--fg-muted` | `#a3a3a3` | control labels, secondary text |
 | `--fg-icon` | `#8f8f8f` | idle icons on glass |
-| `--fg-subtle` | `#737373` | idle icons, trailing hints (**not for body text**) |
-| `--fg-faint` | `#525252` | underlines, disabled, decorative only |
-| `--inverse-bg` | `#ffffff` | primary button, chips |
-| `--inverse-fg` | `#0a0a0a` | text on inverse |
-| `--focus` | `rgb(255 255 255 / 90%)` | focus ring |
-| `--glass` | `rgb(23 23 23 / 72%)` | floating toolbar, menus, tooltips |
+| `--fg-subtle` | `#737373` | units, placeholders, axis letters, idle small icons (**not body text**) |
+| `--fg-faint` | `#525252` | disabled, decorative, anchor dots at rest |
+| `--inverse-bg` | `#ffffff` | primary button, switch on, chips |
+| `--inverse-fg` | `#0a0a0a` | text/thumb on inverse |
+| `--focus` | `rgb(255 255 255 / 90%)` | keyboard focus ring |
+| `--glass` | `rgb(23 23 23 / 72%)` | floating tool pill, menus over the canvas |
 | `--glass-filter` | `blur(32px) saturate(100%) brightness(0.4)` | backdrop for glass |
 | `--backdrop` | `rgb(0 0 0 / 55%)` | modal backdrop |
 
@@ -97,77 +117,76 @@ The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, 
 | `#d4d4d4` `--fg-3` | 12.1 : 1 | 13.4 : 1 | all text |
 | `#a3a3a3` `--fg-muted` | 7.1 : 1 | 7.8 : 1 | all text |
 | `#8f8f8f` `--fg-icon` | 5.6 : 1 | 6.1 : 1 | text ≥ 12px, icons |
-| `#737373` `--fg-subtle` | 3.8 : 1 | 4.2 : 1 | icons, large text, hints only |
+| `#737373` `--fg-subtle` | 3.8 : 1 | 4.2 : 1 | icons, units, hints only |
 | `#525252` `--fg-faint` | 2.3 : 1 | 2.5 : 1 | disabled + decorative only |
 | `#0a0a0a` on `#ffffff` | 19.8 : 1 | — | inverse buttons/chips |
 
-Rule: body and label text never goes below `--fg-muted`.
+Rule: labels and body text never go below `--fg-muted`.
 
-### 3.4 Communicating state without color
+### 3.4 State without color (nothing loops)
 
 | State | How |
 |---|---|
-| Connected / live | solid `--fg` dot (8px) |
-| Connecting / waiting | `--fg-subtle` dot pulsing (1.6s, opacity 1 → 0.35) |
-| Stopped | static `--fg-subtle` dot |
-| Success | check icon (+ icon-swap motion), no tint |
+| Connected / live | solid 8px `--fg` dot |
+| Connecting / waiting | hollow 8px ring, 1.5px `--fg-subtle` |
+| Stopped | solid 8px `--fg-subtle` dot |
+| Success | check icon, no tint |
 | Error | filled `circle-alert` icon + `--fg` text, weight 500 |
 | Warning | outline `triangle-alert` icon |
 | Info | outline `info` icon |
 | Needs review | outline `eye` icon |
-| Selected row | `--fill-selected` background + `--fg` text |
-| Disabled | `--fg-faint` text/icons, `cursor: not-allowed`, opacity 0.6 on inverse buttons |
+| Invalid input | `--fg` text, 1px `--fg` underline, `aria-invalid`, `circle-alert` icon |
+| Selected | `--fill-selected` + `--fg` text |
+| Disabled | `--fg-faint`, no hover, `cursor: not-allowed` |
 
 ---
 
 ## 4. Typography
 
-- **Family:** Inter Variable (100–900), self-hosted (`InterVariable.ttf`, OFL), `font-display: swap`.
-- **Mono:** `ui-monospace, 'SF Mono', Menlo, Consolas, monospace` (code panel, command chips).
-- **Rendering:** `-webkit-font-smoothing: antialiased`.
-- **Base:** `16px / 1.5`.
+- **Family:** Inter Variable (100–900), self-hosted (OFL), `font-display: swap`. No second font.
+- **Numbers:** Inter with `font-variant-numeric: tabular-nums` (`--font-num`).
+- **Mono:** `ui-monospace, 'SF Mono', Menlo, Consolas, monospace` (code panel only).
+- **Rendering:** `-webkit-font-smoothing: antialiased`. Base `16px / 1.5`.
 
-| Role | Size / line height | Weight | Notes |
+| Role | Size / line height | Weight | Color |
 |---|---|---|---|
 | Kbd, canvas chips | 11px / 1 | 500 | |
-| Panel labels, tooltips, fine print | 12px / 1.5 | 400–500 | |
-| Menu rows, layer names, body UI | 13px / 1.5 | 400 (500 for titles) | |
-| Inputs, dialog body, commands | 14px / 1.5 | 400 | |
-| Empty-state title | 18px / 22px | 500 | |
-| Dialog heading | 18px | 650 | `letter-spacing: -0.01em` |
+| Control labels, values, section titles, tooltips | 12px / 1.5 | 500 | label `--fg-muted`, value `--fg-2` |
+| Menu rows, layer names, body UI | 13px / 1.5 | 400 (500 titles) | `--fg-2` |
+| Dialog body, commands | 14px / 1.5 | 400 | `--fg-muted` |
+| Empty-state title | 18px / 22px | 500 | `--fg` |
+| Dialog heading | 18px | 650, `-0.01em` | `--fg` |
 
-- Numbers in inputs: `font-variant-numeric: tabular-nums`.
-- Paragraphs: `text-wrap: pretty`; short centered copy: `text-wrap: balance`.
-- Links: inherit color, underline with `text-decoration-color: var(--fg-faint)`, `text-underline-offset: 3px`.
+`text-wrap: pretty` for paragraphs, `balance` for short centered copy. Links inherit color with a `--fg-faint` underline, offset 3px.
 
 ---
 
 ## 5. Space, size, shape
 
 ### 5.1 Spacing scale
-`2 · 4 · 6 · 8 · 10 · 12 · 14 · 16 · 24 · 44` px.
+`2 · 4 · 6 · 8 · 10 · 12 · 14 · 16 · 24 · 44` px. Rows stack with `--row-gap` (4px).
 
-### 5.2 Control sizes
-| Control | Height |
+### 5.2 Sizes
+| Element | Size |
 |---|---|
-| Icon button, panel input | 28 |
-| Segmented / pill segment | 30 |
+| Control row (every inspector control) | `--row-h` 28 |
+| Icon button | 28×28 |
+| Small inline icon button (reset, lock, more) | 20×20 |
 | Dialog button | 36 |
 | Command pill | 38 |
-| Menu row | 8px vertical padding (~36) |
+| Switch | 28×16, thumb 12×12 |
 
 ### 5.3 Radii
 | Radius | Use |
 |---|---|
-| 4 | kbd, small rows |
-| 6 | menu rows |
-| 8 | menus, cards, tooltips |
-| 12 | inputs inside cards |
+| `--radius-inner` 4 | thumbs, edit boxes, selected segment, kbd, small icon buttons, menu options |
+| 6 | control rows, inputs, in-panel buttons/icon buttons, tooltips |
+| 8 | menus, popovers, cards |
 | 18 | dialogs |
-| 999 | pills, icon buttons, toolbar, status dots |
+| 999 | floating tool pill and its buttons, switch track, status dots |
 
 ### 5.4 Icons
-Lucide, 16px, 1.5–2px stroke, `currentColor`. Icon lane in rows is always 16px wide. Optical fixes allowed (e.g. lift a glyph 0.5px).
+Lucide, 16px, `currentColor`. Icon lane in rows is 16px wide. Optical nudges allowed (e.g. 0.5px).
 
 ---
 
@@ -175,40 +194,34 @@ Lucide, 16px, 1.5–2px stroke, `currentColor`. Icon lane in rows is always 16px
 
 | Layer | Treatment |
 |---|---|
-| Canvas | `--bg-canvas`, no grain inside the canvas area |
+| Canvas | `--bg-canvas` |
 | Docked panel | `--surface-1`, 1px `--hairline` edge |
-| Card / menu (solid) | `--surface-1` + `box-shadow: inset 0 0 0 1px var(--hairline)`, **no drop shadow** |
-| Glass (tool pill, menus, tooltips over the canvas) | `::before` layer with `background: var(--glass)` + `backdrop-filter: var(--glass-filter)`, `outline: 1px solid var(--line)` |
-| Dialog | `--surface-2`, 1px `--line` border, radius 18, `box-shadow: 0 24px 64px rgb(0 0 0 / 45%)`, backdrop `--backdrop` |
+| Card / menu inside panels | `--surface-1` + `box-shadow: inset 0 0 0 1px var(--hairline)`, no drop shadow |
+| Glass (over the canvas) | `::before` layer with `--glass` + `--glass-filter`, `outline: 1px solid var(--line)` |
+| Tooltip | `--surface-2`, 1px `--line` |
+| Dialog | `--surface-2`, 1px `--line`, radius 18, `--shadow-dialog`, backdrop `--backdrop` |
 
-- The glass lives on a `::before` pseudo-element so menus nested inside can also blur (a `backdrop-filter` on the parent would block them).
-- `@media (prefers-reduced-transparency: reduce)` → `--glass: #171717`, no backdrop filter.
-
-### 6.1 Grain
-A TV-static noise texture behind the app chrome (never over frames or the canvas):
-- inline SVG `feTurbulence` (fractalNoise, baseFrequency 1, 3 octaves) tinted white, 160px tile, `opacity: 0.08`
-- jumps to a random offset ~20×/s (`steps(1)` keyframes, 0.5s loop), GPU-only (`transform`)
-- paused while panning/zooming, off under reduced motion, toggle in settings
+- Glass lives on `::before` so nested menus can blur too.
+- `prefers-reduced-transparency: reduce` → `--glass: #171717`, no backdrop filter.
+- **Grain:** an optional *static* noise texture (SVG `feTurbulence`, 8% opacity) behind app chrome only. Off by default; toggle in settings. Never animated, never over the canvas.
 
 ---
 
-## 7. Motion
+## 7. Motion (minimal)
 
-| Motion | Duration | Easing | Detail |
-|---|---|---|---|
-| Popover / menu enter | 200ms | `cubic-bezier(0.32, 0.72, 0, 1)` | opacity 0→1, scale 0.97→1, `transform-origin` = trigger |
-| Popover / menu exit | 100–120ms | `ease-in` | leaves faster than it arrives |
-| Tooltip enter | 160ms opacity / 220ms scale | `ease-out` / `cubic-bezier(0.32, 0.72, 0, 1)` | scale 0.6→1 from its button |
-| Tooltip exit | 100–120ms | `ease-in` | |
-| Hover color/background | 150ms | `ease` | |
-| Press | 150ms | `ease-out` | `scale: 0.96` |
-| Icon / label swap | 260ms | `cubic-bezier(0.25, 0.1, 0, 1)` | leaving: opacity 0, scale 0.5, `blur(3px)`; arriving: sharp |
-| Segmented thumb | 240ms | `cubic-bezier(0.645, 0.045, 0.355, 1)` | one thumb slides between options |
-| Dialog in / out | 220ms / 150ms | curve / `ease-in` | scale 0.96→1, `@starting-style`, backdrop fades |
-| Status pulse | 1.6s loop | `ease-in-out` | opacity 1→0.35 |
-| Progress ring | 200ms | `linear` | `stroke-dashoffset` |
+Everything not listed here is **instant**.
 
-Reduced motion: drop scale/blur, keep opacity-only transitions ≤100ms, stop pulses and grain.
+| Motion | Spec |
+|---|---|
+| Hover color/background | `--dur-hover` 100ms `ease-out`, on `color`/`background-color` only. Never on `transform`. |
+| Menu / popover / select popup enter | opacity 0→1, `--dur-fade` 100ms. Anchored to its trigger. No scale, no slide. |
+| Dialog enter | opacity 0→1, 120ms. Backdrop appears instantly. |
+| Progress ring | `stroke-dashoffset` 200ms linear (reports real progress) |
+| Everything else | instant: exits, tooltips, pressed state, icon/label swaps, segment selection, folder open/close, slider fill/handle, switch thumb, reset icon, show/hide of conditional controls |
+
+`prefers-reduced-motion: reduce` sets `--dur-hover` and `--dur-fade` to `0ms`.
+
+**Never:** springs, scale on press, blur transitions, rubber-banding, sliding thumbs/pills, height animations, rotating chevrons, looping pulses, animated grain.
 
 ---
 
@@ -216,75 +229,130 @@ Reduced motion: drop scale/blur, keep opacity-only transitions ≤100ms, stop pu
 
 | State | Treatment |
 |---|---|
-| Rest | transparent background, `--fg-icon` / `--fg-2` |
-| Hover (fine pointers only) | `--fill-hover` (rows) or `--fill-hover-2` (icon buttons), icons → `--fg-3` |
-| Active / pressed | `--fill-active`, `scale: 0.96` |
-| Open (menu trigger) | `--fill-active` background, icon to full opacity |
-| Selected | `--fill-selected` |
-| Focus-visible | `outline: 2px solid var(--focus)`; offset 2–3px (−2px inside rows) |
-| Disabled | `--fg-faint`, no hover, no press scale |
+| Rest | control rows `--fill-control`; icons `--fg-icon`/`--fg-subtle`; labels `--fg-muted`; values `--fg-2` |
+| Hover (fine pointers only) | `--fill-hover` (rows) / `--fill-hover-2` (icon buttons); values and icons → `--fg` |
+| Pressed | `--fill-active` (no scale) |
+| Open (trigger with popup) | `--fill-selected` |
+| Selected | `--fill-selected` + `--fg` |
+| Editing / dragging | `--fill-hover`; slider fill `--fill-track-active`; value `--fg` |
+| Keyboard focus | `outline: 2px solid var(--focus)`; offset 2px outside, −2px inside rows |
+| Pointer focus | no ring (track `data-pointer-focus`) |
+| Disabled | `--fg-faint`, no hover |
 
-Hover styles are wrapped in `@media (hover: hover) and (pointer: fine)` so touch doesn't get sticky hovers.
+Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 
 ---
 
 ## 9. Components
 
-### Button
-| Variant | Background | Text | Border |
-|---|---|---|---|
-| Primary | `--inverse-bg` | `--inverse-fg` | none |
-| Secondary | transparent | `--fg-2` | 1px `--line` |
-| Ghost | transparent | `--fg-2` | none, hover `--fill-hover-2` |
-Height 36 (dialog) or 28 (panel), padding `0 14px`, radius 9 (dialog) / 999 (pill), 14px / 600 in dialogs, 12–13px / 500 in panels. Copy→Check swaps use the stacked-label pattern.
+### 9.1 Panel section (folder)
+- **Header:** `--row-h`, title 12/500 `--fg-muted`, 16px chevron `--fg-subtle`. Hovering the header turns title and chevron `--fg`. It is a `button` with `aria-expanded`; Enter/Space toggles.
+- **Trailing slots, in order:** reset button (20×20, visible only when a value differs from its default — `visibility` toggle), optional actions, chevron.
+- **Dividers:** 1px `--divider` between top-level sections; dashed (`--divider-dash`) for nested sections. Adjacent sections share one line.
+- **Body:** column, `gap: var(--row-gap)`, `padding: 0 0 8px`.
+- **Sticky headers** under the panel header, with a static 1px `--divider` when stuck.
+- **Open/close is instant**; chevron swaps `chevron-down` ↔ `chevron-up`.
+- **Accordion** (one open at a time) is opt-in, used in the Export and Code tabs.
 
-### IconButton
-28×28, radius 999, padding 6, 16px icon. Rest transparent; hover `--fill-hover-2`; open `--fill-active`; press scale 0.96. The "primary toggle" variant (e.g. play/pause) is `--inverse-bg` with `--inverse-fg` icon.
+### 9.2 Slider row (bounded values: opacity, blur, radius…)
+- **Box:** `--row-h`, `--fill-control`, radius 6, `overflow: hidden`, `cursor: ew-resize`, `touch-action: none`.
+- **Fill:** from the left, `--fill-active`; hovered/dragged/focused → `--fill-track-active`.
+- **Handle:** 2×16 `--fg` bar, hidden at rest, shown on hover/drag/focus; hidden if it would overlap the label or value.
+- **Ticks:** 1×6 `--line-strong` at deciles (or per step when ≤10 steps), only while active.
+- **Label** inside at `left: 8px`, 12/500 `--fg-muted`. **Value** inside at `right: 8px`, 12/500 `--font-num`, `--fg-muted` → `--fg` when active; unit after it in `--fg-subtle`.
+- **Pointer (DialKit logic):** 3px threshold separates click from drag; drag maps position to value; click jumps (to the step when ≤10 steps, else to the nearest decile within 3.125%); pointer capture; primary button only; **Escape restores the start value**.
+- **Edit:** double-click the value or press Enter → inset edit box (`inset: 2px 2px 2px auto`, radius `--radius-inner`, `padding: 0 6px`, `--fill-hover`). Enter/blur commits, Escape cancels, Tab commits and moves on. Math allowed (`12*2`).
+- **Keyboard:** Arrow ±step, Shift ±10 steps, Alt ±0.1 step, PageUp/Down, Home/End.
+- One undo step per drag or edit.
 
-### SegmentedControl
-Container height 30, radius 999. Options 30×30 (icon) or auto (text), overlapping by −4px. One absolutely-positioned thumb (`--fill-selected`) slides between options (240ms). Unselected option `rgb(255 255 255 / 45%)`, hover 80%, selected `--fg`.
+### 9.3 Number fields row (X · Y · W · H · rotation)
+- **Row:** grid of equal fields, `gap: 4px`.
+- **Field:** `--row-h`, radius 6, `--fill-control`, `padding: 0 6px`, gap 4. Hover, `:focus-within` and scrubbing → `--fill-hover`.
+- **Axis letter / icon** (12/500 `--fg-subtle` → `--fg-muted` on hover) is the **scrub handle**: `cursor: ew-resize`, no text selection, pointer lock while scrubbing. Shift ×10, Alt ×0.1.
+- **Value:** right-aligned, 12/500 `--font-num` `--fg-2`, `--fg` on hover; a click focuses and selects all. Math allowed.
+- **Lock toggle** (W/H proportional): `link` / `unlink` icon, `--fg-subtle` → `--fg` when pressed, `aria-pressed`.
+- Multi-selection with different values shows `Mixed` in `--fg-muted`; `Mixed+10` works.
 
-### Menu / ContextMenu
-Width ~240–310px, padding 2–4px, radius 8. Glass when over the canvas, solid `--surface-1` + inset hairline inside panels. Rows use CardRow. Sections separated by a 1px `--line` top border with 4px padding. Shortcuts shown as Kbd at the trailing edge. Opens from its trigger with the popover motion.
+### 9.4 Segmented control (enums with ≤4 options; ≥5 use Select)
+- **Container:** `--row-h`, `padding: 2px`, `--fill-control`, radius 6.
+- **Options:** `padding: 0 8px` (text) or 24×24 (icon), 12/500. Unselected `--fg-muted`, hover `--fg-2`, selected `--fg` on `--fill-selected` with radius `--radius-inner`. No sliding thumb.
+- **Keyboard:** `radiogroup`, roving tabindex, arrows wrap, Home/End, selection follows focus.
 
-### CardRow
-Grid `16px icon · 10px gap · 1fr text [· 16px trailing]`, padding `8px 10px`, radius 6 (menus) / 4 (cards). Title `--fg` 500, detail `--fg-muted` 400 with line height 140%. Hover `--fill-hover`, active `--fill-active`, checked `--fill-hover` + check icon `--fg-3`.
+### 9.5 Switch (booleans)
+- 28×16 track, radius 999. **Off:** track `--fill-active`, thumb 12×12 `--fg-subtle`. **On:** track `--inverse-bg`, thumb `--inverse-fg`. The thumb jumps (no slide).
+- **Row:** `--row-h`, `padding: 0 4px 0 8px`, label 12/500 `--fg-muted`; the whole row is clickable; `role="switch"`, `aria-checked`, Space toggles.
 
-### Tooltip / Hint
-Max width 220px, padding `6px 8px`, radius 8, glass, 12px `--fg-2`. Grows from its trigger. Hover-cards get an invisible 10px bridge so they don't close while the pointer travels.
+### 9.6 Select
+- **Trigger:** `--row-h`, `padding: 0 6px 0 8px`, `--fill-control`, radius 6; value 12/500 `--fg-2`; chevron 16px `--fg-subtle`. Hover `--fill-hover`; open `--fill-selected`.
+- **Popup:** Menu spec (§9.11). Options 28 high, `padding: 0 8px`, radius `--radius-inner`; selected = check icon + `--fg`.
+- **Keyboard:** ↑/↓ opens, typeahead, Home/End, Escape returns focus to the trigger (Base UI Select).
 
-### Dialog
-Width `min(400px, 100vw − 32px)`, padding 24, gap 14, radius 18, `--surface-2`. Heading 18/650, body 14 `--fg-muted`. Actions right-aligned, gap 8, buttons 36 high.
+### 9.7 Text input
+`--row-h`, radius 6, `--fill-control`, `padding: 0 8px`, 12/500 `--fg-2`, placeholder `--fg-subtle`. Hover/focus `--fill-hover`; keyboard focus ring.
 
-### Kbd
-Min 16×18, radius 4, `box-shadow: inset 0 0 0 1px var(--line-strong)`, 11px/500 `--fg-muted`.
+### 9.8 Color field + picker
+- **Row:** swatch 16×16 radius 4 (1px `--line` ring, checkerboard under alpha) · hex field (upper-case, selects all on click) · opacity % field (scrub on `%`) · optional 28×28 eyedropper button (Chrome EyeDropper API).
+- **Picker popover:** `--surface-1`, radius 8, `padding: 8px`, gap `--row-gap`.
+  - Saturation/value plane 160 high, radius 6, `cursor: crosshair`; marker 12×12 with 2px white + 1px black rings.
+  - Hue and alpha tracks 12 high, radius 4; thumb 12×16, radius 3, white + black rings.
+  - Format switch: segmented `Hex · RGB · HSL · OKLCH`; one number field per channel with a scrubbable letter.
+- Only swatches, plane and tracks show color; all chrome stays neutral. Swatch hover = `--line-strong` ring (no scale).
 
-### Command pill
-Height 38, padding 4, radius 999, `rgb(255 255 255 / 5%)` + inset `rgb(255 255 255 / 6%)` ring, `backdrop-filter: blur(100px)`. Holds a segmented switch, centered mono command and a 56px inverse Copy chip.
+### 9.9 Anchor / alignment grid (auto-layout alignment, constraints)
+3×3 grid in a `--fill-control` box, `padding: 2px`, radius 6, cells 20 high. Dot 4×4: `--fg-faint` rest, `--fg-muted` hover, `--fg` selected; selected cell gets `--fill-selected` (`inset: 2px`, radius `--radius-inner`). Keyboard: `radiogroup` with 2D arrows; focus ring on the dot.
 
-### StatusDot
-8px circle (7px in tags), per §3.4. Tag variant: pill, padding `4px 12px`, 13px text, dot with a 4px `rgb(255 255 255 / 12%)` halo.
+### 9.10 Buttons
+| Variant | Spec |
+|---|---|
+| **In-panel button** | `--row-h`, `padding: 0 10px`, 12/500 `--fg-2` on `--fill-control`, radius 6; hover `--fill-hover` + `--fg`; pressed `--fill-active` |
+| **Primary** (dialogs) | 36 high, `padding: 0 14px`, 14/600, `--inverse-bg` / `--inverse-fg`, radius 8 |
+| **Secondary** (dialogs) | 36 high, transparent, `--fg-2`, 1px `--line`, radius 8 |
+| **IconButton** | 28×28, 16px icon, radius 6 in panels, 999 in the floating tool pill; rest transparent, hover `--fill-hover-2`, open `--fill-selected` |
+| **Small inline icon button** | 20×20, `padding: 2px`, radius 4, `--fg-subtle` → `--fg` + `--fill-hover` on hover/keyboard focus |
+| **Tool-pill toggle** (active tool) | `--inverse-bg` with `--inverse-fg` icon |
 
-### Input / NumberField (editor-specific)
-Height 28, radius 6, background `rgb(255 255 255 / 5%)`, inset 1px `--line`, focus → inset 1px `--line-strong` + focus ring. Text 12–13px `--fg`, tabular nums. Leading label/icon in `--fg-subtle` acts as the **scrub handle** (cursor `ew-resize`). Supports math (`12*2`, `Mixed+10`) and shows `Mixed` in `--fg-muted` for multi-selection.
+No press scale anywhere.
 
-### ColorField
-Swatch 16×16 radius 4 with 1px `--line` ring, hex/OKLCH text, opacity %. The picker UI itself is monochrome chrome; only the swatches show color.
+### 9.11 Menu / context menu
+Width 200–280px, `padding: 4px`, radius 8. Over the canvas: glass. Inside panels: `--surface-1` + inset hairline. Rows are CardRows; section breaks are a 1px `--divider` with 4px padding; shortcuts as Kbd at the trailing edge. Fades in 100ms, closes instantly. Full keyboard support (Base UI Menu).
 
-### Tree (layers)
-Row height 28, indent 12px per level, 16px type icon in `--fg-subtle`, name 12–13px `--fg-2`. Hover `--fill-hover`, selected `--fill-selected` + `--fg`, hidden layers at 50% opacity, locked shows a lock icon.
+### 9.12 CardRow (menu rows, list rows)
+Grid `16px icon · 8px gap · 1fr text [· trailing]`, height 28, `padding: 0 8px`, radius `--radius-inner`. Title 12–13/500 `--fg-2`, detail `--fg-muted`. Hover `--fill-hover`; pressed `--fill-active`; checked = check icon `--fg-3`. Trailing delete/more actions are hidden until row hover or focus-within (instant).
 
-### Floating tool pill
-Glass, radius 999, padding 2, gap 2, `outline: 1px solid var(--line)`, IconButtons inside, bottom-center of the canvas, draggable (`cursor: grab` / `grabbing`).
+### 9.13 Tooltip
+`padding: 4px 8px`, radius 6, 12/500 `--fg-2` on `--surface-2`, 1px `--line`, `max-width: 240px`, anchored to its trigger, instant. Delay 500ms for the first tooltip, then 0ms while moving between triggers (300ms skip window). Optional "hold H for help": the hovered control shows its description; nothing else dims.
 
-### Toast
-Glass, radius 12, padding `10px 14px`, 13px, leading status icon, bottom-center above the tool pill.
+### 9.14 Dialog
+Width `min(400px, 100vw − 32px)`, `padding: 24px`, gap 14, radius 18, `--surface-2`. Heading 18/650, body 14 `--fg-muted`, actions right-aligned with gap 8. Opacity-in 120ms, closes instantly. Focus trapped; Escape closes.
+
+### 9.15 Kbd
+Min 16×18, radius 4, `box-shadow: inset 0 0 0 1px var(--line-strong)`, 11/500 `--fg-muted`.
+
+### 9.16 Tree (layers)
+Row 28, indent 12px per level, 16px type icon `--fg-subtle`, name 12–13 `--fg-2`. Hover `--fill-hover`; selected `--fill-selected` + `--fg`; hidden layers 50% opacity; locked shows a lock icon. Drag reorder shows a 2px `--fg` insertion line (rows don't slide). Virtualized.
+
+### 9.17 Floating tool pill
+Glass, radius 999, `padding: 2px`, gap 2, `outline: 1px solid var(--line)`, 28×28 round IconButtons, bottom-center of the canvas, draggable (`cursor: grab` / `grabbing`).
+
+### 9.18 Toast
+Glass, radius 8, `padding: 8px 12px`, 13px `--fg-2`, leading state icon, bottom-center above the tool pill, appears instantly, auto-dismiss 4s (paused on hover).
+
+### 9.19 Status dot
+8px per §3.4. Tag variant: pill, `padding: 4px 10px`, 12px text, dot leading.
+
+### 9.20 Curve & spring editors (Motion phase, later)
+- **Curve:** `aspect-ratio: 256/180`, `--fill-control`, radius 6; grid 1px `--line`; reference diagonal dashed `--fg-faint`; tangents 1px `--fg-subtle`; curve 2px `--fg`. Handles: 24×24 hit area, 10×10 ring 1.5px `--fg-muted` → filled `--fg` on hover/drag; arrows ±0.01, Shift ±0.1, Escape cancels.
+- **Spring:** 256×140 graph, rest line dashed `--line-strong`, curve 2px `--fg-3`; Simple/Advanced segmented; numeric params are slider rows.
+- Previews are static (no looping ball); a "Preview" button plays the motion once.
+
+### 9.21 XY pad (optional: shadow offset, gradient center)
+Square, `--fill-control`, radius 6, `cursor: crosshair`, center cross 1px `--line`, point 10×10 `--fg` with 1px `--bg-0` ring; X/Y number fields row below. Shift locks to an axis.
 
 ---
 
-## 10. Canvas overlays (editor-specific)
+## 10. Canvas overlays
 
-Designs on the canvas can be any color, so overlays must read on white and black without a hue. Drawn on a screen-space, DPR-aware canvas2D.
+Designs on the canvas can be any color, so overlays must read on white and black without a hue. Drawn on a screen-space, DPR-aware canvas2D. No animation.
 
 | Overlay | Spec |
 |---|---|
@@ -293,10 +361,10 @@ Designs on the canvas can be any color, so overlays must read on white and black
 | Resize handles | 8×8 `#ffffff`, 1px `#0a0a0a` border, radius 1 |
 | Rotation zone | invisible 16px ring outside corners, rotate cursor |
 | Snap guides, spacing, red-lines | 1px lines on a second canvas with `mix-blend-mode: difference` |
-| Measurement labels | inverse chip: `#ffffff` bg, `#0a0a0a` text, 11px/500, radius 4, padding `2px 4px` |
+| Measurement labels | inverse chip: `#ffffff` bg, `#0a0a0a` text, 11/500, radius 4, `padding: 2px 4px` |
 | Frame titles | 12px `--fg-muted` above the frame, `--fg` when selected |
-| Agent presence | 1px dashed dual stroke + inverse chip "Claude · writing…" |
-| Insertion indicator (auto-layout drop) | 2px line, difference blend |
+| Agent presence | 1px dashed dual stroke + inverse chip "Claude · writing" |
+| Auto-layout drop indicator | 2px line, difference blend |
 | Marquee | 1px `rgb(255 255 255 / 60%)` stroke, `rgb(255 255 255 / 4%)` fill |
 
 ---
@@ -310,14 +378,13 @@ Designs on the canvas can be any color, so overlays must read on white and black
 │ Pages     │                                                  │ Design│Lint │
 │ Layers    │                 infinite canvas                  │ │Code│Export│
 │ Assets    │                 (--bg-canvas)                    │             │
-│           │                                                  │ properties  │
-│  240px    │        ┌─────────────────────────────┐           │   280px     │
-│           │        │  ▸  ▢  T  ◰  ✎  ✋          │ tool pill │             │
+│           │                                                  │ sections of │
+│  240px    │        ┌─────────────────────────────┐           │ 28px rows   │
+│           │        │  ▸  ▢  T  ◰  ✎  ✋          │ tool pill │   280px     │
 └───────────┴────────┴─────────────────────────────┴───────────┴─────────────┘
 ```
-- Panels are resizable (min 200 / max 400), collapsible with `Ctrl+\`.
-- Panel section headers: 12px/500 `--fg-muted`, 8px padding, optional trailing IconButton.
-- Divider between sections: 1px `--hairline`.
+- Panels resizable (min 200 / max 400), collapsible with `Ctrl+\`, padding 8px.
+- Right panel = stack of §9.1 sections (e.g. Frame · Auto layout · Position · Appearance · Fill · Stroke · Effects · Text).
 
 ---
 
@@ -343,10 +410,14 @@ Designs on the canvas can be any color, so overlays must read on white and black
   --hairline: #262626;
   --line: rgb(255 255 255 / 8%);
   --line-strong: rgb(255 255 255 / 16%);
-  --fill-hover: rgb(255 255 255 / 5%);
+  --divider: rgb(255 255 255 / 6%);
+  --divider-dash: repeating-linear-gradient(90deg, var(--divider) 0 8px, transparent 0 12px) 1;
+  --fill-control: rgb(255 255 255 / 4%);
+  --fill-hover: rgb(255 255 255 / 7%);
   --fill-hover-2: rgb(255 255 255 / 8%);
   --fill-active: rgb(255 255 255 / 10%);
   --fill-selected: rgb(255 255 255 / 11%);
+  --fill-track-active: rgb(255 255 255 / 16%);
   --fg: #fafafa;
   --fg-2: #e5e5e5;
   --fg-3: #d4d4d4;
@@ -366,22 +437,19 @@ Designs on the canvas can be any color, so overlays must read on white and black
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --text-11: 11px; --text-12: 12px; --text-13: 13px; --text-14: 14px; --text-18: 18px;
 
-  /* space */
+  /* space & size */
   --space-2: 2px; --space-4: 4px; --space-6: 6px; --space-8: 8px; --space-10: 10px;
   --space-12: 12px; --space-14: 14px; --space-16: 16px; --space-24: 24px; --space-44: 44px;
+  --row-h: 28px;
+  --row-gap: 4px;
 
   /* radius */
-  --radius-4: 4px; --radius-6: 6px; --radius-8: 8px; --radius-12: 12px; --radius-18: 18px;
-  --radius-pill: 999px;
+  --radius-inner: 4px; --radius-6: 6px; --radius-8: 8px; --radius-18: 18px; --radius-pill: 999px;
 
-  /* sizes */
-  --control-28: 28px; --control-30: 30px; --control-36: 36px; --control-38: 38px;
-
-  /* motion */
-  --ease-out-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-swap: cubic-bezier(0.25, 0.1, 0, 1);
-  --ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
-  --dur-fast: 150ms; --dur-enter: 200ms; --dur-exit: 120ms; --dur-swap: 260ms; --dur-thumb: 240ms;
+  /* motion (minimal) */
+  --dur-hover: 100ms;
+  --dur-fade: 100ms;
+  --ease: ease-out;
 
   /* shadow (dialogs only) */
   --shadow-dialog: 0 24px 64px rgb(0 0 0 / 45%);
@@ -390,6 +458,12 @@ Designs on the canvas can be any color, so overlays must read on white and black
   background: var(--bg-0);
   color: var(--fg);
   -webkit-font-smoothing: antialiased;
+}
+
+.num { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-hover: 0ms; --dur-fade: 0ms; }
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -403,17 +477,22 @@ Designs on the canvas can be any color, so overlays must read on white and black
 
 | Do | Don't |
 |---|---|
-| Use lightness, weight, icons and motion for state | Introduce any hue in the UI chrome |
-| Keep text at `--fg-muted` or brighter | Put body text in `--fg-subtle` / `--fg-faint` |
-| Use hairlines to separate | Add drop shadows to menus or panels |
-| Grow popovers from their trigger | Fade things in from nowhere |
-| Make exits faster than entrances | Use bouncy springs in UI chrome |
-| Stack swapping labels in one grid cell | Let buttons change width on state change |
-| Wrap hovers in `(hover: hover) and (pointer: fine)` | Rely on hover for essential info |
+| Use lightness, weight and icon shape for state | Introduce any hue in the UI chrome |
+| Keep labels and text at `--fg-muted` or brighter | Put text in `--fg-subtle` / `--fg-faint` |
+| Make every inspector control a 28px filled row | Mix control heights in a panel |
+| Let users drag to scrub and click to type | Hide editing behind long hover delays |
+| Anchor popovers to their trigger, fade in 100ms | Scale, slide, spring or blur anything |
+| Close things instantly | Animate exits |
+| Use hairlines and dividers to separate | Add drop shadows to menus or panels |
+| Stack swapping labels in one grid cell | Let controls change width on state change |
+| Show focus rings for keyboard focus | Show focus rings on mouse clicks |
 | Let canvas content be the only color | Tint overlays — use dual strokes and difference blend |
 
 ---
 
 ## 14. Credits
 
-Derived from Paper Mirror's stylesheet (`web/style.css`, MIT, github.com/maybepratikk/paper-mirror). Inter (OFL), Lucide (ISC).
+- Look and materials derived from Paper Mirror (`web/style.css`, MIT, github.com/maybepratikk/paper-mirror).
+- Interaction patterns and some control logic adapted from DialKit by Josh Puckett (MIT, github.com/joshpuckett/dialkit). Files that copy DialKit code keep its MIT notice.
+- Ideas from darkroom.engineering's DialKit fork demo (scaena.darkroom.engineering) — re-implemented, nothing copied.
+- Inter (OFL), Lucide (ISC).
