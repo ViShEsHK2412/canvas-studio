@@ -173,87 +173,15 @@ Node {
 
 ---
 
-## 3. Design system (extracted from paper-mirror, made monochrome)
+## 3. Design system (editor UI)
 
-Full spec: [`DESIGN.md`](DESIGN.md). Source: `paper-mirror/web/style.css`. We keep its structure, spacing, motion, glass, grain and component patterns. Every hue is removed: the green accent (`#7ed5a1`), amber status (`#fbbf24`, `#e0af57`), blue focus (`#2563eb`), and the green-tinted neutrals (`#eceeec`, `#a3a89f`, `#222620`, `#f3f5f1`) become pure neutrals. Implemented as `tokens.css` + CSS Modules on Base UI primitives. Dark theme only, permanently (no light theme).
-
-### 3.1 Color tokens (pure neutral)
-
-| Token | Value | Use |
-|---|---|---|
-| `--bg-0` | `#020202` | app background (+ grain averages to ≈ `#0a0a0a`) |
-| `--bg-canvas` | `#0a0a0a` | infinite canvas background |
-| `--surface-1` | `#171717` | panels, menus, cards, tooltips |
-| `--surface-2` | `#222222` | dialogs |
-| `--hairline` | `#262626` | panel borders, dividers |
-| `--line` | `rgb(255 255 255 / 8%)` | hairlines on glass |
-| `--line-strong` | `rgb(255 255 255 / 16%)` | kbd chips, input borders |
-| `--fill-hover` | `rgb(255 255 255 / 5%)` | row hover |
-| `--fill-hover-2` | `rgb(255 255 255 / 8%)` | icon button hover |
-| `--fill-active` | `rgb(255 255 255 / 10%)` | pressed / open button |
-| `--fill-selected` | `rgb(255 255 255 / 11%)` | selected segment thumb, selected row |
-| `--fg` | `#fafafa` | primary text |
-| `--fg-2` | `#e5e5e5` | menu text, row labels |
-| `--fg-3` | `#d4d4d4` | highlighted secondary, checked icons |
-| `--fg-muted` | `#a3a3a3` | secondary text |
-| `--fg-icon` | `#8f8f8f` | idle icons on glass |
-| `--fg-subtle` | `#737373` | idle icons, trailing hints |
-| `--fg-faint` | `#525252` | underlines, disabled |
-| `--inverse-bg` | `#ffffff` | primary button / chip |
-| `--inverse-fg` | `#0a0a0a` | text on inverse |
-| `--focus` | `rgb(255 255 255 / 90%)` | focus ring |
-| `--glass` | `rgb(23 23 23 / 72%)` | floating toolbar + menus |
-| `--glass-filter` | `blur(32px) saturate(100%) brightness(0.4)` | backdrop (no saturation boost, so colorful frames don't tint the UI) |
-
-**Status without color:** connected = solid `--fg` dot; connecting = pulsing `--fg-subtle` dot. Lint severity uses icon shape/weight: error = filled circle-alert, warning = outline triangle, info = outline circle, needs-review = outline eye.
-
-### 3.2 Canvas overlay (monochrome on any background)
-Drawn on a **screen-space canvas2D** (DPR-aware), not SVG (tldraw saw up to 25× faster selection indicators after moving to canvas).
-- **Selection outline:** 1px `#fff` inner + 1px `#000` outer.
-- **Hover outline:** same at 50% opacity.
-- **Handles:** 8×8 `#fff` squares, 1px `#0a0a0a` border.
-- **Snap guides / measurements / spacing:** a second canvas with `mix-blend-mode: difference` (auto-inverts against whatever is under it); labels as inverse chips (11px).
-- **Agent presence:** dashed dual-stroke outline + inverse chip "Claude · writing…".
-
-### 3.3 Typography
-- **Inter Variable** (100–900), antialiased. Mono: `ui-monospace, 'SF Mono', Menlo, Consolas, monospace`.
-- UI scale: **11** kbd/chips · **12** panel labels, tooltips · **13** menu rows, layers · **14** inputs, dialog body · **18** titles.
-- Weights: 400 body · 500 labels/buttons · 650 dialog headings (`-0.01em`).
-- `tabular-nums` in number inputs; `text-wrap: pretty` / `balance`.
-
-### 3.4 Spacing, sizes, radii
-- Spacing: `2 · 4 · 6 · 8 · 10 · 12 · 14 · 16 · 24 · 44`.
-- Heights: 28 icon buttons/panel inputs · 30 pill segments · 36 dialog buttons · 38 command pill.
-- Row ("card-row"): `16px icon · 10px gap · 1fr text [· 16px trailing]`, padding `8px 10px`.
-- Radii: 4 · 6 · 8 · 12 · 18 · 999. Icons: Lucide 16px.
-
-### 3.5 Elevation
-- Menus/cards: `--surface-1` + inset 1px hairline. **No drop shadows.** Only dialogs: `0 24px 64px rgb(0 0 0 / 45%)`, backdrop `rgb(0 0 0 / 55%)`.
-- Glass on a `::before` layer; `prefers-reduced-transparency` → solid `#171717`.
-
-### 3.6 Motion
-| Motion | Spec |
-|---|---|
-| Popover/menu enter | 200ms `cubic-bezier(0.32, 0.72, 0, 1)`, opacity + scale 0.97→1, origin = trigger |
-| Popover/menu exit | 100–120ms `ease-in` |
-| Tooltip | scale 0.6→1, 220ms in / 100–120ms out |
-| Press | `scale: 0.96`, 150ms ease-out |
-| Hover | 150ms ease |
-| Icon/label swap | 260ms `cubic-bezier(0.25, 0.1, 0, 1)`, leaving item scale 0.5 + `blur(3px)`; stacked grid cell so width never jumps |
-| Segmented thumb | 240ms `cubic-bezier(0.645, 0.045, 0.355, 1)` |
-| Dialog | 220ms in / 150ms out, `@starting-style` |
-| Reduced motion | opacity-only ≤100ms; grain animation off |
-
-### 3.7 Signature details
-TV-static grain behind app chrome (never over frames, paused while panning, toggleable) · floating glass tool pill at bottom center · width-stable swaps · kbd chips · invisible hover bridge under hover-cards.
-
-### 3.8 Base components (`packages/ui`)
-Button (primary = inverse, secondary = hairline, ghost) · IconButton · SegmentedControl · Menu/ContextMenu · Popover · Tooltip · Dialog · CardRow · Kbd · Input · NumberField (scrub, math expressions, `Mixed`) · Select · Toggle · ColorField (OKLCH + EyeDropper) · Tabs · Tree · ResizablePanel · Toast · StatusDot.
-
-### 3.9 Editor layout
-Left 240px: Pages · Layers · Assets (P5). Right 280px: Design / Lint / Export tabs. Bottom center: glass tool pill (Move, Frame, Rect, Text, Image, Pen (P8), Hand). Top: project menu left; zoom %, agent status, lint count right.
-
----
+The full spec lives in **[`DESIGN.md`](DESIGN.md)**. Summary:
+- **Sources:** paper-mirror's look (MIT) + DialKit's control model (MIT) + ideas from darkroom.engineering's DialKit fork (re-implemented).
+- **Strictly monochrome, dark only, permanently.** State shown by lightness, weight and icon shape, never hue.
+- **Minimal:** instant by default; only 100ms hover color and 100ms fade-in for popovers; no scale, blur, springs, sliding or looping motion.
+- **Every inspector control is a 28px filled row** with the label inside: drag to scrub, click/Enter to type, math allowed, Escape cancels, full keyboard support.
+- **Canvas overlays** use white+black dual strokes and difference-blend guides so they read on any design.
+- Ready-to-use `tokens.css` in `DESIGN.md` §12.
 
 ## 4. Phases
 
@@ -262,7 +190,7 @@ Each phase ends in something usable. Sizes: **S** (days), **M** (1–2 weeks), *
 ### Phase 0 — Foundations · S
 **Goal:** skeleton, schema, persistence core, design system.
 - [ ] **Upgrade to Node 24 LTS.** pnpm 12 workspace + catalogs, TS 7 `noEmit`, Biome, Vitest, Playwright.
-- [ ] `packages/ui`: `tokens.css` (§3), Inter + Lucide, base components on Base UI; playground page.
+- [ ] `packages/ui`: `tokens.css` (DESIGN.md §12), Inter + Lucide, base components on Base UI; playground page.
 - [ ] `packages/schema`: Node/Op types + Zod schemas, `formatVersion`, migration runner.
 - [ ] `packages/commands`: registry shape (`id`, input schema, handler, `readOnly`/`destructive` metadata, label/shortcut) — every later feature registers here.
 - [ ] `packages/ops`: transactions, inverse ops, undo/redo, `beforeId` moves, gesture transactions.
@@ -494,7 +422,7 @@ Works when the editor is closed.
 | **FigCraft / VectorCraft / PhotoCraft** (MIT/Apache) | One command registry for UI/CLI/MCP/tests; `list_commands` + atomic `batch` with `$ref`; folder sandbox; `design_context`/`compare_design` output shapes; AI-slop lint; auto-layout parity test list; fuzz/junk-param/agent-task tests; shape builder, appearance panel, adjustment layers | Ideas (+ test case lists) |
 | **Penpot** (MPL) | Override attribute groups; change-op log; auto-layout semantics | Idea |
 | **Onlook v2** (Apache) | Electron structure (P10); snapshot cache for offscreen frames; browser-first "lab mode" | Code/idea |
-| **paper-mirror** (MIT) | **Design system (§3), made monochrome**; local font discovery; MCP stdio client | Code |
+| **paper-mirror** (MIT) | **Design system (DESIGN.md), made monochrome**; local font discovery; MCP stdio client | Code |
 | **tldraw / Excalidraw** | Camera/input handling, `inputMode` setting, canvas-drawn selection overlay | Idea |
 | **Paper** (product) | Shape of the agent tool list | Idea |
 | **Frameground** (MIT) | Project files on disk that agents and git can work with directly | Idea |
