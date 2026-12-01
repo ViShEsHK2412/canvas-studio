@@ -175,7 +175,7 @@ Node {
 
 ## 3. Design system (extracted from paper-mirror, made monochrome)
 
-Source: `paper-mirror/web/style.css`. We keep its structure, spacing, motion, glass, grain and component patterns. Every hue is removed: the green accent (`#7ed5a1`), amber status (`#fbbf24`, `#e0af57`), blue focus (`#2563eb`), and the green-tinted neutrals (`#eceeec`, `#a3a89f`, `#222620`, `#f3f5f1`) become pure neutrals. Implemented as `tokens.css` + CSS Modules on Base UI primitives. Dark theme only, permanently (no light theme).
+Full spec: [`DESIGN.md`](DESIGN.md). Source: `paper-mirror/web/style.css`. We keep its structure, spacing, motion, glass, grain and component patterns. Every hue is removed: the green accent (`#7ed5a1`), amber status (`#fbbf24`, `#e0af57`), blue focus (`#2563eb`), and the green-tinted neutrals (`#eceeec`, `#a3a89f`, `#222620`, `#f3f5f1`) become pure neutrals. Implemented as `tokens.css` + CSS Modules on Base UI primitives. Dark theme only, permanently (no light theme).
 
 ### 3.1 Color tokens (pure neutral)
 
