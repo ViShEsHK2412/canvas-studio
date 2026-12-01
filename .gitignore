@@ -1,0 +1,15 @@
+node_modules/
+dist/
+out/
+build/
+.vite/
+coverage/
+playwright-report/
+test-results/
+*.log
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.canvas/history/
+.claude/settings.local.json
