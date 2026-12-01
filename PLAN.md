@@ -61,7 +61,7 @@ The source of truth is a JSON node tree using Figma's vocabulary (auto-layout, f
 | Concern | Choice |
 |---|---|
 | Runtime | **Node 24 LTS** (machine currently has 22.14 → upgrade first) |
-| Workspace | pnpm 12 workspaces + version catalogs; no Turborepo/Nx |
+| Workspace | npm workspaces (user preference: no pnpm); Node 24 supplied by the `node` dev dependency; no Turborepo/Nx |
 | TypeScript | TS 7, `noEmit` type-check per package; packages export `src/*.ts`; server runs on Node's built-in type stripping → **no build step** for packages |
 | Lint/format | Biome 2.6 |
 | Tests | Vitest 5 (root projects), Playwright for visual/e2e |
@@ -187,19 +187,20 @@ The full spec lives in **[`DESIGN.md`](DESIGN.md)**. Summary:
 
 Each phase ends in something usable. Sizes: **S** (days), **M** (1–2 weeks), **L** (2–4 weeks).
 
-### Phase 0 — Foundations · S
+### Phase 0 — Foundations · S — ✅ done (2026-12-01)
+Reviewed with better-interface, break-ui, animate/web-animation-design; all HIGH/critical findings fixed with regression tests. Reports: [docs/reviews/](docs/reviews/). Deviations: native form elements instead of Base UI for now (fewer dependencies, full keyboard support); ids are lowercase-only (case-insensitive file systems).
 **Goal:** skeleton, schema, persistence core, design system.
-- [ ] **Upgrade to Node 24 LTS.** pnpm 12 workspace + catalogs, TS 7 `noEmit`, Biome, Vitest, Playwright.
-- [ ] `packages/ui`: `tokens.css` (DESIGN.md §12), Inter + Lucide, base components on Base UI; playground page.
-- [ ] `packages/schema`: Node/Op types + Zod schemas, `formatVersion`, migration runner.
-- [ ] `packages/commands`: registry shape (`id`, input schema, handler, `readOnly`/`destructive` metadata, label/shortcut) — every later feature registers here.
-- [ ] `packages/ops`: transactions, inverse ops, undo/redo, `beforeId` moves, gesture transactions.
-- [ ] Server: Hono + ws on `127.0.0.1`, Host/Origin checks, token file, `server.json` lock (one server per project), versioned JSON message protocol (request ids, coalesced presence, never-dropped patches), pino.
-- [ ] Persistence: journal-first, atomic debounced frame writes, startup replay, watcher with own-write detection.
-- [ ] Doc store in the editor with per-node subscriptions; `pnpm dev` runs server + Vite (proxying API and WS).
-- [ ] Project open/create → `.canvas/`.
+- [x] **Node 24** via the `node` dev dependency; npm workspaces, TS 7 `noEmit`, Biome, Vitest. (Playwright arrives with the render service in Phase 3.)
+- [x] `packages/ui`: `tokens.css` (DESIGN.md §12), Inter (bundled) + Lucide, base components on native elements; playground + states workbench.
+- [x] `packages/schema`: Node/Op types + Zod schemas, `formatVersion`, migration runner.
+- [x] `packages/commands`: registry shape (`id`, input schema, handler, `readOnly`/`destructive` metadata, label/shortcut) — every later feature registers here.
+- [x] `packages/ops`: transactions, inverse ops, undo/redo, `beforeId` moves, gesture transactions.
+- [x] Server: Hono + ws on `127.0.0.1`, Host/Origin checks, token file, `server.json` lock (one server per project), versioned JSON message protocol (request ids, coalesced presence, never-dropped patches), pino.
+- [x] Persistence: journal-first, atomic debounced frame writes, startup replay, watcher with own-write detection.
+- [x] Doc store in the editor with per-node subscriptions; `npm run dev` runs server + Vite (proxying API and WS).
+- [x] Project open/create → `.canvas/`.
 
-**Done when:** `pnpm dev` opens the dark monochrome editor shell; killing the server mid-edit loses nothing on restart.
+**Done when:** `npm run dev` opens the dark monochrome editor shell; killing the server mid-edit loses nothing on restart.
 
 ### Phase 1 — Canvas core · M
 **Goal:** infinite canvas with frames rendered from the document, smooth from the start.

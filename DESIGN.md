@@ -99,7 +99,7 @@ The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, 
 | `--fg-3` | `#d4d4d4` | highlighted secondary, checked icons |
 | `--fg-muted` | `#a3a3a3` | control labels, secondary text |
 | `--fg-icon` | `#8f8f8f` | idle icons on glass |
-| `--fg-subtle` | `#737373` | units, placeholders, axis letters, idle small icons (**not body text**) |
+| `--fg-subtle` | `#737373` | idle small icons, decorative hints (**never text**: 3.4:1 on control fills) |
 | `--fg-faint` | `#525252` | disabled, decorative, anchor dots at rest |
 | `--inverse-bg` | `#ffffff` | primary button, switch on, chips |
 | `--inverse-fg` | `#0a0a0a` | text/thumb on inverse |
@@ -117,11 +117,11 @@ The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, 
 | `#d4d4d4` `--fg-3` | 12.1 : 1 | 13.4 : 1 | all text |
 | `#a3a3a3` `--fg-muted` | 7.1 : 1 | 7.8 : 1 | all text |
 | `#8f8f8f` `--fg-icon` | 5.6 : 1 | 6.1 : 1 | text ≥ 12px, icons |
-| `#737373` `--fg-subtle` | 3.8 : 1 | 4.2 : 1 | icons, units, hints only |
+| `#737373` `--fg-subtle` | 3.8 : 1 | 4.2 : 1 | icons only (3.4 : 1 on control fills) |
 | `#525252` `--fg-faint` | 2.3 : 1 | 2.5 : 1 | disabled + decorative only |
 | `#0a0a0a` on `#ffffff` | 19.8 : 1 | — | inverse buttons/chips |
 
-Rule: labels and body text never go below `--fg-muted`.
+Rule: labels and body text never go below `--fg-muted`; short text on control fills (axis letters, units, placeholders) never below `--fg-icon`. Measured in the Phase 0 review: `--fg-subtle` on a control fill is 3.4:1.
 
 ### 3.4 State without color (nothing loops)
 
@@ -259,7 +259,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 - **Fill:** from the left, `--fill-active`; hovered/dragged/focused → `--fill-track-active`.
 - **Handle:** 2×16 `--fg` bar, hidden at rest, shown on hover/drag/focus; hidden if it would overlap the label or value.
 - **Ticks:** 1×6 `--line-strong` at deciles (or per step when ≤10 steps), only while active.
-- **Label** inside at `left: 8px`, 12/500 `--fg-muted`. **Value** inside at `right: 8px`, 12/500 `--font-num`, `--fg-muted` → `--fg` when active; unit after it in `--fg-subtle`.
+- **Label** inside at `left: 8px`, 12/500 `--fg-muted`. **Value** inside at `right: 8px`, 12/500 `--font-num`, `--fg-muted` → `--fg` when active; unit after it in `--fg-icon`.
 - **Pointer (DialKit logic):** 3px threshold separates click from drag; drag maps position to value; click jumps (to the step when ≤10 steps, else to the nearest decile within 3.125%); pointer capture; primary button only; **Escape restores the start value**.
 - **Edit:** double-click the value or press Enter → inset edit box (`inset: 2px 2px 2px auto`, radius `--radius-inner`, `padding: 0 6px`, `--fill-hover`). Enter/blur commits, Escape cancels, Tab commits and moves on. Math allowed (`12*2`).
 - **Keyboard:** Arrow ±step, Shift ±10 steps, Alt ±0.1 step, PageUp/Down, Home/End.
@@ -268,7 +268,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 ### 9.3 Number fields row (X · Y · W · H · rotation)
 - **Row:** grid of equal fields, `gap: 4px`.
 - **Field:** `--row-h`, radius 6, `--fill-control`, `padding: 0 6px`, gap 4. Hover, `:focus-within` and scrubbing → `--fill-hover`.
-- **Axis letter / icon** (12/500 `--fg-subtle` → `--fg-muted` on hover) is the **scrub handle**: `cursor: ew-resize`, no text selection, pointer lock while scrubbing. Shift ×10, Alt ×0.1.
+- **Axis letter / icon** (12/500 `--fg-icon` → `--fg-muted` on hover; text on a control fill needs 4.5:1, so never `--fg-subtle`) is the **scrub handle**: `cursor: ew-resize`, no text selection, pointer lock while scrubbing. Shift ×10, Alt ×0.1.
 - **Value:** right-aligned, 12/500 `--font-num` `--fg-2`, `--fg` on hover; a click focuses and selects all. Math allowed.
 - **Lock toggle** (W/H proportional): `link` / `unlink` icon, `--fg-subtle` → `--fg` when pressed, `aria-pressed`.
 - Multi-selection with different values shows `Mixed` in `--fg-muted`; `Mixed+10` works.

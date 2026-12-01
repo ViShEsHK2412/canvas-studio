@@ -1,0 +1,167 @@
+import type { CanvasNode, HistoryState } from '@canvas/schema'
+import type { ToastItem } from '@canvas/ui'
+import { createContext, useContext, useSyncExternalStore } from 'react'
+import { create } from 'zustand'
+import type { ConnectionState } from './connection.machine.ts'
+import { CommandFailed, Connection, type Notice } from './connection.ts'
+import { DocStore } from './docStore.ts'
+
+/** Editor-only UI state (not part of the document). */
+interface UiState {
+  pageId: string | null
+  selectedId: string | null
+  toasts: ToastItem[]
+  /** Name of the create/delete action in flight; buttons show busy and ignore repeats. */
+  busy: string | null
+  setBusy: (name: string | null) => void
+  select: (id: string | null) => void
+  setPage: (id: string | null) => void
+  toast: (notice: Notice) => void
+  dismiss: (id: string) => void
+}
+
+let toastSeq = 0
+const TOAST_MS = 4000
+const MAX_TOASTS = 4
+
+export const useUi = create<UiState>((set, get) => ({
+  pageId: null,
+  selectedId: null,
+  toasts: [],
+  busy: null,
+  setBusy: (busy) => set({ busy }),
+  select: (id) => set({ selectedId: id }),
+  setPage: (id) => set({ pageId: id, selectedId: null }),
+  toast: (notice) => {
+    const id = `t${++toastSeq}`
+    // Identical messages replace each other instead of stacking.
+    const rest = get().toasts.filter((t) => t.message !== notice.message)
+    set({ toasts: [...rest, { id, ...notice }].slice(-MAX_TOASTS) })
+    if (notice.level === 'info') setTimeout(() => get().dismiss(id), TOAST_MS)
+  },
+  dismiss: (id) => set({ toasts: get().toasts.filter((t) => t.id !== id) }),
+}))
+
+export interface Services {
+  store: DocStore
+  connection: Connection
+}
+
+export function createServices(): Services {
+  const store = new DocStore()
+  const connection = new Connection(store, (notice) => useUi.getState().toast(notice))
+  return { store, connection }
+}
+
+export const ServicesContext = createContext<Services | null>(null)
+
+export function useServices(): Services {
+  const services = useContext(ServicesContext)
+  if (!services) throw new Error('ServicesContext missing')
+  return services
+}
+
+export function useConnectionState(): ConnectionState {
+  const { connection } = useServices()
+  return useSyncExternalStore(connection.subscribe, connection.getState)
+}
+
+/** Re-renders on any document change; use for lists. */
+export function useDocVersion(): number {
+  const { store } = useServices()
+  return useSyncExternalStore(store.subscribe, () => store.version)
+}
+
+/** Re-renders only when this node changes. */
+export function useNode(id: string | null): CanvasNode | undefined {
+  const { store } = useServices()
+  return useSyncExternalStore(
+    (listener) => (id ? store.subscribeNode(id, listener) : () => {}),
+    () => (id ? store.get(id) : undefined),
+  )
+}
+
+/*
+ * Render code must read the document ONLY through these hooks. The React Compiler memoizes
+ * render-time computations by their inputs; a direct `store.get()` in render looks constant to
+ * it and goes stale. Each hook returns an immutable snapshot that changes identity on update.
+ */
+
+export function useRootIds(): readonly string[] {
+  const { store } = useServices()
+  return useSyncExternalStore(store.subscribe, () => store.doc.rootIds)
+}
+
+export function useReady(): boolean {
+  const { store } = useServices()
+  return useSyncExternalStore(store.subscribe, () => store.ready)
+}
+
+export function useProject() {
+  const { store } = useServices()
+  return useSyncExternalStore(store.subscribe, () => store.project)
+}
+
+export function useHistory(): HistoryState {
+  const { store } = useServices()
+  return useSyncExternalStore(store.subscribe, () => store.history)
+}
+
+/** Plain-language message for a failed command; says what happened and what to do. */
+export function describeFailure(error: unknown): string {
+  const code = error instanceof CommandFailed ? error.code : 'internal'
+  const detail = error instanceof Error ? error.message : ''
+  switch (code) {
+    case 'offline':
+      return "You're offline, so this wasn't saved. It will work again once the server is back."
+    case 'timeout':
+      return "The server didn't answer in time. Try again."
+    case 'conflict':
+      return 'This changed somewhere else at the same moment, so your change was not applied. Try again.'
+    case 'not_found':
+      return 'That item no longer exists. It may have been deleted.'
+    case 'bad_parent':
+    case 'bad_anchor':
+    case 'cycle':
+      return "That move isn't possible here."
+    case 'invalid_input':
+    case 'invalid':
+      return `That value isn't allowed: ${
+        detail
+          .replace(/^.*?: /s, '')
+          .split('\n')[0]
+          ?.replace(/^✖\s*/, '') ?? ''
+      }`
+    default:
+      return 'Something went wrong on the server. Check the server log, then try again.'
+  }
+}
+
+/** Run a command and surface failures as a toast. Resolves to undefined on failure. */
+export function useRun() {
+  const { connection } = useServices()
+  const toast = useUi((s) => s.toast)
+  return async <T>(command: string, input?: unknown): Promise<T | undefined> => {
+    try {
+      return await connection.run<T>(command, input)
+    } catch (error) {
+      toast({
+        level: error instanceof CommandFailed && error.code === 'offline' ? 'info' : 'error',
+        message: describeFailure(error),
+      })
+      return undefined
+    }
+  }
+}
+
+/** Run a command; reject with a readable Error (for fields that restore their draft on failure). */
+export function useCommit() {
+  const { connection } = useServices()
+  return async (command: string, input: unknown): Promise<void> => {
+    try {
+      await connection.run(command, input)
+    } catch (error) {
+      throw new Error(describeFailure(error))
+    }
+  }
+}

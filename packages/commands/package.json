@@ -1,0 +1,16 @@
+{
+  "name": "@canvas/commands",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@canvas/ops": "*",
+    "@canvas/schema": "*",
+    "zod": "4.6.7"
+  }
+}

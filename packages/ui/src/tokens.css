@@ -1,0 +1,147 @@
+/* Canvas Studio editor tokens — DESIGN.md §12. Monochrome, dark only, minimal motion. */
+@layer reset, tokens, base, components, app;
+
+@layer reset {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  html,
+  body,
+  h1,
+  h2,
+  h3,
+  p,
+  ul,
+  ol,
+  figure,
+  fieldset,
+  legend {
+    margin: 0;
+  }
+  ul,
+  ol {
+    padding: 0;
+    list-style: none;
+  }
+  fieldset {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+    margin: 0;
+  }
+  button {
+    cursor: default;
+  }
+  svg {
+    display: block;
+    flex: none;
+  }
+}
+
+@layer tokens {
+  :root {
+    color-scheme: dark;
+
+    --bg-0: #020202;
+    --bg-canvas: #0a0a0a;
+    --surface-1: #171717;
+    --surface-2: #222222;
+    --hairline: #262626;
+    --line: rgb(255 255 255 / 8%);
+    --line-strong: rgb(255 255 255 / 16%);
+    --divider: rgb(255 255 255 / 6%);
+    --fill-control: rgb(255 255 255 / 4%);
+    --fill-hover: rgb(255 255 255 / 7%);
+    --fill-hover-2: rgb(255 255 255 / 8%);
+    --fill-active: rgb(255 255 255 / 10%);
+    --fill-selected: rgb(255 255 255 / 11%);
+    --fill-track-active: rgb(255 255 255 / 16%);
+    --fg: #fafafa;
+    --fg-2: #e5e5e5;
+    --fg-3: #d4d4d4;
+    --fg-muted: #a3a3a3;
+    --fg-icon: #8f8f8f;
+    --fg-subtle: #737373;
+    --fg-faint: #525252;
+    --inverse-bg: #ffffff;
+    --inverse-fg: #0a0a0a;
+    --focus: rgb(255 255 255 / 90%);
+    --glass: rgb(23 23 23 / 72%);
+    --glass-filter: blur(32px) saturate(100%) brightness(0.4);
+    --backdrop: rgb(0 0 0 / 55%);
+
+    --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --text-11: 11px;
+    --text-12: 12px;
+    --text-13: 13px;
+    --text-14: 14px;
+    --text-18: 18px;
+
+    --row-h: 28px;
+    --row-gap: 4px;
+    --radius-inner: 4px;
+    --radius-6: 6px;
+    --radius-8: 8px;
+    --radius-18: 18px;
+    --radius-pill: 999px;
+
+    --dur-hover: 100ms;
+    --dur-fade: 100ms;
+    --ease: ease-out;
+
+    --shadow-dialog: 0 24px 64px rgb(0 0 0 / 45%);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --dur-hover: 0ms;
+      --dur-fade: 0ms;
+    }
+  }
+
+  @media (prefers-reduced-transparency: reduce) {
+    :root {
+      --glass: #171717;
+      --glass-filter: none;
+    }
+  }
+}
+
+@layer base {
+  html {
+    font: 16px / 1.5 var(--font-sans);
+    background: var(--bg-0);
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+}

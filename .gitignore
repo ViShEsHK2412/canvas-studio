@@ -13,3 +13,5 @@ test-results/
 Thumbs.db
 .canvas/history/
 .claude/settings.local.json
+sandbox/
+*.tsbuildinfo

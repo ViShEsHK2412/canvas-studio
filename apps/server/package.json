@@ -1,0 +1,26 @@
+{
+  "name": "@canvas/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch-path=src --watch-path=../../packages src/main.ts",
+    "start": "node src/main.ts",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@canvas/commands": "*",
+    "@canvas/ops": "*",
+    "@canvas/schema": "*",
+    "@hono/node-server": "2.1.11",
+    "chokidar": "6.0.0",
+    "hono": "4.13.23",
+    "pino": "10.4.0",
+    "write-file-atomic": "8.0.0",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/write-file-atomic": "4.0.3",
+    "@types/ws": "8.18.2"
+  }
+}
