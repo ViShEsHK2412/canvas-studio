@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { createFrame, deleteNode, undoRedo } from '../state/actions.ts'
+import { createFrame, deleteNode, duplicateFrame, undoRedo } from '../state/actions.ts'
 import { useServices, useUi } from '../state/app.ts'
 
 const NON_TEXT_INPUTS = new Set([
@@ -41,7 +41,7 @@ export function isShortcutSurface(target: EventTarget | null): boolean {
   return !!el.closest?.('[data-shortcut-scope]')
 }
 
-export type ShortcutAction = 'undo' | 'redo' | 'newFrame' | 'delete' | 'deselect'
+export type ShortcutAction = 'undo' | 'redo' | 'newFrame' | 'delete' | 'deselect' | 'duplicate'
 
 /** Layout-independent (event.code) matching. Typing in a field never triggers shortcuts. */
 export function matchShortcut(
@@ -54,6 +54,7 @@ export function matchShortcut(
   if (isTypingTarget(e.target)) return null
   if (mod && !e.altKey && e.code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo'
   if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyY') return 'redo'
+  if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyD') return 'duplicate'
   if (mod || e.altKey) return null
   if (e.code === 'Escape') return 'deselect'
   if (!isShortcutSurface(e.target)) return null
@@ -68,6 +69,11 @@ export function useShortcuts(pageId: string | null) {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e)
       if (!action) return
+      // Mid-drag, history and structure must not change under the gesture (Escape cancels it).
+      if (action !== 'deselect' && services.store.gestureActive) {
+        e.preventDefault()
+        return
+      }
       const ui = useUi.getState()
       switch (action) {
         case 'undo':
@@ -85,6 +91,12 @@ export function useShortcuts(pageId: string | null) {
           if (!id || !node || node.type === 'page') return
           e.preventDefault()
           deleteNode(services, id)
+          return
+        }
+        case 'duplicate': {
+          e.preventDefault()
+          const id = ui.selectedId
+          if (id) duplicateFrame(services, id)
           return
         }
         case 'deselect':

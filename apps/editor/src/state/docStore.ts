@@ -1,5 +1,5 @@
 import { applyOps, Doc } from '@canvas/ops'
-import type { CanvasNode, HistoryState, ServerMessage } from '@canvas/schema'
+import type { CanvasNode, HistoryState, Op, ServerMessage } from '@canvas/schema'
 
 type Welcome = Extract<ServerMessage, { t: 'welcome' }>
 type Patch = Extract<ServerMessage, { t: 'patch' }>
@@ -12,6 +12,17 @@ const EMPTY_HISTORY: HistoryState = {
 }
 
 /**
+ * Local gesture preview (FEEL.md: no lag). A drag shows its result immediately in the mirror;
+ * the server never sees previews.
+ *
+ *   none ──setPreview──▶ active ──setPreview*──▶ active
+ *                          │ clearPreview ─▶ none (document restored exactly)
+ *                          │ commitPending ─▶ pending ──patch arrives──▶ none (patch replaces it, no flicker)
+ *                                                 └─ abandonPending (command failed) ─▶ none
+ */
+type Preview = { ops: Op[]; revert: Op[]; touched: Set<string>; pending: boolean }
+
+/**
  * The editor's mirror of the server document. Panels subscribe per node, so an edit to one
  * frame re-renders only what shows that frame. `version` changes on every update for list views.
  */
@@ -21,8 +32,10 @@ export class DocStore {
   history: HistoryState = EMPTY_HISTORY
   project: Welcome['project'] | null = null
   version = 0
+  private preview: Preview | null = null
   private readonly listeners = new Set<() => void>()
   private readonly nodeListeners = new Map<string, Set<() => void>>()
+  private readonly touchedListeners = new Set<(touched: Set<string> | null) => void>()
 
   get ready(): boolean {
     return this.rev >= 0
@@ -32,6 +45,7 @@ export class DocStore {
     const doc = Doc.fromNodes(message.nodes)
     doc.rootIds = [...message.rootIds]
     this.doc = doc
+    this.preview = null
     this.rev = message.rev
     this.history = message.history
     this.project = message.project
@@ -42,15 +56,94 @@ export class DocStore {
   apply(patch: Patch): boolean {
     if (patch.rev <= this.rev) return true
     if (patch.rev !== this.rev + 1) return false
+    const preview = this.preview
+    const touched = new Set<string>()
+    // Take the preview off so the patch applies to the real document state.
+    if (preview) {
+      applyOps(this.doc, preview.revert)
+      for (const id of preview.touched) touched.add(id)
+      this.preview = null
+    }
     try {
-      const { touched } = applyOps(this.doc, patch.ops)
-      this.rev = patch.rev
-      this.history = patch.history
+      for (const id of applyOps(this.doc, patch.ops).touched) touched.add(id)
+    } catch {
+      if (preview) this.reapply(preview)
+      return false
+    }
+    this.rev = patch.rev
+    this.history = patch.history
+    // A preview goes back on top: in progress always; committed until the document already shows
+    // it (our own patch arrived). That way a change from elsewhere never makes a drop snap back.
+    if (preview && !(preview.pending && this.satisfies(preview.ops))) this.reapply(preview)
+    this.emit(touched)
+    return true
+  }
+
+  /** Does the document already hold every value these update ops would set? */
+  private satisfies(ops: Op[]): boolean {
+    return ops.every((op) => {
+      if (op.op !== 'update') return true
+      const node = this.doc.get(op.id) as Record<string, unknown> | undefined
+      if (!node) return true
+      return Object.entries(op.set).every(
+        ([key, value]) => JSON.stringify(node[key]) === JSON.stringify(value),
+      )
+    })
+  }
+
+  /** The command for a committed preview finished: drop it (its own patch has already been applied). */
+  settlePending(): void {
+    if (this.preview?.pending) this.clearPreview()
+  }
+
+  /** A gesture is being previewed and has not been committed yet. */
+  get gestureActive(): boolean {
+    return this.preview !== null && !this.preview.pending
+  }
+
+  private reapply(preview: Preview): void {
+    try {
+      const { inverse } = applyOps(this.doc, preview.ops)
+      this.preview = { ...preview, revert: inverse }
+    } catch {
+      this.preview = null
+    }
+  }
+
+  /** Show `ops` locally, replacing any previous preview. Invalid previews are ignored. */
+  setPreview(ops: Op[]): boolean {
+    const old = this.preview
+    const touched = new Set<string>(old?.touched ?? [])
+    if (old) applyOps(this.doc, old.revert)
+    try {
+      const result = applyOps(this.doc, ops)
+      for (const id of result.touched) touched.add(id)
+      this.preview = { ops, revert: result.inverse, touched: result.touched, pending: false }
       this.emit(touched)
       return true
     } catch {
+      this.preview = null
+      if (old) this.reapply(old)
       return false
     }
+  }
+
+  /** Drop the preview and restore the document exactly. */
+  clearPreview(): void {
+    const old = this.preview
+    if (!old) return
+    applyOps(this.doc, old.revert)
+    this.preview = null
+    this.emit(old.touched)
+  }
+
+  /** The gesture was committed: keep showing it until the server's patch replaces it. */
+  commitPending(): void {
+    if (this.preview) this.preview.pending = true
+  }
+
+  get hasPreview(): boolean {
+    return this.preview !== null
   }
 
   get(id: string): CanvasNode | undefined {
@@ -75,6 +168,12 @@ export class DocStore {
     }
   }
 
+  /** Every change with the ids it touched (null = everything, after a reset). For renderers. */
+  subscribeTouched(listener: (touched: Set<string> | null) => void): () => void {
+    this.touchedListeners.add(listener)
+    return () => this.touchedListeners.delete(listener)
+  }
+
   private emit(touched: Set<string> | null): void {
     this.version++
     if (touched === null) {
@@ -82,6 +181,7 @@ export class DocStore {
     } else {
       for (const id of touched) for (const l of this.nodeListeners.get(id) ?? []) l()
     }
+    for (const l of this.touchedListeners) l(touched)
     for (const l of this.listeners) l()
   }
 }

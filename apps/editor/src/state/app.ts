@@ -2,6 +2,7 @@ import type { CanvasNode, HistoryState } from '@canvas/schema'
 import type { ToastItem } from '@canvas/ui'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
+import { CameraStore } from '../canvas/cameraStore.ts'
 import type { ConnectionState } from './connection.machine.ts'
 import { CommandFailed, Connection, type Notice } from './connection.ts'
 import { DocStore } from './docStore.ts'
@@ -45,12 +46,22 @@ export const useUi = create<UiState>((set, get) => ({
 export interface Services {
   store: DocStore
   connection: Connection
+  /** The canvas camera; lives outside React so panning never re-renders. */
+  camera: CameraStore
+  /** The canvas viewport size in CSS px, kept current by the canvas. */
+  viewport: { width: number; height: number }
 }
 
 export function createServices(): Services {
   const store = new DocStore()
   const connection = new Connection(store, (notice) => useUi.getState().toast(notice))
-  return { store, connection }
+  return { store, connection, camera: new CameraStore(), viewport: { width: 0, height: 0 } }
+}
+
+/** Zoom as a whole percentage, for the zoom readout. */
+export function useZoomPercent(): number {
+  const { camera } = useServices()
+  return useSyncExternalStore(camera.subscribe, () => Math.round(camera.camera.zoom * 100))
 }
 
 export const ServicesContext = createContext<Services | null>(null)

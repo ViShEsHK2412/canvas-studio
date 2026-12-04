@@ -16,6 +16,10 @@ export const NodeType = z.enum(['page', 'frame', 'rect', 'text', 'image'])
 export type NodeType = z.infer<typeof NodeType>
 
 const finite = z.number().finite()
+/** Canvas coordinates: ±1,000,000 px keeps every frame inside Chrome's layout limits at max zoom. */
+export const COORD_LIMIT = 1_000_000
+const coord = finite.min(-COORD_LIMIT).max(COORD_LIMIT)
+const length = finite.min(0).max(COORD_LIMIT)
 
 // Control characters and bidi overrides/isolates can make a name display as something else.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
@@ -29,14 +33,30 @@ export const Name = z
 
 export const Sizing = z.strictObject({
   mode: z.enum(['fixed', 'hug', 'fill']),
-  value: finite.min(0).optional(),
+  value: length.optional(),
   min: finite.min(0).optional(),
   max: finite.min(0).optional(),
 })
 export type Sizing = z.infer<typeof Sizing>
 
-/** Colors are stored as CSS color strings (hex, oklch(), rgb()). Validated loosely here. */
-const Color = z.string().min(1).max(64)
+/**
+ * Colors are CSS color strings: hex, a color function (rgb(), oklch(), …) or a named color.
+ * Never url(), var() or anything that could load a resource or escape the declaration.
+ */
+const NAMED_COLORS = new Set(
+  'aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent currentcolor'.split(
+    ' ',
+  ),
+)
+
+export const Color = z
+  .string()
+  .max(64)
+  .regex(
+    /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color)\([0-9a-zA-Z.%,/\s+-]*\))$/,
+    'not a supported CSS color',
+  )
+  .or(z.string().refine((v) => NAMED_COLORS.has(v.toLowerCase()), 'not a supported CSS color'))
 
 export const SolidPaint = z.strictObject({
   type: z.literal('solid'),
@@ -46,6 +66,77 @@ export const SolidPaint = z.strictObject({
 })
 export const Paint = z.discriminatedUnion('type', [SolidPaint])
 export type Paint = z.infer<typeof Paint>
+
+export const LayoutMode = z.enum(['none', 'row', 'column', 'grid'])
+export type LayoutMode = z.infer<typeof LayoutMode>
+
+/** Auto layout (Figma vocabulary; rendered as flexbox / grid). */
+export const Layout = z.strictObject({
+  mode: LayoutMode,
+  gap: finite.min(0).optional(),
+  /** Cross-axis gap when wrapping, or row gap in grid. */
+  rowGap: finite.min(0).optional(),
+  /** top, right, bottom, left */
+  padding: z.tuple([finite.min(0), finite.min(0), finite.min(0), finite.min(0)]).optional(),
+  /** Main-axis distribution. */
+  justify: z.enum(['start', 'center', 'end', 'space-between']).optional(),
+  /** Cross-axis alignment. */
+  align: z.enum(['start', 'center', 'end', 'stretch', 'baseline']).optional(),
+  wrap: z.boolean().optional(),
+  /** Grid: number of equal columns. */
+  columns: z.number().int().min(1).max(48).optional(),
+})
+export type Layout = z.infer<typeof Layout>
+
+export const Stroke = z.strictObject({
+  color: Color,
+  opacity: z.number().min(0).max(1).default(1),
+  width: finite.min(0).max(1000),
+  align: z.enum(['inside', 'center', 'outside']).default('inside'),
+  visible: z.boolean().default(true),
+})
+export type Stroke = z.infer<typeof Stroke>
+
+const Shadow = {
+  x: coord,
+  y: coord,
+  blur: finite.min(0),
+  spread: finite.default(0),
+  color: Color,
+  visible: z.boolean().default(true),
+}
+export const Effect = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('dropShadow'), ...Shadow }),
+  z.strictObject({ type: z.literal('innerShadow'), ...Shadow }),
+  z.strictObject({
+    type: z.literal('layerBlur'),
+    radius: finite.min(0).max(1000),
+    visible: z.boolean().default(true),
+  }),
+  z.strictObject({
+    type: z.literal('backgroundBlur'),
+    radius: finite.min(0).max(1000),
+    visible: z.boolean().default(true),
+  }),
+])
+export type Effect = z.infer<typeof Effect>
+
+/** Basic type style for a whole text node (per-range runs come with rich text editing). */
+export const Font = z.strictObject({
+  family: z
+    .string()
+    .regex(/^[\w\s,'"-]{1,120}$/)
+    .optional(),
+  size: finite.min(1).max(1000).optional(),
+  weight: z.number().int().min(1).max(1000).optional(),
+  /** px when > 4, otherwise a multiplier. */
+  lineHeight: finite.min(0).max(1000).optional(),
+  /** em */
+  letterSpacing: finite.min(-1).max(5).optional(),
+  align: z.enum(['left', 'center', 'right', 'justify']).optional(),
+  italic: z.boolean().optional(),
+})
+export type Font = z.infer<typeof Font>
 
 export const TextRun = z.strictObject({
   /** Offsets are UTF-16 code units. */
@@ -62,12 +153,20 @@ export const TextContent = z.strictObject({
 /** Props that ops may set. Structural fields (id, type, parentId, children) are excluded. */
 export const NodeProps = z.strictObject({
   name: Name,
-  x: finite,
-  y: finite,
+  /** 'absolute' ignores the parent's auto layout and uses x/y. */
+  position: z.enum(['auto', 'absolute']),
+  x: coord,
+  y: coord,
   rotation: finite,
   width: Sizing,
   height: Sizing,
+  layout: Layout,
+  /** Clip content to the node bounds (frames default to true when unset). */
+  clip: z.boolean(),
   fills: z.array(Paint).max(32),
+  strokes: z.array(Stroke).max(16),
+  effects: z.array(Effect).max(16),
+  font: Font,
   radius: z.tuple([finite.min(0), finite.min(0), finite.min(0), finite.min(0)]),
   opacity: z.number().min(0).max(1),
   hidden: z.boolean(),
@@ -75,7 +174,20 @@ export const NodeProps = z.strictObject({
   tag: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   text: TextContent,
   attrs: z.record(z.string().regex(/^[a-zA-Z_:][\w:.-]{0,63}$/), z.string().max(2000)),
-  css: z.record(z.string().regex(/^-?[a-z][a-z0-9-]{0,63}$/), z.string().max(2000)),
+  /** Escape hatch for CSS the panel doesn't model. No url(), imports or expressions. */
+  css: z.record(
+    z.string().regex(/^-?[a-z][a-z0-9-]{0,63}$/),
+    z
+      .string()
+      .max(2000)
+      .refine(
+        (v) =>
+          !/(url|image-set|image|cross-fade|element|src|expression|attr|paint|env)\s*\(|@import|[{};<>\\]|\/\*/i.test(
+            v,
+          ),
+        'unsafe CSS value',
+      ),
+  ),
 })
 export type NodeProps = z.infer<typeof NodeProps>
 export const PropKey = NodeProps.keyof()

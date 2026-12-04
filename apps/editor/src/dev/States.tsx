@@ -1,5 +1,6 @@
 import { type CanvasNode, FORMAT_VERSION, type ServerMessage } from '@canvas/schema'
 import { useMemo, useSyncExternalStore } from 'react'
+import { CameraStore } from '../canvas/cameraStore.ts'
 import { type Services, ServicesContext, useUi } from '../state/app.ts'
 import type { ConnectionState } from '../state/connection.machine.ts'
 import { Connection } from '../state/connection.ts'
@@ -158,7 +159,7 @@ function buildServices(fixture: Fixture): Services {
   }
   const connection = new Connection(store, () => {})
   connection.state = fixture.connection
-  return { store, connection }
+  return { store, connection, camera: new CameraStore(), viewport: { width: 0, height: 0 } }
 }
 
 const subscribeUrl = (l: () => void) => {

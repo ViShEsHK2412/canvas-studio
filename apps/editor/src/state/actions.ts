@@ -50,6 +50,14 @@ export function createPage(services: Services) {
   })
 }
 
+export function duplicateFrame(services: Services, id: string) {
+  if (services.store.get(id)?.type !== 'frame' || !ensureOnline(services)) return
+  void exclusive('frame.duplicate', async () => {
+    const result = await services.connection.run<{ id: string }>('frame.duplicate', { id })
+    useUi.getState().select(result.id)
+  })
+}
+
 export function deleteNode(services: Services, id: string) {
   if (!ensureOnline(services)) return
   const name = services.store.get(id)?.name ?? 'layer'

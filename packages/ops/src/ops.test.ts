@@ -301,3 +301,25 @@ describe('Gesture', () => {
     expect(doc.get('f1')?.x).toBe(0)
   })
 })
+
+describe('history as seen by listeners', () => {
+  it('after undo, listeners already see a redo step (and vice versa)', () => {
+    const engine = new Engine(fixture())
+    const seen: string[] = []
+    engine.onCommit(() =>
+      seen.push(`undo=${engine.canUndo} redo=${engine.canRedo} next=${engine.redoLabel()}`),
+    )
+    engine.commit({
+      ops: [{ op: 'update', id: 'r1', set: { name: 'A' } }],
+      author: 'user',
+      label: 'rename',
+    })
+    engine.undo('user')
+    engine.redo('user')
+    expect(seen).toEqual([
+      'undo=true redo=false next=null',
+      'undo=false redo=true next=rename',
+      'undo=true redo=false next=null',
+    ])
+  })
+})

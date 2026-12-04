@@ -11,8 +11,10 @@ import {
   TextField,
   Toasts,
 } from '@canvas/ui'
-import { File, Frame, Plus, Redo2, RotateCw, Trash2, Undo2 } from 'lucide-react'
+import { ChevronDown, File, Frame, Plus, Redo2, RotateCw, Trash2, Undo2 } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
+import { Canvas } from '../canvas/Canvas.tsx'
+import { cameraActions } from '../canvas/cameraActions.ts'
 import { createFrame, createPage, deleteNode, undoRedo } from '../state/actions.ts'
 import {
   useCommit,
@@ -24,6 +26,7 @@ import {
   useRootIds,
   useServices,
   useUi,
+  useZoomPercent,
 } from '../state/app.ts'
 import type { ConnectionState } from '../state/connection.machine.ts'
 import s from './editor.module.css'
@@ -74,7 +77,7 @@ export function Editor() {
           <p className={s.hint}>{failed ? 'Unavailable' : 'Loading…'}</p>
         )}
       </aside>
-      <main className={s.canvas} aria-label="Canvas" data-shortcut-scope tabIndex={-1}>
+      <main className={s.canvas} aria-label="Canvas">
         <CanvasPlaceholder pageId={currentPageId} ready={ready} connection={connection} />
       </main>
       <aside className={`${s.panel} ${s.right}`} aria-label="Properties">
@@ -114,8 +117,51 @@ function TopBar({ connection }: { connection: ConnectionState }) {
       >
         <Redo2 size={16} aria-hidden />
       </IconButton>
+      <ZoomMenu />
       <StatusDot kind={status.kind} label={status.label} />
     </header>
+  )
+}
+
+const ZOOM_ACTIONS = [
+  { value: 'in', label: 'Zoom in (Ctrl +)' },
+  { value: 'out', label: 'Zoom out (Ctrl −)' },
+  { value: '100', label: 'Zoom to 100% (Shift 0)' },
+  { value: 'fit', label: 'Zoom to fit (Shift 1)' },
+  { value: 'selection', label: 'Zoom to selection (Shift 2)' },
+] as const
+
+/** Current zoom, and the zoom commands (the same ones the keyboard uses). */
+function ZoomMenu() {
+  const services = useServices()
+  const percent = useZoomPercent()
+  const hasSelection = useUi((u) => u.selectedId !== null)
+  return (
+    <div className={s.zoom}>
+      <select
+        aria-label={`Zoom, ${percent}%`}
+        value=""
+        onChange={(e) => {
+          const actions = cameraActions(services)
+          const choice = e.currentTarget.value
+          if (choice === 'in') actions.zoomIn()
+          else if (choice === 'out') actions.zoomOut()
+          else if (choice === '100') actions.zoomTo100()
+          else if (choice === 'fit') actions.fitAll()
+          else if (choice === 'selection') actions.fitSelection()
+        }}
+      >
+        <option value="" disabled hidden>
+          {percent}%
+        </option>
+        {ZOOM_ACTIONS.map((a) => (
+          <option key={a.value} value={a.value} disabled={a.value === 'selection' && !hasSelection}>
+            {a.label}
+          </option>
+        ))}
+      </select>
+      <ChevronDown size={14} aria-hidden />
+    </div>
   )
 }
 
@@ -246,23 +292,24 @@ function CanvasPlaceholder({
   }
   const count = page?.children.length ?? 0
   return (
-    <div className={s.empty}>
-      <h1>
-        {count === 0
-          ? 'This page is empty'
-          : count === 1
-            ? `1 frame on ${page?.name}`
-            : `${count} frames on ${page?.name}`}
-      </h1>
-      <p>The canvas arrives in Phase 1. Frames are listed on the left and edited on the right.</p>
-      <Button
-        disabled={connection.kind !== 'open' || !pageId || busy !== null}
-        aria-busy={busy === 'frame.create' || undefined}
-        onClick={() => createFrame(services, pageId)}
-      >
-        <Plus size={14} aria-hidden /> New frame
-      </Button>
-    </div>
+    <>
+      <Canvas pageId={pageId} />
+      {count === 0 ? (
+        <div className={`${s.empty} ${s.emptyOverlay}`}>
+          <h1>This page is empty</h1>
+          <p>
+            Press F or use the button to add a frame. Scroll to pan, Ctrl+scroll or pinch to zoom.
+          </p>
+          <Button
+            disabled={connection.kind !== 'open' || !pageId || busy !== null}
+            aria-busy={busy === 'frame.create' || undefined}
+            onClick={() => createFrame(services, pageId)}
+          >
+            <Plus size={14} aria-hidden /> New frame
+          </Button>
+        </div>
+      ) : null}
+    </>
   )
 }
 

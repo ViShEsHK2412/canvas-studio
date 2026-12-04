@@ -153,3 +153,89 @@ describe('shortcuts', () => {
     expect(key('KeyZ', { ctrlKey: true, target: inPanel })).toBe('undo')
   })
 })
+
+describe('DocStore previews', () => {
+  const frameWelcome = {
+    ...welcome,
+    nodes: welcome.nodes.map((n) => (n.id === 'f1' ? { ...n, x: 0 } : n)),
+  }
+
+  it('shows a preview instantly and clears it exactly', () => {
+    const store = new DocStore()
+    store.reset(frameWelcome)
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 50 } }])
+    expect(store.get('f1')?.x).toBe(50)
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 80 } }])
+    expect(store.get('f1')?.x).toBe(80)
+    store.clearPreview()
+    expect(store.get('f1')?.x).toBe(0)
+    expect(store.rev).toBe(5)
+  })
+
+  it('a committed preview is replaced by the server patch with no flicker or double-apply', () => {
+    const store = new DocStore()
+    store.reset(frameWelcome)
+    const seen: (number | undefined)[] = []
+    store.subscribeNode('f1', () => seen.push(store.get('f1')?.x))
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 80 } }])
+    store.commitPending()
+    store.apply({ ...patch(6, 'F'), ops: [{ op: 'update', id: 'f1', set: { x: 80 } }] })
+    expect(seen).toEqual([80, 80])
+    expect(store.hasPreview).toBe(false)
+  })
+
+  it('a preview in progress survives patches from elsewhere and stays on top', () => {
+    const store = new DocStore()
+    store.reset(frameWelcome)
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 80 } }])
+    store.apply(patch(6, 'Renamed elsewhere'))
+    expect(store.get('f1')).toMatchObject({ x: 80, name: 'Renamed elsewhere' })
+    store.clearPreview()
+    expect(store.get('f1')).toMatchObject({ x: 0, name: 'Renamed elsewhere' })
+  })
+
+  it('a preview that no longer applies (node deleted) is dropped safely', () => {
+    const store = new DocStore()
+    store.reset(frameWelcome)
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 80 } }])
+    expect(store.apply({ ...patch(6, 'x'), ops: [{ op: 'delete', id: 'f1' }] })).toBe(true)
+    expect(store.get('f1')).toBeUndefined()
+    expect(store.hasPreview).toBe(false)
+    expect(store.setPreview([{ op: 'update', id: 'ghost', set: { x: 1 } }])).toBe(false)
+  })
+})
+
+describe('committed previews vs. patches from elsewhere (break M2)', () => {
+  const frameWelcome = {
+    ...welcome,
+    nodes: welcome.nodes.map((n) => (n.id === 'f1' ? { ...n, x: 0 } : n)),
+  }
+  it('a dropped frame never snaps back when another change lands first', () => {
+    const store = new DocStore()
+    store.reset(frameWelcome)
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 80 } }])
+    store.commitPending()
+    expect(store.gestureActive).toBe(false)
+    // Someone else's change arrives before ours.
+    store.apply(patch(6, 'Renamed elsewhere'))
+    expect(store.get('f1')).toMatchObject({ x: 80, name: 'Renamed elsewhere' })
+    // Ours arrives: the preview is now redundant and is dropped.
+    store.apply({
+      ...patch(7, 'Renamed elsewhere'),
+      ops: [{ op: 'update', id: 'f1', set: { x: 80 } }],
+    })
+    expect(store.hasPreview).toBe(false)
+    expect(store.get('f1')?.x).toBe(80)
+  })
+  it('settlePending drops a committed preview without changing what is shown', () => {
+    const store = new DocStore()
+    store.reset(frameWelcome)
+    store.setPreview([{ op: 'update', id: 'f1', set: { x: 80 } }])
+    expect(store.gestureActive).toBe(true)
+    store.commitPending()
+    store.apply({ ...patch(6, 'F'), ops: [{ op: 'update', id: 'f1', set: { x: 80 } }] })
+    store.settlePending()
+    expect(store.get('f1')?.x).toBe(80)
+    expect(store.hasPreview).toBe(false)
+  })
+})

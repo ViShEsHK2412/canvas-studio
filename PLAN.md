@@ -202,17 +202,20 @@ Reviewed with better-interface, break-ui, animate/web-animation-design; all HIGH
 
 **Done when:** `npm run dev` opens the dark monochrome editor shell; killing the server mid-edit loses nothing on restart.
 
-### Phase 1 — Canvas core · M
+### Phase 1 — Canvas core · M — ✅ done (2026-12-04)
+Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) and break-ui + a manual break attack; all HIGH/MEDIUM findings fixed with tests. Reports: [docs/reviews/phase-1-interface.md](docs/reviews/phase-1-interface.md), [docs/reviews/phase-1-break.md](docs/reviews/phase-1-break.md). Feel values from [docs/FEEL.md](docs/FEEL.md).
 **Goal:** infinite canvas with frames rendered from the document, smooth from the start.
-- [ ] Camera outside React, one rAF loop. Ctrl/Cmd+wheel and trackpad pinch → zoom to cursor (`exp(-clamp(dy,±24)*0.01)`); wheel → pan; space-drag and middle-drag (cancel `mousedown` to stop Windows autoscroll); `inputMode: auto|trackpad|mouse` setting; no inertia. Zoom shortcuts, zoom-to-fit.
-- [ ] Two-level zoom: `transform` while moving; ~150ms after settling apply integer CSS `zoom = ceil(z)` for sharp re-raster (verified in current Chrome).
-- [ ] Frames: same-origin `srcdoc` iframes, **no scripts inside**, CSP set. `frame-runtime` (editor realm) builds the DOM once (fragment / `innerHTML`) and patches through an id→element map; DOM writes batched first, reads after (never interleaved).
-- [ ] `codec` props→CSS table for: auto-layout, sizing, fills, strokes (overlay pseudo-element), radius, shadows, blurs, text basics.
-- [ ] **LOD skeleton:** frames are *live* when on-screen width ≥ ~240px (with hysteresis), capped at ~16 live; others *parked* (iframe kept, hidden) or *placeholder* (rect + title). Same-origin frames share the main thread, so this is needed from day one.
-- [ ] Create/move/resize/rename/delete/duplicate frames; pages.
-- [ ] Undo/redo wired to all of the above.
+- [x] Camera outside React (`CameraStore` in services). Wheel/pinch model ported from open-pencil's measured Figma behaviour (MIT, `packages/geometry/src/wheel.ts`) instead of the earlier clamp formula; zoom to cursor; space/middle-drag pan (middle-click autoscroll suppressed); zoom 2%–6400%, power-of-two keyboard steps (Ctrl/Cmd ±, bare ± on the canvas, Ctrl+0 / Shift+0 = 100%, Shift+1 fit all, Shift+2 fit selection); zoom readout + menu in the top bar. `inputMode` setting deferred (auto detection is enough so far).
+- [x] Two-level zoom: `transform` while moving; 150 ms after settling an integer CSS `zoom` (≤16) re-rasters frames sharply.
+- [x] Frames: same-origin `srcdoc` iframes, `sandbox="allow-same-origin"` (no scripts), CSP; built only once the secured page has loaded. The editor-realm renderer patches by id (no virtual DOM).
+- [x] `packages/codec` node→CSS: auto layout (flex/grid, gaps on the right axis, padding, alignment, wrap), fixed/hug/fill sizing, fills (layered, opacity), outside strokes as box-shadow and inside/center strokes on a top layer, radius, shadows, blurs (÷2), opacity, rotation, clip, text basics, safe css escape hatch.
+- [x] **LOD:** live when on-screen width ≥ 240 px (stay ≥ 200), ≤ 16 live, ≤ 8 parked (placeholder shown, iframe kept hidden underneath), placeholders use the top-most fill.
+- [x] Create / move / resize / rename / delete / duplicate (Ctrl+D, lands in free space) frames; pages. Gestures preview locally (no lag), commit as one undo step, never snap back when other changes arrive, Escape / window blur cancels, history shortcuts are ignored mid-drag.
+- [x] Undo/redo wired to all of the above (fixed: redo state is published with the undo).
+- [x] Hardening: coordinates/sizes within ±1,000,000; colours limited to real CSS colours; raw CSS blocks every resource-loading function, escapes and comments.
+- [x] Dev script can never leave orphaned processes (Vite in-process; server stops when the dev script is gone).
 
-**Done when:** 50+ frames pan/zoom smoothly with sharp text; reload restores everything.
+**Done when:** 50+ frames pan/zoom smoothly with sharp text; reload restores everything. (Verified on 43 frames in a throttled background window via DOM checks; a visual smoothness check by eye is still worth doing.)
 
 ### Phase 2 — Direct editing · L
 **Goal:** Figma-like hands-on editing. Built in order:
@@ -243,6 +246,8 @@ Reviewed with better-interface, break-ui, animate/web-animation-design; all HIGH
 - [ ] Insert tools: Frame (F), Rectangle (R), Text (T), Image (drop/paste file).
 - [ ] Clipboard: copy writes HTML with our JSON embedded (Figma's trick) + `web application/x-canvas-studio+json`; paste routes internal JSON → images → SVG → plain text. (Paste arbitrary HTML as nodes arrives in Phase 3 with the codec parser.)
 - [ ] Shortcuts via the command registry (tinykeys, `event.code`); cheat-sheet dialog. Note: Ctrl+W/T/N/Tab can't be captured in a browser tab.
+
+- [ ] Reparenting keeps the node's visual position (convert x/y between parents; break report phase 1, L4).
 
 **Deferred from Phase 2:** Smart Selection, Tidy up, Scale tool, grid track spans.
 

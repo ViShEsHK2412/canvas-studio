@@ -1,5 +1,5 @@
 import { OpError } from '@canvas/ops'
-import { NodeId, NodeProps, OpList, PropKey } from '@canvas/schema'
+import { COORD_LIMIT, NodeId, NodeProps, OpList, PropKey } from '@canvas/schema'
 import { z } from 'zod'
 import { CommandRegistry, defineCommand } from './registry.ts'
 
@@ -68,8 +68,8 @@ const frameCreate = defineCommand({
   input: z.strictObject({
     pageId: NodeId,
     name: NodeProps.shape.name.optional(),
-    x: z.number().finite().default(0),
-    y: z.number().finite().default(0),
+    x: z.number().finite().min(-COORD_LIMIT).max(COORD_LIMIT).default(0),
+    y: z.number().finite().min(-COORD_LIMIT).max(COORD_LIMIT).default(0),
     width: z.number().finite().min(1).max(100_000).default(1440),
     height: z.number().finite().min(1).max(100_000).default(900),
   }),
@@ -101,6 +101,55 @@ const frameCreate = defineCommand({
       ],
     })
     return { id, rev: tx.rev }
+  },
+})
+
+const DUPLICATE_GAP = 40
+
+const frameDuplicate = defineCommand({
+  id: 'frame.duplicate',
+  title: 'Duplicate frame',
+  description: 'Copy a frame and everything in it, placed to its right.',
+  input: z.strictObject({ id: NodeId }),
+  run: ({ engine, author, newId }, { id }) => {
+    const source = engine.doc.get(id)
+    if (source?.type !== 'frame' || source.parentId === null) {
+      throw new OpError('not_found', `frame ${id} not found`)
+    }
+    const subtree = engine.doc.subtree(id)
+    const ids = new Map(subtree.map((n) => [n.id, newId()]))
+    const width = source.width?.value ?? 100
+    const height = source.height?.value ?? 100
+    const siblings = engine.doc.childIds(source.parentId)
+    const after = siblings[siblings.indexOf(id) + 1] ?? null
+    // Step right until the copy lands in empty space (never on top of another frame).
+    const y = source.y ?? 0
+    let x = (source.x ?? 0) + width + DUPLICATE_GAP
+    const others = siblings.map((sid) => engine.doc.get(sid)).filter((n) => n?.type === 'frame')
+    const overlaps = (cx: number) =>
+      others.some((o) => {
+        const ox = o?.x ?? 0
+        const oy = o?.y ?? 0
+        const ow = o?.width?.value ?? 100
+        const oh = o?.height?.value ?? 100
+        return cx < ox + ow && ox < cx + width && y < oy + oh && oy < y + height
+      })
+    for (let i = 0; i < 1000 && overlaps(x); i++) x += width + DUPLICATE_GAP
+    x = Math.min(x, COORD_LIMIT - width)
+    const name = `${source.name.slice(0, 195).trimEnd()} copy`
+    const ops = subtree.map((n, i) => {
+      const parentId = i === 0 ? n.parentId : (ids.get(n.parentId as string) as string)
+      const node = {
+        ...n,
+        id: ids.get(n.id) as string,
+        parentId,
+        children: [],
+        ...(i === 0 ? { name, x } : {}),
+      }
+      return { op: 'create' as const, node, parentId, beforeId: i === 0 ? after : null }
+    })
+    const { tx } = engine.commit({ author, label: `Duplicate ${source.name}`, ops })
+    return { id: ids.get(id) as string, rev: tx.rev }
   },
 })
 
@@ -192,6 +241,7 @@ export const coreCommands = [
   applyTx,
   pageCreate,
   frameCreate,
+  frameDuplicate,
   nodeUpdate,
   nodeDelete,
   nodeMove,

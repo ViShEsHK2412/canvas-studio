@@ -28,6 +28,47 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .zoom {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: var(--row-h);
+    border-radius: var(--radius-6);
+    color: var(--fg-2);
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .zoom select {
+    appearance: none;
+    height: 100%;
+    padding: 0 24px 0 8px;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    font-size: var(--text-12);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    outline: 0;
+  }
+  .zoom select option {
+    background: var(--surface-1);
+    color: var(--fg-2);
+  }
+  .zoom > svg {
+    position: absolute;
+    right: 6px;
+    color: var(--fg-icon);
+    pointer-events: none;
+  }
+  .zoom:has(select:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .zoom:hover {
+      background: var(--fill-hover-2);
+    }
+  }
   .spacer {
     flex: 1;
   }
@@ -50,12 +91,25 @@
 
   .canvas {
     grid-area: canvas;
+    position: relative;
     min-width: 0;
     min-height: 0;
     display: grid;
     place-items: center;
-    padding: 24px;
+    overflow: hidden;
     background: var(--bg-canvas);
+  }
+  .canvas > * {
+    grid-area: 1 / 1;
+  }
+  /* Empty-state text sits over the canvas; only its button takes clicks. */
+  .emptyOverlay {
+    position: relative;
+    z-index: 1;
+    pointer-events: none;
+  }
+  .emptyOverlay button {
+    pointer-events: auto;
   }
 
   .empty {

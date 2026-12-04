@@ -11,6 +11,8 @@ export interface CommitInput {
   id?: string
   /** False for undo/redo and system writes that must not reset the redo stack. */
   recordHistory?: boolean
+  /** Runs after the commit is durable but before listeners hear about it (history bookkeeping). */
+  beforePublish?: (tx: Transaction) => void
 }
 
 export class ConflictError extends Error {
@@ -96,6 +98,7 @@ export class Engine {
       if (this.undoStack.length > HISTORY_LIMIT) this.undoStack.shift()
       this.redoStack.length = 0
     }
+    input.beforePublish?.(tx)
     const result = { tx, touched }
     for (const listener of this.listeners) listener(result)
     return result
@@ -121,14 +124,14 @@ export class Engine {
     const target = this.undoStack.pop()
     if (!target) return null
     try {
-      const result = this.commit({
+      // The redo step must exist before listeners publish the history state.
+      return this.commit({
         ops: target.inverse,
         author,
         label: `Undo ${target.label}`,
         recordHistory: false,
+        beforePublish: () => this.redoStack.push(target),
       })
-      this.redoStack.push(target)
-      return result
     } catch (error) {
       this.undoStack.push(target)
       throw error
@@ -139,14 +142,13 @@ export class Engine {
     const target = this.redoStack.pop()
     if (!target) return null
     try {
-      const result = this.commit({
+      return this.commit({
         ops: target.ops,
         author,
         label: target.label,
         recordHistory: false,
+        beforePublish: (tx) => this.undoStack.push({ ...target, inverse: tx.inverse }),
       })
-      this.undoStack.push({ ...target, inverse: result.tx.inverse })
-      return result
     } catch (error) {
       this.redoStack.push(target)
       throw error
