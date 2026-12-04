@@ -259,6 +259,12 @@
   .mirror {
     visibility: hidden;
   }
+  /* The trailing handle sits in the suffix, after the mirror, and alone takes the pointer. */
+  .suffixHandle .handle {
+    min-width: 0;
+    height: 100%;
+    pointer-events: auto;
+  }
   /* Part of a larger field (a paint's opacity): no box of its own. */
   .field.bare {
     height: 100%;
@@ -279,50 +285,6 @@
     }
   }
 
-  /* ---------- In-field menu (open-pencil SizeAxisField: Fixed / Hug / Fill inside W and H) ----------
-     A native select laid over a text trigger: keyboard, screen readers and touch work unchanged. */
-  .fieldMenu {
-    position: relative;
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    justify-content: center;
-    min-width: 20px;
-    height: 20px;
-    margin-right: -2px;
-    padding: 0 4px;
-    border-radius: var(--radius-inner);
-    color: var(--fg-icon);
-    font-size: var(--text-11);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-  .fieldMenu select {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    opacity: 0;
-    appearance: none;
-    border: 0;
-  }
-  .fieldMenu select option {
-    background: var(--surface-1);
-    color: var(--fg-2);
-  }
-  .fieldMenu:has(select:focus-visible) {
-    outline: 2px solid var(--focus);
-    outline-offset: 0;
-  }
-  .fieldMenu:not([data-readonly]):has(select:disabled) {
-    color: var(--fg-faint);
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .fieldMenu:hover:not(:has(select:disabled)) {
-      background: var(--fill-hover-2);
-      color: var(--fg);
-    }
-  }
   /* Multi-line text (an image description): wraps, grows from 2 to 5 lines, then scrolls. */
   .field[data-multiline] {
     height: auto;
@@ -577,51 +539,6 @@
   }
   .switch:focus-visible {
     outline: none;
-  }
-
-  /* ---------- Select ---------- */
-  .select {
-    position: relative;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    height: var(--row-h);
-    border-radius: var(--radius-6);
-    background: var(--fill-control);
-    transition: background-color var(--dur-hover) var(--ease);
-  }
-  .select select {
-    appearance: none;
-    width: 100%;
-    height: 100%;
-    padding: 0 26px 0 8px;
-    border: 0;
-    border-radius: inherit;
-    background: transparent;
-    color: var(--fg-2);
-    font-size: var(--text-12);
-    font-weight: 500;
-    outline: 0;
-    text-overflow: ellipsis;
-  }
-  .select select option {
-    background: var(--surface-1);
-    color: var(--fg-2);
-  }
-  .select > svg {
-    position: absolute;
-    right: 6px;
-    color: var(--fg-subtle);
-    pointer-events: none;
-  }
-  .select:has(select:focus-visible) {
-    outline: 2px solid var(--focus);
-    outline-offset: -2px;
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .select:hover {
-      background: var(--fill-hover);
-    }
   }
 
   /* ---------- Kbd / status ---------- */

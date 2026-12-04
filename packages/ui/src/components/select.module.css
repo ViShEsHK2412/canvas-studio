@@ -1,0 +1,198 @@
+/* Dropdowns (DESIGN §9.6, §9.11; Penpot custom select). Base UI supplies behaviour and the
+   data-* states styled here. No transforms; the popup only fades in. */
+@layer components {
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--row-gap);
+    min-width: 0;
+  }
+  /* Same caption as controls.module.css .caption (DESIGN §9.0). */
+  .caption {
+    display: block;
+    height: 16px;
+    padding-left: 2px;
+    overflow: hidden;
+    color: var(--fg-muted);
+    font: 500 var(--text-11) / 16px var(--font-sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ---------- Trigger: a 28px field, value then a 16px chevron ---------- */
+  .trigger {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    min-width: 0;
+    height: var(--row-h);
+    padding: 0 6px 0 8px;
+    border: 0;
+    border-radius: var(--radius-6);
+    background: var(--fill-control);
+    color: var(--fg-2);
+    font: 500 var(--text-12) / 1 var(--font-sans);
+    text-align: start;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .value {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .value[data-mixed] {
+    color: var(--fg-muted);
+  }
+  .chevron {
+    flex: none;
+    display: grid;
+    color: var(--fg-subtle);
+  }
+  .trigger[data-popup-open] {
+    background: var(--fill-hover);
+  }
+  .trigger:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .trigger[data-disabled] {
+    opacity: 0.5;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .trigger:hover:not([data-disabled], [data-readonly]) {
+      background: var(--fill-hover);
+    }
+  }
+
+  /* ---------- In-field trigger (open-pencil SizeAxisField: Fixed / Hug / Fill in W and H) ---------- */
+  .fieldMenu {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 20px;
+    height: 20px;
+    margin-right: -2px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: var(--radius-inner);
+    background: transparent;
+    color: var(--fg-icon);
+    font: 500 var(--text-11) / 1 var(--font-sans);
+    white-space: nowrap;
+  }
+  .fieldMenu[data-popup-open] {
+    background: var(--fill-selected);
+    color: var(--fg);
+  }
+  .fieldMenu:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 0;
+  }
+  .fieldMenu[data-disabled]:not([data-readonly]) {
+    color: var(--fg-faint);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .fieldMenu:hover:not([data-disabled]) {
+      background: var(--fill-hover-2);
+      color: var(--fg);
+    }
+  }
+
+  /* ---------- Popup: DESIGN §9.11 menu surface inside panels ---------- */
+  .positioner {
+    z-index: 60;
+    outline: 0;
+  }
+  .popup {
+    box-sizing: border-box;
+    max-height: var(--available-height);
+    padding: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--radius-8);
+    background: var(--surface-1);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+    color: var(--fg-2);
+    outline: 0;
+    opacity: 1;
+    transition: opacity var(--dur-fade) var(--ease);
+  }
+  .popup[data-starting-style] {
+    opacity: 0;
+  }
+  /* Closes instantly (DESIGN §9.11). */
+  .popup[data-ending-style] {
+    opacity: 0;
+    transition: none;
+  }
+  /* A select list is at least as wide as its trigger (Penpot); menus are 200–280 (DESIGN §9.11). */
+  .list {
+    min-width: var(--anchor-width);
+    max-width: 280px;
+  }
+  .menu {
+    min-width: 200px;
+    max-width: 280px;
+  }
+  .scroll {
+    outline: 0;
+  }
+
+  /* ---------- Rows: DESIGN §9.12 CardRow, radius 4, check · label [· Kbd] ---------- */
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row-h);
+    padding: 0 8px;
+    border-radius: var(--radius-inner);
+    color: var(--fg-2);
+    font: 500 var(--text-12) / 1 var(--font-sans);
+    white-space: nowrap;
+    outline: 0;
+    cursor: default;
+    user-select: none;
+  }
+  .item[data-highlighted] {
+    background: var(--fill-hover);
+    color: var(--fg);
+  }
+  .item[data-selected],
+  .item[data-checked] {
+    color: var(--fg);
+  }
+  .item[data-disabled] {
+    color: var(--fg-faint);
+  }
+  .check {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    color: var(--fg);
+    visibility: hidden;
+  }
+  .check[data-selected],
+  .check[data-checked],
+  .item[data-selected] > .check,
+  .item[data-checked] > .check {
+    visibility: visible;
+  }
+  .text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .separator {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--divider);
+  }
+}

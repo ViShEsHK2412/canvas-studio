@@ -16,24 +16,23 @@ import { evaluate } from './math.ts'
  *   idle + arrow keys (when the input is focused but not typing) → step and COMMIT.
  *
  * Scrub precision (Graphite NumberInput, spec 17 §C): the drag distance is clamped with the value,
- * so dragging back from a limit responds at once; the first movement after the pointer lock starts
- * is dropped (Chrome can report a ~1000px jump there). Typed `50%` is half of `max` (open-pencil
+ * so dragging back from a limit responds at once. No pointer lock (open-pencil / Penpot: pointer
+ * capture only, the cursor stays visible): each move is the clientX change since the last one. Typed `50%` is half of `max` (open-pencil
  * number-expression), or plain 50 when the field's own unit is `%`.
  */
 
 export type NumberFieldState =
   | { kind: 'idle' }
-  | { kind: 'pressed'; startValue: number; dx: number; skip?: boolean }
-  | { kind: 'scrubbing'; startValue: number; dx: number; value: number; skip?: boolean }
+  | { kind: 'pressed'; startValue: number; dx: number }
+  | { kind: 'scrubbing'; startValue: number; dx: number; value: number }
   | { kind: 'editing'; draft: string; startValue: number | null }
 
 export type Modifiers = { shift: boolean; alt: boolean }
 
 export type NumberFieldEvent =
   | { type: 'POINTER_DOWN'; value: number }
-  | { type: 'POINTER_MOVE'; movementX: number; modifiers: Modifiers }
-  /** The pointer lock just started: the next movement is unreliable and is ignored. */
-  | { type: 'POINTER_LOCKED' }
+  /** `deltaX`: screen pixels moved since the previous move (clientX difference). */
+  | { type: 'POINTER_MOVE'; deltaX: number; modifiers: Modifiers }
   | { type: 'POINTER_UP' }
   | { type: 'POINTER_CANCEL' }
   | { type: 'FOCUS'; value: number | null }
@@ -110,11 +109,8 @@ export function transition(
 
     case 'pressed':
     case 'scrubbing': {
-      if (event.type === 'POINTER_LOCKED') return [{ ...state, skip: true }, null]
       if (event.type === 'POINTER_MOVE') {
-        // Graphite: the first movementX after requestPointerLock is often a spurious jump.
-        if (state.skip) return [{ ...state, skip: false }, null]
-        let dx = state.dx + event.movementX * stepMultiplier(event.modifiers)
+        let dx = state.dx + event.deltaX * stepMultiplier(event.modifiers)
         if (state.kind === 'pressed' && Math.abs(dx) < DRAG_THRESHOLD)
           return [{ ...state, dx }, null]
         const raw = state.startValue + (dx / config.pxPerStep) * config.step

@@ -1,5 +1,5 @@
 import type { CanvasNode } from '@canvas/schema'
-import { NumberField, type NumberFieldProps, SliderRow } from '@canvas/ui'
+import { NumberField, type NumberFieldProps } from '@canvas/ui'
 import { type Change, type Editor, type Extra, shared } from './edit.ts'
 
 /** What every section gets: the selected layers, the editor for them and whether edits are possible. */
@@ -70,48 +70,6 @@ export function Num({
           what,
         )
       }}
-    />
-  )
-}
-
-/** A bounded value as a slider row; `bare` = track only, beside a field showing the value. */
-export function Slider({
-  nodes,
-  ed,
-  disabled,
-  read,
-  write,
-  what,
-  label,
-  min,
-  max,
-  step,
-  unit,
-  bare,
-}: SectionProps & {
-  read: (n: CanvasNode) => number
-  write: (n: CanvasNode, value: number) => ReturnType<Change>
-  what: string
-  label: string
-  min: number
-  max: number
-  step?: number
-  unit?: string
-  bare?: boolean
-}) {
-  return (
-    <SliderRow
-      label={label}
-      value={shared(nodes, read)}
-      min={min}
-      max={max}
-      {...(step === undefined ? {} : { step })}
-      {...(unit === undefined ? {} : { unit })}
-      disabled={disabled}
-      bare={bare ?? false}
-      onPreview={(v) => ed.preview((n) => write(n, v))}
-      onCancel={() => ed.cancel()}
-      onCommit={(v) => ed.commit((n) => write(n, v), what)}
     />
   )
 }

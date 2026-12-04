@@ -6,6 +6,10 @@
     grid-template-areas: "top top top" "left canvas right";
     height: 100dvh;
     min-height: 0;
+    /* The shell is the viewport: nothing inside may ever give the page a scrollbar (that
+       scrollbar narrowed the canvas by 8px and re-centred the toolbar on selection changes). */
+    position: relative;
+    overflow: clip;
     background: var(--bg-0);
   }
 
@@ -28,39 +32,30 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Zoom menu trigger in the top bar: the value and a chevron, a hover fill; the menu is
+     @canvas/ui MenuButton (Base UI Menu). */
   .zoom {
-    position: relative;
     display: flex;
     align-items: center;
+    gap: 4px;
     height: var(--row-h);
-    border-radius: var(--radius-6);
-    color: var(--fg-2);
-    transition: background-color var(--dur-hover) var(--ease);
-  }
-  .zoom select {
-    appearance: none;
-    height: 100%;
-    padding: 0 24px 0 8px;
+    padding: 0 6px 0 8px;
     border: 0;
-    border-radius: inherit;
+    border-radius: var(--radius-6);
     background: transparent;
-    color: inherit;
+    color: var(--fg-2);
     font-size: var(--text-12);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-    outline: 0;
-  }
-  .zoom select option {
-    background: var(--surface-1);
-    color: var(--fg-2);
+    transition: background-color var(--dur-hover) var(--ease);
   }
   .zoom > svg {
-    position: absolute;
-    right: 6px;
     color: var(--fg-icon);
-    pointer-events: none;
   }
-  .zoom:has(select:focus-visible) {
+  .zoom[data-popup-open] {
+    background: var(--fill-selected);
+  }
+  .zoom:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
@@ -74,6 +69,11 @@
   }
 
   .panel {
+    /* The containing block for everything positioned inside (visually-hidden labels, suffixes):
+       without it an `absolute` child below the fold escapes the scroller, grows the document,
+       a page scrollbar appears and the canvas, toolbar and this column all move 8px. */
+    position: relative;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
     /* A lane for the scrollbar, on both sides so the content stays centred: nothing shifts when

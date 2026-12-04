@@ -110,8 +110,8 @@ export function NumberField({
   const [invalid, setInvalid] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const handleRef = useRef<HTMLSpanElement>(null)
-  /** A pointer lock was requested for this scrub (and may be active). */
-  const locking = useRef(false)
+  /** clientX of the last pointer event of this scrub (deltas are taken from it). */
+  const lastX = useRef(0)
   const arrowTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const latest = useRef({ onCommit, onCommitEach, onPreview, onCancel, config, value })
   latest.current = { onCommit, onCommitEach, onPreview, onCancel, config, value }
@@ -209,68 +209,52 @@ export function NumberField({
       if (e.key === 'Escape') {
         e.preventDefault()
         send({ type: 'ESCAPE' })
-        if (document.pointerLockElement) document.exitPointerLock()
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [state.kind, send])
 
+  // open-pencil / Penpot scrub: pointer capture only, no pointer lock, so the browser never shows
+  // its "press Esc to show your cursor" banner. The cursor stays visible as ew-resize, set on the
+  // root while scrubbing so it doesn't flicker as the pointer crosses other elements.
+  const scrubbing = state.kind === 'scrubbing'
+  useEffect(() => {
+    if (!scrubbing) return
+    const root = document.documentElement
+    const before = root.style.cursor
+    root.style.cursor = 'ew-resize'
+    return () => {
+      root.style.cursor = before
+    }
+  }, [scrubbing])
+
   const onPointerDown = (e: PointerEvent<HTMLSpanElement>) => {
     if (!canScrub || e.button !== 0) return
     e.preventDefault()
     e.currentTarget.setPointerCapture(e.pointerId)
+    lastX.current = e.clientX
     send({ type: 'POINTER_DOWN', value: numeric })
   }
   const onPointerMove = (e: PointerEvent<HTMLSpanElement>) => {
     const kind = stateRef.current.kind
     if (kind !== 'pressed' && kind !== 'scrubbing') return
-    if (kind === 'pressed' && !document.pointerLockElement && !locking.current) {
-      // Lock the pointer once dragging starts so long scrubs never hit the screen edge. Getting the
-      // lock releases pointer capture (by spec), so that loss must not end the scrub.
-      locking.current = true
-      const lock = handleRef.current?.requestPointerLock?.() as Promise<void> | undefined
-      lock?.catch?.(() => {
-        locking.current = false
-      })
-    }
+    const deltaX = e.clientX - lastX.current
+    lastX.current = e.clientX
+    if (deltaX === 0) return
     send({
       type: 'POINTER_MOVE',
-      movementX: e.movementX,
+      deltaX,
       modifiers: { shift: e.shiftKey, alt: e.altKey },
     })
   }
   const endPointer = (type: 'POINTER_UP' | 'POINTER_CANCEL') => {
-    locking.current = false
     const kind = stateRef.current.kind
     if (kind !== 'pressed' && kind !== 'scrubbing') return
     send({ type })
-    if (document.pointerLockElement) document.exitPointerLock()
   }
-  /** Capture is lost on purpose when the pointer lock starts; only a real loss cancels. */
-  const onLostCapture = () => {
-    if (locking.current || document.pointerLockElement === handleRef.current) return
-    endPointer('POINTER_CANCEL')
-  }
-
-  // The lock can end without a pointerup reaching us (window switch, the browser's own Escape):
-  // finish the scrub with what it shows, like a release.
-  useEffect(() => {
-    const onLockChange = () => {
-      if (document.pointerLockElement === handleRef.current) {
-        // Graphite: the first movement after the lock starts can jump ~1000px; drop it.
-        send({ type: 'POINTER_LOCKED' })
-        return
-      }
-      if (!locking.current) return
-      locking.current = false
-      const kind = stateRef.current.kind
-      if (kind === 'scrubbing') send({ type: 'POINTER_UP' })
-      else if (kind === 'pressed') send({ type: 'POINTER_CANCEL' })
-    }
-    document.addEventListener('pointerlockchange', onLockChange)
-    return () => document.removeEventListener('pointerlockchange', onLockChange)
-  }, [send])
+  /** Capture lost without a release (window switch, element removed): cancel the scrub. */
+  const onLostCapture = () => endPointer('POINTER_CANCEL')
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (readOnly) return
@@ -389,8 +373,18 @@ export function NumberField({
               <span className={s.unit}>{unit}</span>
             </span>
           ) : null}
+          {/* A trailing handle (a paint's scrubbable %) is placed like a unit: right after the
+              number by the same mirror, not pinned to the field's right edge (open-pencil
+              NumberField suffix; FigCraft paints.rs "100%"). Only the handle takes the pointer. */}
+          {handleAfter ? (
+            <span className={cx(s.suffix, s.suffixHandle)}>
+              <span className={s.mirror} aria-hidden>
+                {display === '' ? (value === 'mixed' ? 'Mixed' : (placeholder ?? '')) : display}
+              </span>
+              {handleEl}
+            </span>
+          ) : null}
         </span>
-        {handleAfter ? handleEl : null}
         {trailing}
       </div>
       {invalid ? <FieldError id={errorId}>Enter a number, such as 24 or 12*2</FieldError> : null}

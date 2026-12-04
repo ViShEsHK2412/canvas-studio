@@ -55,7 +55,7 @@ describe('NumberField machine', () => {
   it('a click without movement is not a scrub', () => {
     const { state, effects } = run(idle, [
       { type: 'POINTER_DOWN', value: 10 },
-      { type: 'POINTER_MOVE', movementX: 2, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 2, modifiers: mods },
       { type: 'POINTER_UP' },
     ])
     expect(state.kind).toBe('idle')
@@ -65,8 +65,8 @@ describe('NumberField machine', () => {
   it('scrubs with previews, clamps, then commits once', () => {
     const { effects } = run(idle, [
       { type: 'POINTER_DOWN', value: 10 },
-      { type: 'POINTER_MOVE', movementX: 4, modifiers: mods },
-      { type: 'POINTER_MOVE', movementX: 400, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 4, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 400, modifiers: mods },
       { type: 'POINTER_UP' },
     ])
     expect(effects).toEqual([
@@ -80,19 +80,19 @@ describe('NumberField machine', () => {
     expect(
       run(idle, [
         { type: 'POINTER_DOWN', value: 10 },
-        { type: 'POINTER_MOVE', movementX: 4, modifiers: { shift: true, alt: false } },
+        { type: 'POINTER_MOVE', deltaX: 4, modifiers: { shift: true, alt: false } },
       ]).effects,
     ).toEqual([{ type: 'preview', value: 30 }])
     expect(
       run(idle, [
         { type: 'POINTER_DOWN', value: 10 },
-        { type: 'POINTER_MOVE', movementX: 40, modifiers: { shift: false, alt: true } },
+        { type: 'POINTER_MOVE', deltaX: 40, modifiers: { shift: false, alt: true } },
       ]).effects,
     ).toEqual([{ type: 'preview', value: 12 }])
     for (const end of ['ESCAPE', 'POINTER_CANCEL'] as const) {
       const { state, effects } = run(idle, [
         { type: 'POINTER_DOWN', value: 10 },
-        { type: 'POINTER_MOVE', movementX: 10, modifiers: mods },
+        { type: 'POINTER_MOVE', deltaX: 10, modifiers: mods },
         { type: end },
       ])
       expect(state.kind).toBe('idle')
@@ -103,8 +103,8 @@ describe('NumberField machine', () => {
   it('scrubbing back to the start value cancels instead of committing a no-op', () => {
     const { effects } = run(idle, [
       { type: 'POINTER_DOWN', value: 10 },
-      { type: 'POINTER_MOVE', movementX: 10, modifiers: mods },
-      { type: 'POINTER_MOVE', movementX: -10, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 10, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: -10, modifiers: mods },
       { type: 'POINTER_UP' },
     ])
     expect(effects.at(-1)).toEqual({ type: 'cancel' })
@@ -149,8 +149,8 @@ describe('NumberField machine', () => {
   it('discards drag past a limit, so dragging back responds at once (Graphite)', () => {
     const { effects } = run(idle, [
       { type: 'POINTER_DOWN', value: 90 },
-      { type: 'POINTER_MOVE', movementX: 400, modifiers: mods },
-      { type: 'POINTER_MOVE', movementX: -4, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 400, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: -4, modifiers: mods },
     ])
     expect(effects).toEqual([
       { type: 'preview', value: 100 },
@@ -158,18 +158,16 @@ describe('NumberField machine', () => {
     ])
     const low = run(idle, [
       { type: 'POINTER_DOWN', value: 5 },
-      { type: 'POINTER_MOVE', movementX: -400, modifiers: mods },
-      { type: 'POINTER_MOVE', movementX: 2, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: -400, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 2, modifiers: mods },
     ])
     expect(low.effects.at(-1)).toEqual({ type: 'preview', value: 1 })
   })
 
-  it('ignores the first movement after the pointer lock starts (Graphite)', () => {
+  it('scrubs from pointer deltas alone: no pointer lock, no dropped first move (open-pencil)', () => {
     const { effects } = run(idle, [
       { type: 'POINTER_DOWN', value: 10 },
-      { type: 'POINTER_LOCKED' },
-      { type: 'POINTER_MOVE', movementX: 1000, modifiers: mods },
-      { type: 'POINTER_MOVE', movementX: 4, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 4, modifiers: mods },
       { type: 'POINTER_UP' },
     ])
     expect(effects).toEqual([
@@ -181,7 +179,7 @@ describe('NumberField machine', () => {
   it('an unchanged result commits nothing', () => {
     const scrub = run(idle, [
       { type: 'POINTER_DOWN', value: 100 },
-      { type: 'POINTER_MOVE', movementX: 40, modifiers: mods },
+      { type: 'POINTER_MOVE', deltaX: 40, modifiers: mods },
       { type: 'POINTER_UP' },
     ])
     expect(scrub.effects.at(-1)).toEqual({ type: 'cancel' })

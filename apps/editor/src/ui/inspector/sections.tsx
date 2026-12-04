@@ -12,6 +12,7 @@ import {
   AnchorGrid,
   type AnchorValue,
   Button,
+  Captioned,
   Checkbox,
   FieldGroup,
   FieldMenu,
@@ -51,7 +52,7 @@ import { deleteNodes } from '../../state/actions.ts'
 import { type Services, useDocVersion, useServices, useUi } from '../../state/app.ts'
 import { typeName } from '../typeName.ts'
 import { type Change, type Extra, shared } from './edit.ts'
-import { Num, type SectionProps, Slider } from './fields.tsx'
+import { Num, type SectionProps } from './fields.tsx'
 import s from './inspector.module.css'
 
 /*
@@ -373,6 +374,8 @@ export function SizeSection(p: SectionProps) {
         value: `${on ? 'remove' : 'add'}-${key}`,
         label: `${on ? 'Remove' : 'Add'} ${word} ${noun}`,
         separated: i === 0,
+        // Commands, not choices: plain menu items under a separator (open-pencil SizeAxisField).
+        action: true,
       }
     })
     return (
@@ -861,6 +864,11 @@ const BLENDS = [
 
 const CORNERS = ['Top left', 'Top right', 'Bottom right', 'Bottom left']
 
+const blendChange =
+  (value: string): Change =>
+  () =>
+    value === 'normal' ? { unset: ['blend'] } : { set: { blend: value as NodeProps['blend'] } }
+
 export function AppearanceSection(p: SectionProps) {
   const [corners, setCorners] = useState(false)
   const blend = shared(p.nodes, (n) => n.blend ?? 'normal')
@@ -873,9 +881,24 @@ export function AppearanceSection(p: SectionProps) {
   }
   return (
     <Section title="Appearance" collapsible={false}>
-      {/* Figma UI3 / open-pencil AppearanceSection: caption, [opacity field] + slider. */}
-      <FieldGroup caption="Opacity">
-        <FieldsRow>
+      {/* open-pencil AppearanceSection row 1 / Penpot layer menu: [blend select][opacity field],
+          captions on top, on the shared `1fr 1fr 28px` grid. Opacity is one number field whose
+          icon is its scrub handle (Figma UI3, open-pencil): no separate slider track. */}
+      <FieldsRow>
+        <Select
+          label="Blend mode"
+          value={blend}
+          disabled={p.disabled}
+          options={withMixed(BLENDS, blend)}
+          // Penpot: hovering a blend mode shows it on the canvas; closing without a choice restores.
+          onPreview={(value) => p.ed.preview(blendChange(value))}
+          onPreviewEnd={() => p.ed.cancel()}
+          onChange={(value) => {
+            if (value === 'mixed') return
+            void p.ed.commit(blendChange(value), 'blend mode').catch(ignore)
+          }}
+        />
+        <Captioned caption="Opacity">
           <Num
             {...p}
             {...opacity}
@@ -887,9 +910,8 @@ export function AppearanceSection(p: SectionProps) {
             max={100}
             precision={0}
           />
-          <Slider {...p} {...opacity} bare label="Opacity" min={0} max={100} what="opacity" />
-        </FieldsRow>
-      </FieldGroup>
+        </Captioned>
+      </FieldsRow>
       {shaped ? (
         // open-pencil / Penpot border_radius: [R][smoothing] + an "each corner" toggle → 2×2.
         <FieldGroup caption="Corner radius">
@@ -965,27 +987,6 @@ export function AppearanceSection(p: SectionProps) {
             : null}
         </FieldGroup>
       ) : null}
-      {/* Figma UI3: caption "Blend mode" over a select that fills the field columns. */}
-      <FieldsRow columns={1}>
-        <Select
-          label="Blend mode"
-          value={blend}
-          disabled={p.disabled}
-          options={withMixed(BLENDS, blend)}
-          onChange={(value) => {
-            if (value === 'mixed') return
-            void p.ed
-              .commit(
-                () =>
-                  value === 'normal'
-                    ? { unset: ['blend'] }
-                    : { set: { blend: value as NodeProps['blend'] } },
-                'blend mode',
-              )
-              .catch(ignore)
-          }}
-        />
-      </FieldsRow>
     </Section>
   )
 }

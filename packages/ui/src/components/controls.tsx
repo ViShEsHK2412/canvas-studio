@@ -1,16 +1,12 @@
-import { ChevronDown } from 'lucide-react'
 import {
   type ComponentPropsWithRef,
   type CSSProperties,
   createContext,
-  Fragment,
   type KeyboardEvent,
   type ReactNode,
-  type SelectHTMLAttributes,
   useContext,
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
 } from 'react'
 import s from './controls.module.css'
@@ -407,59 +403,6 @@ export function Checkbox({
   )
 }
 
-export interface FieldMenuOption {
-  value: string
-  label: string
-  /** Starts a new group under a divider (e.g. "Add min width" after Fixed / Hug / Fill). */
-  separated?: boolean
-}
-
-/**
- * A text trigger inside a field that opens a short list (open-pencil SizeAxisField: Fixed / Hug /
- * Fill, then add or remove min / max). A transparent native select sits over the trigger.
- */
-export function FieldMenu({
-  label,
-  value,
-  text,
-  options,
-  onChange,
-  disabled,
-}: {
-  /** Accessible name, e.g. "Width sizing". */
-  label: string
-  value: string
-  /**
-   * What the trigger shows besides its chevron, e.g. "Hug". Empty for the default choice: the
-   * trigger is then the 20px chevron slot of open-pencil's number field.
-   */
-  text?: string
-  options: readonly FieldMenuOption[]
-  onChange: (value: string) => void
-  disabled?: boolean
-}) {
-  const readOnly = useReadOnly()
-  return (
-    <span className={s.fieldMenu} data-readonly={readOnly || undefined}>
-      {text ? <span aria-hidden>{text}</span> : null}
-      <ChevronDown size={12} aria-hidden />
-      <select
-        aria-label={label}
-        value={value}
-        disabled={disabled || readOnly}
-        onChange={(e) => onChange(e.currentTarget.value)}
-      >
-        {options.map((o) => (
-          <Fragment key={o.value}>
-            {o.separated ? <hr /> : null}
-            <option value={o.value}>{o.label}</option>
-          </Fragment>
-        ))}
-      </select>
-    </span>
-  )
-}
-
 /**
  * A boolean as a switch (DESIGN §9.5). `mixed`: the selected layers disagree. The control is then a
  * native checkbox in its indeterminate state (screen readers say "mixed"; ARIA switches can't),
@@ -503,70 +446,6 @@ export function Switch({
         }}
       />
     </label>
-  )
-}
-
-export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, 'onChange'> {
-  label: string
-  options: readonly { value: string; label: string }[]
-  onChange: (value: string) => void
-  /** Keep the label for assistive tech only (a caption above or the value says enough). */
-  hideLabel?: boolean
-}
-
-const measure = (
-  typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
-) as CanvasRenderingContext2D
-
-/** Native select; its label sits on top as a caption (open-pencil, Figma UI3), never beside it. */
-export function Select({
-  label,
-  options,
-  onChange,
-  id,
-  hideLabel,
-  disabled,
-  ...rest
-}: SelectProps) {
-  const readOnly = useReadOnly()
-  const generated = useId()
-  const selectId = id ?? generated
-  const ref = useRef<HTMLSelectElement>(null)
-  // A value too long for the box is shown in full as a tooltip (spec: nothing clipped without one).
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const text = el.selectedOptions[0]?.textContent ?? ''
-    const cs = getComputedStyle(el)
-    measure.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
-    const room =
-      el.clientWidth - Number.parseFloat(cs.paddingLeft) - Number.parseFloat(cs.paddingRight)
-    if (room > 0 && measure.measureText(text).width > room) el.title = text
-    else el.removeAttribute('title')
-  })
-  return (
-    <div className={s.stack}>
-      <label className={hideLabel ? 'visually-hidden' : s.caption} htmlFor={selectId}>
-        {label}
-      </label>
-      <div className={s.select}>
-        {/* A native select has no read-only state: it stays disabled, drawn at full contrast. */}
-        <select
-          ref={ref}
-          id={selectId}
-          disabled={disabled || readOnly}
-          onChange={(e) => onChange(e.currentTarget.value)}
-          {...rest}
-        >
-          {options.map((o) => (
-            <option key={o.value} value={o.value}>
-              {o.label}
-            </option>
-          ))}
-        </select>
-        <ChevronDown size={16} aria-hidden />
-      </div>
-    </div>
   )
 }
 

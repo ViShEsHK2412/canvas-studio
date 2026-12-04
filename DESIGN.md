@@ -252,6 +252,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 - **Gaps:** 4px inside a row, 8px between the rows of a group, 12px between groups (section body gap).
 - **Section padding:** body `0 4px 12px` inside the panel's 8px scrollbar lane = 12px from the panel edge (open-pencil, Figma); 1px `--divider` between sections.
 - **Booleans are checkbox rows** (box first, label after). No beside-labels anywhere in the panel.
+- **Nothing shifts when the selection changes.** The shell columns are fixed (`240px minmax(0,1fr) 280px`) and never size to content; the panels keep a stable 8px scrollbar lane on both sides (`scrollbar-gutter: stable both-edges`); each panel is the containing block of what it positions (`position: relative`) and the shell clips (`overflow: clip`), so nothing inside can give the page a scrollbar (which used to narrow the canvas by 8px and re-centre the toolbar 4px); dropdowns are not modal (no scroll lock). Every row uses the same `1fr 1fr 28px` grid in every layer type.
 
 ### 9.1 Panel section
 - **Header:** 32px, `padding: 0 4px`; title 12/600 `--fg-2` (FigCraft, open-pencil). Actions (+, −, toggles) sit on the right and are **always visible**.
@@ -266,17 +267,17 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 - **Handle:** 2×16 `--fg` bar, hidden at rest, shown on hover/drag/focus; hidden if it would overlap the label or value.
 - **Ticks:** 1×6 `--line-strong` at deciles (or per step when ≤10 steps), only while active.
 - **Label** inside at `left: 8px`, 12/500 `--fg-muted`. **Value** inside at `right: 8px`, 12/500 `--font-num`, `--fg-muted` → `--fg` when active.
-- **`bare`:** track only (no label or value text), beside a number field that shows the value — Appearance → Opacity is `[field][slider]` under one caption (Figma UI3).
+- **Not in the Properties panel.** Appearance → Opacity is one number field (§9.3) whose opacity icon is the scrub handle, beside Blend mode on the `1fr 1fr 28px` grid (open-pencil `AppearanceSection` row 1, Penpot layer menu, Figma UI3). No bare track next to a field.
 - **Pointer (DialKit logic):** 3px threshold separates click from drag; drag maps position to value; click jumps; pointer capture; primary button only; **Escape restores the start value**; a pointer edit hands focus back to the page (tldraw).
 - **Edit:** double-click the value or press Enter → inset edit box. Enter/blur commits, Escape cancels. Math allowed (`12*2`).
 - **Keyboard:** Arrow ±step, Shift ±10 steps, Alt ±0.1 step, PageUp/Down, Home/End. One undo step per drag or edit.
 
 ### 9.3 Number field (X · Y · W · H · rotation)
 - **Field:** `--row-h`, radius 6, `--fill-control`, `padding: 0 6px`, gap 4. Hover, `:focus-within` and scrubbing → `--fill-hover`.
-- **Axis letter / icon** (12/500 `--fg-icon` → `--fg-muted` on hover) is the **scrub handle**: `cursor: ew-resize`, pointer lock while scrubbing, Shift ×10, Alt ×0.1.
-- **Value: left-aligned right after the handle**, 12/500 tabular `--fg-2`; the **unit follows the number** (an invisible copy of the text places it, open-pencil mirror), never pinned right.
-- **Trailing slot inside the field:** an in-field menu (`FieldMenu`, a transparent native select over a 20px chevron, plus a word when the choice isn't the default): W / H → Fixed · Hug · Fill, then Add/Remove minimum and maximum (open-pencil `SizeAxisField`); Gap → Fixed · Auto (space-between), the field then reads "Auto".
-- **Scrub precision** (Graphite): the drag distance is clamped with the value (no dead zone coming back from a limit); the first movement after the pointer lock is ignored; an unchanged result commits nothing. `50%` typed = half of `max` (open-pencil); in a `%` field it is that unit.
+- **Axis letter / icon** (12/500 `--fg-icon` → `--fg-muted` on hover) is the **scrub handle**: `cursor: ew-resize`, **pointer capture only, no pointer lock** (open-pencil / Penpot): the cursor stays visible and the browser never shows its "press Esc" banner; while scrubbing the root carries `cursor: ew-resize` so it doesn't flicker. Each move is the `clientX` change since the last one; Shift ×10, Alt ×0.1; Escape or a lost capture restores the start value.
+- **Value: left-aligned right after the handle**, 12/500 tabular `--fg-2`; **every unit (°, %, px) follows the number** (an invisible copy of the text places it, open-pencil mirror), never pinned right. A trailing handle (a paint's scrubbable `%`) is placed the same way, right after the number.
+- **Trailing slot inside the field:** an in-field menu (`FieldMenu`, a 20px chevron trigger, plus a word when the choice isn't the default, opening a §9.11 menu: choices are radio items with a check, commands are plain items under a separator): W / H → Fixed · Hug · Fill, then Add/Remove minimum and maximum (open-pencil `SizeAxisField`); Gap → Fixed · Auto (space-between), the field then reads "Auto".
+- **Scrub precision** (Graphite): the drag distance is clamped with the value (no dead zone coming back from a limit); an unchanged result commits nothing. `50%` typed = half of `max` (open-pencil); in a `%` field it is that unit.
 - **Enter** commits and hands focus back to the canvas (tldraw / Excalidraw); invalid text keeps focus with its message.
 - **W/H ratio lock** in the trailing lane: `link-2` / `unlink-2`, `aria-pressed`, disabled when the selected sizes differ (Penpot). The lock is panel UI state remembered per selection (the schema has no lock prop; Penpot keeps it on the shape).
 - Multi-selection with different values shows `Mixed` in `--fg-muted`; `Mixed+10` works.
@@ -292,8 +293,11 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 - **Switch** (outside the panel): 28×16 track, radius 999. Off: `--fill-active` + `--fg-subtle` thumb. On: `--inverse-bg` + `--inverse-fg` thumb.
 
 ### 9.6 Select
-- **Caption on top** (a real `<label>`), the trigger fills its cell: `--row-h`, `padding: 0 26px 0 8px`, `--fill-control`, radius 6; value 12/500 `--fg-2`; chevron 16px `--fg-subtle`. A value too long for the box gets a `title`.
-- **Keyboard:** native select.
+- **Custom, never native** (Penpot custom select; behaviour from Base UI `Select`, `@base-ui/react` 1.9.0, MIT). One component for every choice list: constraints, blend mode, HTML tag, font weight, image fit, effect type, stroke position.
+- **Caption on top** (Base UI `Select.Label`, names the trigger), the trigger fills its cell: a 28px field — `--row-h`, `padding: 0 6px 0 8px`, `--fill-control`, radius 6; value 12/500 `--fg-2` with an ellipsis (a value too long for the box gets a `title`); chevron 16px `--fg-subtle`. Hover and open `--fill-hover`; keyboard focus ring. `hideLabel` = `aria-label` on the trigger, no hidden element. Mixed shows "Mixed" in `--fg-muted` and is never listed.
+- **Popup:** the §9.11 menu surface — `--surface-1`, inset 1px `--hairline`, radius 8, padding 4 — **below the trigger, never over it** (`alignItemWithTrigger={false}`), flipped and kept 8px inside the viewport, at least as wide as the trigger (max 280), scrolls inside `--available-height`. Rows 28px, radius 4, padding 0 8: 16px check (shown on the chosen row, `--fg`) · label; highlighted `--fill-hover` + `--fg`. Fades in 100ms (opacity), closes instantly. Not modal (no scroll lock, so nothing shifts).
+- **Keyboard** (WAI-ARIA select-only combobox via Base UI): Enter / Space / ArrowDown open; arrows, Home / End and typeahead move; Enter chooses; Escape closes without a change and returns focus; Tab chooses the highlighted option and moves on. The highlighted option holds DOM focus (Base UI roving focus) rather than `aria-activedescendant`.
+- **Live preview** (Penpot blend mode): while the list is open, the highlighted option is previewed on the canvas (`ed.preview`); the trigger and check keep the committed value; closing without a choice restores (`ed.cancel`).
 
 ### 9.7 Text input
 `--row-h`, radius 6, `--fill-control`, `padding: 0 8px`, 12/500 `--fg-2`, placeholder `--fg-muted` (`--fg-subtle` is 3.4:1 on the fill, below §3.3). Hover/focus `--fill-hover`; keyboard focus ring.
@@ -320,7 +324,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 No press scale anywhere.
 
 ### 9.11 Menu / context menu
-Width 200–280px, `padding: 4px`, radius 8. Over the canvas: glass. Inside panels: `--surface-1` + inset hairline. Rows are CardRows; section breaks are a 1px `--divider` with 4px padding; shortcuts as Kbd at the trailing edge. Fades in 100ms, closes instantly. Full keyboard support (Base UI Menu).
+Width 200–280px, `padding: 4px`, radius 8. Over the canvas: glass. Inside panels and the top bar: `--surface-1` + inset hairline (`MenuButton` in `@canvas/ui`, Base UI `Menu`). Rows are CardRows (28px, radius 4); choices are radio items with a check, commands ("Add minimum height", zoom commands) plain items; section breaks are a 1px `--divider` with 4px margin; shortcuts as Kbd at the trailing edge. Fades in 100ms, closes instantly. Full keyboard support (Base UI Menu: arrows, Home/End, typeahead, Enter/Space, Escape returns focus to the trigger).
 
 ### 9.12 CardRow (menu rows, list rows)
 Grid `16px icon · 8px gap · 1fr text [· trailing]`, height 28, `padding: 0 8px`, radius `--radius-inner`. Title 12–13/500 `--fg-2`, detail `--fg-muted`. Hover `--fill-hover`; pressed `--fill-active`; checked = check icon `--fg-3`. Trailing delete/more actions are hidden until row hover or focus-within (instant).

@@ -1,6 +1,7 @@
 import {
   Button,
   IconButton,
+  MenuButton,
   Section,
   StatusDot,
   type StatusKind,
@@ -128,44 +129,42 @@ function TopBar({ connection }: { connection: ConnectionState }) {
 }
 
 const ZOOM_ACTIONS = [
-  { value: 'in', label: 'Zoom in (Ctrl +)' },
-  { value: 'out', label: 'Zoom out (Ctrl −)' },
-  { value: '100', label: 'Zoom to 100% (Shift 0)' },
-  { value: 'fit', label: 'Zoom to fit (Shift 1)' },
-  { value: 'selection', label: 'Zoom to selection (Shift 2)' },
+  { value: 'in', label: 'Zoom in', shortcut: 'Ctrl +' },
+  { value: 'out', label: 'Zoom out', shortcut: 'Ctrl −' },
+  { value: '100', label: 'Zoom to 100%', shortcut: 'Shift 0' },
+  { value: 'fit', label: 'Zoom to fit', shortcut: 'Shift 1' },
+  { value: 'selection', label: 'Zoom to selection', shortcut: 'Shift 2' },
 ] as const
 
-/** Current zoom, and the zoom commands (the same ones the keyboard uses). */
+/**
+ * Current zoom, and the zoom commands (the same ones the keyboard uses): a menu of commands with
+ * their shortcuts as Kbd (DESIGN §9.11; Base UI Menu via @canvas/ui MenuButton).
+ */
 function ZoomMenu() {
   const services = useServices()
   const percent = useZoomPercent()
   const hasSelection = useUi((u) => u.selectedId !== null)
   return (
-    <div className={s.zoom}>
-      <select
-        aria-label={`Zoom, ${percent}%`}
-        value=""
-        onChange={(e) => {
-          const actions = cameraActions(services)
-          const choice = e.currentTarget.value
-          if (choice === 'in') actions.zoomIn()
-          else if (choice === 'out') actions.zoomOut()
-          else if (choice === '100') actions.zoomTo100()
-          else if (choice === 'fit') actions.fitAll()
-          else if (choice === 'selection') actions.fitSelection()
-        }}
-      >
-        <option value="" disabled hidden>
-          {percent}%
-        </option>
-        {ZOOM_ACTIONS.map((a) => (
-          <option key={a.value} value={a.value} disabled={a.value === 'selection' && !hasSelection}>
-            {a.label}
-          </option>
-        ))}
-      </select>
+    <MenuButton
+      label={`Zoom, ${percent}%`}
+      className={s.zoom}
+      options={ZOOM_ACTIONS.map((a) => ({
+        ...a,
+        action: true,
+        disabled: a.value === 'selection' && !hasSelection,
+      }))}
+      onChange={(choice) => {
+        const actions = cameraActions(services)
+        if (choice === 'in') actions.zoomIn()
+        else if (choice === 'out') actions.zoomOut()
+        else if (choice === '100') actions.zoomTo100()
+        else if (choice === 'fit') actions.fitAll()
+        else if (choice === 'selection') actions.fitSelection()
+      }}
+    >
+      <span>{percent}%</span>
       <ChevronDown size={14} aria-hidden />
-    </div>
+    </MenuButton>
   )
 }
 
