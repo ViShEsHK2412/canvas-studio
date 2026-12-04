@@ -49,3 +49,17 @@ server.on('exit', (code) => {
 process.on('SIGINT', () => void stopAll())
 process.on('SIGTERM', () => void stopAll())
 process.on('SIGHUP', () => void stopAll())
+
+// On Windows, closing or killing the terminal (or npm) that started us does not stop us; stop
+// ourselves when it is gone, so the server and Vite never outlive the session that launched them.
+const launcher = process.ppid
+setInterval(() => {
+  try {
+    process.kill(launcher, 0)
+  } catch (error) {
+    if (error.code !== 'EPERM') {
+      process.stdout.write('[dev] launcher is gone; stopping\n')
+      void stopAll()
+    }
+  }
+}, 1000).unref()
