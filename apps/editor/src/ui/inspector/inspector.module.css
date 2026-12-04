@@ -103,6 +103,39 @@
     min-width: 0;
   }
 
+  /* Align and distribute row at the top (Penpot align menu: two groups of four, no title). Same
+     4px inset as section bodies (+ the panel's 8px lane = 12px), a 1px divider below like a
+     section. Groups sit at the two edges; buttons 2px apart inside a group (doc 14 #7). */
+  .alignBar {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 4px;
+    border-bottom: 1px solid var(--divider);
+  }
+  .alignGroup {
+    display: flex;
+    gap: 2px;
+  }
+
+  /* Ctrl/Cmd-click on a padding field (Figma): every padding field shows it takes the value. The
+     cue is the selected fill, not the focus ring, so only the field being typed in looks focused
+     (review 2g #10). */
+  .linked {
+    display: contents;
+  }
+  .allSides .linked > div {
+    background-color: var(--fill-selected);
+  }
+
+  /* Selection colours: one row per colour, 8px apart like other list rows. */
+  .colors {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
   /* The "…" text options popover: 264px (FigCraft Type settings), DESIGN §9.11 surface. */
   .popover {
     display: flex;

@@ -135,6 +135,10 @@
     min-width: var(--anchor-width);
     max-width: 280px;
   }
+  /* A name plus a quiet value per row (size presets) needs room for both without clipping. */
+  .list:has(.detail) {
+    max-width: 320px;
+  }
   .menu {
     min-width: 200px;
     max-width: 280px;
@@ -189,6 +193,27 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* A row's quiet trailing value (open-pencil FramePresetSelect "W × H", tabular numbers). */
+  .detail {
+    flex: none;
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Grouped lists: a caption-sized heading over each group, a hairline between groups. */
+  .group + .group {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--divider);
+  }
+  .groupLabel {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px 0 32px;
+    color: var(--fg-muted);
+    font: 500 var(--text-11) / 16px var(--font-sans);
+    user-select: none;
   }
   .separator {
     height: 1px;

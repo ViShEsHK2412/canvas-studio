@@ -1,0 +1,118 @@
+/*
+ * Command palette: the §9.11 menu surface (--surface-1, inset hairline, radius 8, padding 4) as a
+ * dialog near the top of the window, like Figma's Actions. 36px search field, then 28px CardRows
+ * (§9.12) with Kbd trailing, group captions 11/500 --fg-muted. No open or close animation.
+ */
+@layer app {
+  .popup {
+    position: fixed;
+    top: 15vh;
+    left: 50%;
+    z-index: 70;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    width: min(480px, calc(100vw - 32px));
+    max-height: min(480px, 70vh);
+    padding: 4px;
+    border-radius: var(--radius-8);
+    background: var(--surface-1);
+    box-shadow:
+      inset 0 0 0 1px var(--hairline),
+      0 16px 48px rgb(0 0 0 / 50%);
+    color: var(--fg-2);
+    translate: -50% 0;
+    outline: 0;
+  }
+  .field {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--divider);
+    margin-bottom: 4px;
+  }
+  .icon {
+    flex: none;
+    color: var(--fg-subtle);
+  }
+  .input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: 500 var(--text-13, 13px) / 1 var(--font-sans);
+    outline: 0;
+  }
+  .input::placeholder {
+    color: var(--fg-muted);
+  }
+  .list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    outline: 0;
+  }
+  .group + .group {
+    margin-top: 4px;
+  }
+  .groupLabel {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px;
+    color: var(--fg-muted);
+    /* One type scale (review 2g #11): same as .groupLabel in select / fontPicker. */
+    font: 500 var(--text-11) / 16px var(--font-sans);
+  }
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row-h);
+    padding: 0 8px;
+    border-radius: var(--radius-inner);
+    color: var(--fg-2);
+    font: 500 var(--text-12) / 1 var(--font-sans);
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+    scroll-margin-block: 4px;
+  }
+  .item[data-highlighted] {
+    background: var(--fill-hover);
+    color: var(--fg);
+  }
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .detail {
+    flex: none;
+    color: var(--fg-muted);
+  }
+  .empty:empty {
+    display: none;
+  }
+  .empty {
+    padding: 12px 8px;
+    color: var(--fg-muted);
+    font: 500 var(--text-12) / 1.4 var(--font-sans);
+  }
+  .srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

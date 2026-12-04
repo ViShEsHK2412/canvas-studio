@@ -4,7 +4,7 @@ import { chordKeys } from './keys.ts'
 import s from './shortcuts.module.css'
 import { COMMANDS, type Command, type CommandGroup, useShortcutsHelp } from './shortcuts.ts'
 
-const GROUPS: readonly CommandGroup[] = ['Tools', 'Edit', 'Selection', 'View', 'Help']
+const GROUPS: readonly CommandGroup[] = ['Tools', 'Edit', 'Arrange', 'Selection', 'View', 'Help']
 
 /** Distinct key caps for a command: its display override, or up to two of its chords. */
 function capsOf(command: Command): string[][] {

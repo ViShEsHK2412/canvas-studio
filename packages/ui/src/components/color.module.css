@@ -252,6 +252,54 @@
     gap: var(--row-gap);
   }
 
+  /* Document colours under the fields (Excalidraw top picks, Penpot file colours, Figma "On this
+     page"): caption on top (spec 17 §A), then up to two rows of 20px chips, 4px apart. */
+  .documentColors {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(9, 20px);
+    justify-content: space-between;
+    row-gap: 4px;
+  }
+  .chip {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-inner);
+    overflow: hidden;
+    background: repeating-conic-gradient(#8f8f8f 0 25%, #d4d4d4 0 50%) 0 0 / 8px 8px;
+    box-shadow: 0 0 0 1px var(--line);
+  }
+  .chip span {
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .chip[aria-pressed="true"] {
+    box-shadow:
+      0 0 0 1px var(--surface-2, var(--line)),
+      0 0 0 2px var(--fg);
+  }
+  .chip:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .chip:disabled {
+    cursor: default;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .chip:hover:not(:disabled) {
+      box-shadow: 0 0 0 1px var(--line-strong);
+    }
+  }
+
   .note {
     padding: 0 2px;
     color: var(--fg-muted);

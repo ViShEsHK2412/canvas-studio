@@ -1,9 +1,11 @@
 import { Pipette } from 'lucide-react'
 import {
   type CSSProperties,
+  createContext,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -52,6 +54,83 @@ const NAV_KEYS: Record<string, number> = {
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
 const sameValue = (a: ColorValue, b: ColorValue) => a.color === b.color && a.opacity === b.opacity
+
+/**
+ * The colours already used in the document, most used first (Excalidraw "top picks", Penpot file
+ * colours, Figma "On this page"). A getter, read when a picker opens, so a closed picker costs
+ * nothing.
+ */
+export const DocumentColorsContext = createContext<(() => readonly ColorValue[]) | null>(null)
+
+/** Two rows of 9 in the 240px picker (Excalidraw shows its most used colours, not all of them). */
+const MAX_SWATCHES = 18
+
+/** Rounded share for names: "#4F46E5, 40%". */
+const swatchName = (v: ColorValue) =>
+  `${v.color}${v.opacity < 1 ? `, ${Math.round(v.opacity * 100)}%` : ''}`
+
+/**
+ * One row of chips (a toolbar: one Tab stop, arrows move between chips, as Excalidraw's top
+ * picks). Clicking a chip applies its colour and opacity in one step.
+ */
+function DocumentSwatches({
+  current,
+  onPick,
+}: {
+  current: ColorValue
+  onPick: (value: ColorValue) => void
+}) {
+  const getColors = useContext(DocumentColorsContext)
+  // Read once when the picker opens: the list doesn't reshuffle under the pointer while editing.
+  const [colors] = useState(() => (getColors?.() ?? []).slice(0, MAX_SWATCHES))
+  const [focus, setFocus] = useState(0)
+  const captionId = useId()
+  const readOnly = useReadOnly()
+  if (colors.length === 0) return null
+  const move = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const last = colors.length - 1
+    const next =
+      e.key === 'ArrowRight' || e.key === 'ArrowDown'
+        ? Math.min(last, i + 1)
+        : e.key === 'ArrowLeft' || e.key === 'ArrowUp'
+          ? Math.max(0, i - 1)
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? last
+              : null
+    if (next === null) return
+    e.preventDefault()
+    setFocus(next)
+    e.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+  }
+  return (
+    <div className={s.documentColors}>
+      <span id={captionId} className={cs.caption}>
+        Document colors
+      </span>
+      <div className={s.swatches} role="toolbar" aria-labelledby={captionId}>
+        {colors.map((v, i) => (
+          <button
+            key={`${v.color}|${v.opacity}`}
+            type="button"
+            className={s.chip}
+            aria-label={swatchName(v)}
+            aria-pressed={sameValue(v, current)}
+            title={swatchName(v)}
+            tabIndex={i === focus ? 0 : -1}
+            disabled={readOnly}
+            onFocus={() => setFocus(i)}
+            onKeyDown={(e) => move(e, i)}
+            onClick={() => onPick(v)}
+          >
+            <span style={{ background: v.color, opacity: v.opacity }} />
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
 
 /**
  * Hex text input in a field box, after `prefix` (the swatch or "#"): upper-case, selects all on
@@ -422,6 +501,7 @@ export function ColorPicker({ color, opacity, onPreview, onCommit, onCancel }: C
       {outside ? (
         <p className={s.note}>Outside sRGB: the plane shows the nearest sRGB color.</p>
       ) : null}
+      <DocumentSwatches current={shown} onPick={commit} />
     </div>
   )
 }

@@ -4,7 +4,7 @@ import { type CanvasNode, MAX_OPS_PER_TX, type Op } from '@canvas/schema'
 import { useEffect } from 'react'
 import { gestureLabel } from '../canvas/gestures.ts'
 import { insertImages, newNodeId } from '../canvas/insert.ts'
-import { measureNode } from '../canvas/measure.ts'
+import { contentFrame, measureNode, toContent } from '../canvas/measure.ts'
 import { editLocked, lockedDeep } from '../canvas/selection.ts'
 import { applyOps, duplicateFrame } from '../state/actions.ts'
 import { type Services, useServices, useUi } from '../state/app.ts'
@@ -487,4 +487,77 @@ export function useClipboard() {
       document.removeEventListener('paste', onPaste)
     }
   }, [services])
+}
+
+/**
+ * Paste here (the canvas context menu; research 15 §8 #3, tldraw / Figma): copied layers land
+ * centred on the right-clicked point, inside `containerId` (the frame under it) or on the page;
+ * images go to that point in its top-level frame `frameId`. Reads the clipboard with the async
+ * API, which may ask for permission.
+ */
+export async function pasteAt(
+  services: Services,
+  world: Vec,
+  target: { frameId: string | null; containerId: string | null },
+): Promise<void> {
+  const { containerId } = target
+  const payload: ClipboardPayload = { files: [] }
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const read = async (type: string) => (await item.getType(type)).text()
+      if (item.types.includes(CLIP_WEB_MIME)) payload.json ??= await read(CLIP_WEB_MIME)
+      if (item.types.includes('text/html')) payload.html ??= await read('text/html')
+      if (item.types.includes('text/plain')) payload.text ??= await read('text/plain')
+      for (const type of item.types.filter((t) => t.startsWith('image/'))) {
+        const blob = await item.getType(type)
+        payload.files.push(new File([blob], `Image.${type.slice(6).replace('+xml', '')}`, { type }))
+      }
+    }
+  } catch {
+    useUi.getState().toast({
+      level: 'info',
+      message: "The clipboard can't be read here. Press Ctrl+V on the canvas instead.",
+    })
+    return
+  }
+  const route = routePaste(payload)
+  if (route?.kind === 'images') {
+    await insertImages(services, route.files, world, target.frameId)
+    return
+  }
+  if (route?.kind !== 'nodes') {
+    await pastePayload(services, payload)
+    return
+  }
+  const get = lookup(services)
+  const clip = route.clip
+  const ui = useUi.getState()
+  const placements = planPaste(get, clip, containerId ? [containerId] : [], ui.pageId)
+  // Centre the copied layers' bounds on the point, in each target's own axes.
+  const left = Math.min(...clip.roots.map((r) => r.worldX))
+  const top = Math.min(...clip.roots.map((r) => r.worldY))
+  const right = Math.max(...clip.roots.map((r) => r.worldX + r.width))
+  const bottom = Math.max(...clip.roots.map((r) => r.worldY + r.height))
+  const d = { x: world.x - (left + right) / 2, y: world.y - (top + bottom) / 2 }
+  clip.roots.forEach((root, i) => {
+    const place = placements[i]
+    if (!place || place.x === undefined || place.y === undefined) return
+    const space = contentFrame(services.store, services.frames, place.parentId)
+    if (!space) return
+    const at = toContent(space, { x: root.worldX + d.x, y: root.worldY + d.y })
+    place.x = Math.round(at.x * 100) / 100
+    place.y = Math.round(at.y * 100) / 100
+  })
+  const { ops, rootIds } = cloneOps(clip, placements, newNodeId)
+  if (rootIds.length === 0) {
+    ui.toast({ level: 'info', message: 'Select a frame to paste these layers into.' })
+    return
+  }
+  const names = clip.roots
+    .filter((_, i) => placements[i])
+    .map((r) => {
+      return clip.nodes.find((n) => n.id === r.id)?.name ?? 'layer'
+    })
+  if (await applyOps(services, ops, gestureLabel('Paste', names)))
+    useUi.getState().setSelection(rootIds)
 }

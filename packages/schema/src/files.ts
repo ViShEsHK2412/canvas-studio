@@ -1,8 +1,13 @@
 import { z } from 'zod'
-import { CanvasNode, NodeId } from './node.ts'
+import { CanvasNode, NodeId, RunStyle, TextRun } from './node.ts'
 
-/** Bump when the on-disk shape changes, and add a migration below. */
-export const FORMAT_VERSION = 1
+/**
+ * Bump when the on-disk shape changes, and add a migration below.
+ * 1: 2f and earlier, text run styles were any `Record<string, string | number>`.
+ * 2: 2g, run styles are the strict `RunStyle` (family, size, weight, italic, letterSpacing,
+ *    decoration, color).
+ */
+export const FORMAT_VERSION = 2
 
 export const CanvasFile = z.strictObject({
   formatVersion: z.literal(FORMAT_VERSION),
@@ -22,7 +27,111 @@ export type FrameFile = z.infer<typeof FrameFile>
 type Migration = (data: Record<string, unknown>) => Record<string, unknown>
 
 /** migrations[n] upgrades a file from version n to n + 1. */
-const migrations: Record<number, Migration> = {}
+const migrations: Record<number, Migration> = {
+  // v1 → v2: free-form run styles → RunStyle. Canvas files hold only pages, so only frame files'
+  // nodes change.
+  1: (data) => (Array.isArray(data.nodes) ? { ...data, nodes: data.nodes.map(upgradeNode) } : data),
+}
+
+type Loose = Record<string, unknown>
+const isObject = (v: unknown): v is Loose =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+
+function upgradeNode(node: unknown): unknown {
+  if (!isObject(node) || !isObject(node.text)) return node
+  const font = isObject(node.font) ? node.font : {}
+  const size = typeof font.size === 'number' ? font.size : undefined
+  return { ...node, text: upgradeTextRuns(node.text, size) }
+}
+
+/**
+ * Upgrade a text content's runs written before 2g. Each style's keys are mapped to RunStyle
+ * (CSS-style names such as `fontWeight` and RunStyle names are both accepted), values that don't
+ * fit RunStyle are dropped, and runs left with no style are removed (the node's font styles that
+ * text anyway). Used by the v1 → v2 file migration and by journal replay, which has no version.
+ */
+export function upgradeTextRuns(text: unknown, nodeFontSize?: number): unknown {
+  if (!isObject(text) || !Array.isArray(text.runs)) return text
+  const runs: unknown[] = []
+  for (const run of text.runs) {
+    if (!isObject(run)) continue
+    if (!isObject(run.style)) {
+      runs.push(run)
+      continue
+    }
+    const style = upgradeRunStyle(run.style, nodeFontSize)
+    if (Object.keys(style).length > 0) runs.push({ ...run, style })
+  }
+  return { ...text, runs }
+}
+
+const num = (v: unknown): number | undefined => {
+  if (typeof v === 'number') return v
+  if (typeof v !== 'string') return undefined
+  const n = Number.parseFloat(v)
+  return Number.isFinite(n) ? n : undefined
+}
+
+const WEIGHT_WORDS: Record<string, number> = { normal: 400, bold: 700, lighter: 300, bolder: 700 }
+
+/** Map one old run style to RunStyle; anything that doesn't validate is left out. */
+export function upgradeRunStyle(old: Loose, nodeFontSize?: number): RunStyle {
+  const pick = (...keys: string[]) => keys.map((k) => old[k]).find((v) => v !== undefined)
+  const draft: Loose = {}
+  const family = pick('family', 'fontFamily')
+  if (typeof family === 'string') draft.family = family.trim()
+  const size = num(pick('size', 'fontSize'))
+  if (size !== undefined) draft.size = size
+  const weight = pick('weight', 'fontWeight')
+  draft.weight =
+    typeof weight === 'string' && weight in WEIGHT_WORDS ? WEIGHT_WORDS[weight] : num(weight)
+  const italic = pick('italic', 'fontStyle')
+  if (typeof italic === 'boolean') draft.italic = italic
+  else if (typeof italic === 'string') draft.italic = italic === 'italic' || italic === 'oblique'
+  const spacing = pick('letterSpacing')
+  if (typeof spacing === 'number') draft.letterSpacing = spacing
+  else if (typeof spacing === 'string') {
+    // RunStyle letter spacing is em. A px value is divided by the run's (or node's) size.
+    const n = num(spacing)
+    const px = spacing.trim().endsWith('px')
+    const base = size ?? nodeFontSize ?? 16
+    if (n !== undefined) draft.letterSpacing = px ? n / base : n
+  }
+  const decoration = pick('decoration', 'textDecoration', 'textDecorationLine')
+  if (typeof decoration === 'string') {
+    draft.decoration = decoration === 'line-through' ? 'strike' : decoration
+  }
+  const color = pick('color', 'fill')
+  if (typeof color === 'string') draft.color = color.trim()
+
+  const out: Loose = {}
+  for (const [key, value] of Object.entries(draft)) {
+    if (value === undefined) continue
+    const field = RunStyle.shape[key as keyof typeof RunStyle.shape]
+    if (field?.safeParse(value).success) out[key] = value
+  }
+  return out as RunStyle
+}
+
+/**
+ * Second line of defence when loading a frame: a text run that still doesn't validate (written
+ * by hand or by an agent) is dropped with a warning, so one bad run can't cost the whole frame.
+ * Returns the repaired file data and one warning per dropped run.
+ */
+export function dropInvalidRuns(data: Loose): { data: Loose; dropped: string[] } {
+  const dropped: string[] = []
+  if (!Array.isArray(data.nodes)) return { data, dropped }
+  const nodes = data.nodes.map((node) => {
+    if (!isObject(node) || !isObject(node.text) || !Array.isArray(node.text.runs)) return node
+    const runs = node.text.runs.filter((run, i) => {
+      const ok = TextRun.safeParse(run).success
+      if (!ok) dropped.push(`node ${String(node.id)}: dropped text run ${i} (invalid style)`)
+      return ok
+    })
+    return runs.length === node.text.runs.length ? node : { ...node, text: { ...node.text, runs } }
+  })
+  return { data: { ...data, nodes }, dropped }
+}
 
 export class FormatError extends Error {
   override name = 'FormatError'

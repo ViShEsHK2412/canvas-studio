@@ -28,6 +28,7 @@ import {
 } from '../state/app.ts'
 import type { ConnectionState } from '../state/connection.machine.ts'
 import { Announcer } from './announce.tsx'
+import { CommandPalette } from './CommandPalette.tsx'
 import s from './editor.module.css'
 import { SelectionInspector } from './inspector/Inspector.tsx'
 import { LayersPanel, NavigatorColumn } from './layers/index.ts'
@@ -88,6 +89,7 @@ export function Editor() {
       </aside>
       <Toasts items={toasts} onDismiss={dismiss} />
       <ShortcutsDialog />
+      <CommandPalette />
       <Announcer />
     </div>
   )

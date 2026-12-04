@@ -3,13 +3,13 @@ import {
   Captioned,
   Checkbox,
   FieldGroup,
+  FieldMenu,
   FieldsRow,
   IconButton,
   Popover,
   Section,
   Segmented,
   Select,
-  TextField,
   Wide,
 } from '@canvas/ui'
 import {
@@ -18,16 +18,25 @@ import {
   AlignJustify,
   AlignLeft,
   AlignRight,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
+  AlignVerticalJustifyStart,
   ArrowDownUp,
   ArrowLeftRight,
   Ellipsis,
   ListOrdered,
+  MoveHorizontal,
+  MoveVertical,
+  Pilcrow,
+  Square,
 } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { measureNode } from '../../canvas/measure.ts'
+import type { Services } from '../../state/app.ts'
 import { useServices } from '../../state/app.ts'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
+import { FontPicker } from './fontPicker.tsx'
 import s from './inspector.module.css'
 
 const ignore = () => {}
@@ -44,11 +53,31 @@ const WEIGHTS = [
   [900, 'Black'],
 ].map(([value, label]) => ({ value: String(value), label: `${label} ${value}` }))
 
+/**
+ * Font size presets: the size field's trailing menu (Penpot's editable font-size select; spec 17
+ * and research 14 §6 #12 list: 8 … 96).
+ */
+export const SIZE_PRESETS = [8, 10, 11, 12, 13, 14, 16, 20, 24, 32, 40, 48, 64, 96] as const
+
 const ALIGN = [
-  { value: 'left', label: 'Left', icon: <AlignLeft size={16} aria-hidden /> },
-  { value: 'center', label: 'Center', icon: <AlignCenter size={16} aria-hidden /> },
-  { value: 'right', label: 'Right', icon: <AlignRight size={16} aria-hidden /> },
+  { value: 'left', label: 'Align left', icon: <AlignLeft size={16} aria-hidden /> },
+  { value: 'center', label: 'Align center', icon: <AlignCenter size={16} aria-hidden /> },
+  { value: 'right', label: 'Align right', icon: <AlignRight size={16} aria-hidden /> },
   { value: 'justify', label: 'Justify', icon: <AlignJustify size={16} aria-hidden /> },
+] as const
+/** Figma "Align top / middle / bottom" (open-pencil `textAlignVertical`, Penpot vertical-align). */
+const VALIGN = [
+  { value: 'top', label: 'Align top', icon: <AlignVerticalJustifyStart size={16} aria-hidden /> },
+  {
+    value: 'middle',
+    label: 'Align middle',
+    icon: <AlignVerticalJustifyCenter size={16} aria-hidden />,
+  },
+  {
+    value: 'bottom',
+    label: 'Align bottom',
+    icon: <AlignVerticalJustifyEnd size={16} aria-hidden />,
+  },
 ] as const
 const CASE = [
   { value: 'none', label: 'As typed' },
@@ -61,40 +90,66 @@ const DECORATION = [
   { value: 'underline', label: 'Underline' },
   { value: 'strike', label: 'Strike' },
 ] as const
+/** Figma text resizing (open-pencil TextResizingControl, Penpot grow type). */
 const RESIZING = [
-  { value: 'auto', label: 'Auto width' },
-  { value: 'height', label: 'Auto height' },
-  { value: 'fixed', label: 'Fixed' },
+  { value: 'auto', label: 'Auto width', icon: <MoveHorizontal size={16} aria-hidden /> },
+  { value: 'height', label: 'Auto height', icon: <MoveVertical size={16} aria-hidden /> },
+  { value: 'fixed', label: 'Fixed size', icon: <Square size={14} aria-hidden /> },
 ] as const
 
 type Resizing = 'auto' | 'height' | 'fixed'
-/** Font families the schema accepts: letters and digits in any script, spaces, , ' " - _. */
-const FAMILY = /^[\p{L}\p{M}\p{N}_\s,'"-]{1,120}$/u
-const resizingOf = (n: CanvasNode): Resizing =>
+export const resizingOf = (n: CanvasNode): Resizing =>
   n.width?.mode === 'fixed' || n.width?.mode === 'fill'
     ? n.height?.mode === 'fixed' || n.height?.mode === 'fill'
       ? 'fixed'
       : 'height'
     : 'auto'
 
-/** Local fonts (Chrome's Local Font Access API asks for permission the first time). */
-let localFamilies: Promise<string[]> | null = null
-function loadLocalFamilies(): Promise<string[]> {
-  const query = (window as unknown as { queryLocalFonts?: () => Promise<{ family: string }[]> })
-    .queryLocalFonts
-  if (!query) return Promise.resolve([])
-  localFamilies ??= query()
-    .then((fonts) => [...new Set(fonts.map((f) => f.family))].sort())
-    .catch(() => {
-      localFamilies = null
-      return []
-    })
-  return localFamilies
+/**
+ * The change for a resizing mode (Figma): auto width hugs both axes; auto height keeps the width
+ * it has on screen and hugs the height; fixed keeps both as they are on screen.
+ */
+export function resizingChange(services: Services, mode: Resizing): Change {
+  return (n) => {
+    const box = measureNode(services.store, services.frames, n.id)?.box
+    const fixed = (axis: 'width' | 'height') => {
+      const at = n[axis]?.value ?? box?.[axis]
+      return at === undefined
+        ? null
+        : { ...n[axis], mode: 'fixed' as const, value: Math.round(at * 100) / 100 }
+    }
+    if (mode === 'auto') return { set: { width: { mode: 'hug' }, height: { mode: 'hug' } } }
+    // Not on screen and no stored size: leave it rather than fix it at 0.
+    const width = fixed('width')
+    if (!width) return null
+    if (mode === 'height') return { set: { width, height: { mode: 'hug' } } }
+    const height = fixed('height')
+    return height ? { set: { width, height } } : null
+  }
 }
 
+/** Every family the document uses (node fonts and runs), most used first. */
+function usedFamilies(services: Services): string[] {
+  const count = new Map<string, number>()
+  const add = (f: string | undefined) => {
+    if (f) count.set(f, (count.get(f) ?? 0) + 1)
+  }
+  for (const n of services.store.doc.nodes.values()) {
+    if (n.type !== 'text') continue
+    add(n.font?.family)
+    for (const r of n.text?.runs ?? []) add(r.style.family)
+  }
+  return [...count.entries()].sort((a, b) => b[1] - a[1]).map(([f]) => f)
+}
+
+/**
+ * Typography (open-pencil TypographySection, Penpot text menu, Figma UI3 Typography). Rows: font ·
+ * weight + size · line height + letter spacing · horizontal align + "…" · vertical align +
+ * resizing. "…" holds what is used less (case, decoration, paragraph spacing, max lines, italic,
+ * trim), like Penpot's "more options". With characters selected while typing, the panel shows and
+ * styles just them (textStyle.ts).
+ */
 export function TextSection(p: SectionProps) {
-  const listId = useId()
-  const [families, setFamilies] = useState<string[]>([])
   const services = useServices()
   const [more, setMore] = useState(false)
   const moreRef = useRef<HTMLButtonElement>(null)
@@ -117,66 +172,30 @@ export function TextSection(p: SectionProps) {
 
   const family = shared(p.nodes, (n) => font(n).family ?? '')
   const weight = shared(p.nodes, (n) => String(font(n).weight ?? 400))
+  const size = shared(p.nodes, (n) => font(n).size ?? 16)
   const align = shared(p.nodes, (n) => font(n).align ?? 'left')
+  const valign = shared(p.nodes, (n) => font(n).verticalAlign ?? 'top')
   const textCase = shared(p.nodes, (n) => font(n).case ?? 'none')
   const decoration = shared(p.nodes, (n) => font(n).decoration ?? 'none')
   const resizing = shared(p.nodes, resizingOf)
   const italic = shared(p.nodes, (n) => font(n).italic ?? false)
   const trim = shared(p.nodes, (n) => font(n).trim ?? false)
-
-  const resize = (v: string) =>
-    void p.ed
-      .commit((n) => {
-        // Fixed keeps the size it has on screen; the auto modes hug the text.
-        const box = measureNode(services.store, services.frames, n.id)?.box
-        const fixed = (axis: 'width' | 'height') => {
-          const at = n[axis]?.value ?? box?.[axis]
-          return at === undefined
-            ? null
-            : { ...n[axis], mode: 'fixed' as const, value: Math.round(at * 100) / 100 }
-        }
-        if (v === 'auto') return { set: { width: { mode: 'hug' }, height: { mode: 'hug' } } }
-        // Not on screen and no stored size: leave it rather than fix it at 0.
-        const width = fixed('width')
-        if (!width) return null
-        if (v === 'height') return { set: { width, height: { mode: 'hug' } } }
-        const height = fixed('height')
-        return height ? { set: { width, height } } : null
-      }, 'text resizing')
-      .catch(ignore)
+  const setFamily = (v: string) => setFont((f) => put(f, 'family', v || undefined))
 
   return (
     // open-pencil TypographySection (research 14 §5): "Typography", so a text layer's panel doesn't
     // open with two "Text" headings (the layer header already says "Text"; review 2f #8).
     <Section title="Typography" collapsible={false}>
-      {/* FigCraft typography / open-pencil TypographySection: family fills the row. */}
+      {/* Penpot font selector / Figma font picker: searchable, each name in its own font. */}
       <FieldsRow columns={1}>
-        <Captioned caption="Font">
-          <TextField
-            label="Font family"
-            list={listId}
-            disabled={p.disabled}
-            allowEmpty
-            maxLength={120}
-            placeholder={family === 'mixed' ? 'Mixed' : 'System default'}
-            value={family === 'mixed' ? '' : family}
-            onFocus={() => void loadLocalFamilies().then(setFamilies)}
-            validate={(v) =>
-              FAMILY.test(v) ? null : 'Use letters, numbers, spaces, commas, quotes or hyphens'
-            }
-            onCommit={(value) =>
-              p.ed.commit(
-                setFont((f) => put(f, 'family', (value as string) || undefined)),
-                'font',
-              )
-            }
-          />
-          <datalist id={listId}>
-            {families.map((f) => (
-              <option key={f} value={f} />
-            ))}
-          </datalist>
-        </Captioned>
+        <FontPicker
+          value={family}
+          used={() => usedFamilies(services)}
+          disabled={p.disabled}
+          onChange={(v) => void p.ed.commit(setFamily(v), 'font').catch(ignore)}
+          onPreview={(v) => p.ed.preview(setFamily(v))}
+          onPreviewEnd={() => p.ed.cancel()}
+        />
       </FieldsRow>
       {/* open-pencil: [weight][size], labels on top. */}
       <FieldsRow>
@@ -194,21 +213,31 @@ export function TextSection(p: SectionProps) {
                     (a, b) => Number(a.value) - Number(b.value),
                   )
           }
+          onPreview={(v) => p.ed.preview(setFont((f) => put(f, 'weight', Number(v))))}
+          onPreviewEnd={() => p.ed.cancel()}
           onChange={(v) => {
-            if (v !== 'mixed')
-              commit((f) => put(f, 'weight', v === '400' ? undefined : Number(v)), 'font weight')
+            if (v !== 'mixed') commit((f) => put(f, 'weight', Number(v)), 'font weight')
           }}
         />
         <Captioned caption="Size">
           <Num
             {...p}
             handle={<ALargeSmall size={14} aria-hidden />}
-            label="Size"
+            label="Font size"
             what="font size"
             min={1}
             max={1000}
             read={(n) => font(n).size ?? 16}
-            write={(n, size) => setFont((f) => ({ ...f, size }))(n)}
+            write={(n, v) => setFont((f) => ({ ...f, size: v }))(n)}
+            trailing={
+              <FieldMenu
+                label="Font size presets"
+                value={size === 'mixed' ? '' : String(size)}
+                disabled={p.disabled}
+                options={SIZE_PRESETS.map((v) => ({ value: String(v), label: String(v) }))}
+                onChange={(v) => commit((f) => ({ ...f, size: Number(v) }), 'font size')}
+              />
+            }
           />
         </Captioned>
       </FieldsRow>
@@ -274,6 +303,27 @@ export function TextSection(p: SectionProps) {
           </IconButton>
         </FieldsRow>
       </FieldGroup>
+      {/* Figma UI3: vertical align and resizing sit under the alignment, always visible. */}
+      <FieldsRow>
+        <Segmented
+          label="Vertical align"
+          disabled={p.disabled}
+          options={VALIGN}
+          value={valign === 'mixed' ? null : valign}
+          onChange={(v) =>
+            commit((f) => put(f, 'verticalAlign', v === 'top' ? undefined : v), 'vertical align')
+          }
+        />
+        <Segmented
+          label="Resizing"
+          disabled={p.disabled}
+          options={RESIZING}
+          value={resizing === 'mixed' ? null : resizing}
+          onChange={(v) =>
+            void p.ed.commit(resizingChange(services, v), 'text resizing').catch(ignore)
+          }
+        />
+      </FieldsRow>
       <Popover open={more} onClose={() => setMore(false)} anchor={moreRef} label="Text options">
         <div className={s.popover}>
           <Segmented
@@ -291,38 +341,50 @@ export function TextSection(p: SectionProps) {
             options={DECORATION}
             value={decoration === 'mixed' ? null : decoration}
             onChange={(v) =>
-              commit((f) => put(f, 'decoration', v === 'none' ? undefined : v), 'text decoration')
+              // Explicit 'none', so a range can drop its layer's underline (defaults are cleaned
+              // up layer-wide in textStyle.ts).
+              commit((f) => put(f, 'decoration', v), 'text decoration')
             }
           />
-          {/* Penpot grow type: Fixed / Auto width / Auto height. */}
-          <Segmented
-            label="Resizing"
-            disabled={p.disabled}
-            options={RESIZING}
-            value={resizing === 'mixed' ? null : resizing}
-            onChange={resize}
-          />
-          <Captioned caption="Maximum lines">
-            <Num
-              {...p}
-              handle={<ListOrdered size={14} aria-hidden />}
-              label="Maximum lines"
-              placeholder="No limit"
-              what="maximum lines"
-              min={0}
-              max={1000}
-              precision={0}
-              read={(n) => font(n).maxLines ?? null}
-              write={(n, v) => setFont((f) => put(f, 'maxLines', v === 0 ? undefined : v))(n)}
-            />
-          </Captioned>
+          {/* No trailing lane in the popover: both fields end on the Case / Decoration edge. */}
+          <FieldsRow lane={false}>
+            <Captioned caption="Paragraph spacing">
+              <Num
+                {...p}
+                handle={<Pilcrow size={14} aria-hidden />}
+                label="Paragraph spacing"
+                unit="px"
+                what="paragraph spacing"
+                min={0}
+                max={1000}
+                read={(n) => font(n).paragraphSpacing ?? 0}
+                write={(n, v) =>
+                  setFont((f) => put(f, 'paragraphSpacing', v === 0 ? undefined : v))(n)
+                }
+              />
+            </Captioned>
+            <Captioned caption="Maximum lines">
+              <Num
+                {...p}
+                handle={<ListOrdered size={14} aria-hidden />}
+                label="Maximum lines"
+                placeholder="No limit"
+                what="maximum lines"
+                min={0}
+                max={1000}
+                precision={0}
+                read={(n) => font(n).maxLines ?? null}
+                write={(n, v) => setFont((f) => put(f, 'maxLines', v === 0 ? undefined : v))(n)}
+              />
+            </Captioned>
+          </FieldsRow>
           <div>
             <Checkbox
               label="Italic"
               checked={italic === true}
               mixed={italic === 'mixed'}
               disabled={p.disabled}
-              onChange={(on) => commit((f) => put(f, 'italic', on || undefined), 'italic')}
+              onChange={(on) => commit((f) => put(f, 'italic', on), 'italic')}
             />
             <Checkbox
               label="Trim to cap height"

@@ -1,7 +1,20 @@
-import { MAX_OPS_PER_TX, type Op } from '@canvas/schema'
+import { type CanvasNode, MAX_OPS_PER_TX, type Op } from '@canvas/schema'
 import { gestureLabel } from '../canvas/gestures.ts'
 import { cancelPendingInsert } from '../canvas/insert.ts'
+import { isTopLevel } from '../canvas/measure.ts'
 import { editLocked } from '../canvas/selection.ts'
+import {
+  editable,
+  type FlipAxis,
+  flipOps,
+  pastePropertiesOps,
+  ungroupOps,
+  type WrapKind,
+  wrapOps,
+  type ZOrder,
+  zOrderOps,
+} from '../canvas/structure.ts'
+import { topmostOf } from '../clipboard/format.ts'
 import { announce } from '../ui/announce.tsx'
 import { describeFailure, type Services, useUi } from './app.ts'
 import { CommandFailed } from './connection.ts'
@@ -183,4 +196,162 @@ export function undoRedo(services: Services, which: 'undo' | 'redo') {
         .toast({ level: 'info', message: `${which === 'undo' ? 'Undid' : 'Redid'} ${label}` }),
     )
     .catch(report)
+}
+
+// ---------- Phase 2g: structure commands (canvas/structure.ts; context menu, shortcuts, palette) ----------
+
+const selection = () => useUi.getState().selection
+const lookup = (services: Services) => (id: string) => services.store.get(id)
+const namesOf = (services: Services, ids: readonly string[]) =>
+  ids.map((id) => services.store.get(id)?.name ?? 'layer')
+
+const Z_LABEL: Record<ZOrder, string> = {
+  forward: 'Bring forward',
+  front: 'Bring to front',
+  backward: 'Send backward',
+  back: 'Send to back',
+}
+
+/** Bring forward / to front, send backward / to back (Figma Ctrl+] [, Ctrl+Alt+] [). */
+export function zOrder(services: Services, kind: ZOrder): void {
+  const ids = editable(lookup(services), selection())
+  const ops = zOrderOps(lookup(services), ids, kind)
+  if (ops.length === 0) {
+    if (ids.length > 0)
+      announce(
+        kind === 'front' || kind === 'forward' ? 'Already at the front' : 'Already at the back',
+      )
+    return
+  }
+  void applyOps(services, ops, gestureLabel(Z_LABEL[kind], namesOf(services, ids))).then(
+    (ok) => ok && announce(`${Z_LABEL[kind]}: ${layerNames(namesOf(services, ids))}`),
+  )
+}
+
+/** Frame selection (Ctrl+Alt+G) and Group (Ctrl+G): one new container per parent, one undo step. */
+export function wrapSelection(services: Services, kind: WrapKind): void {
+  const ids = selection()
+  if (ids.length === 0) return
+  services.frames.flushAll()
+  const { ops, containers, skipped } = wrapOps(services, ids, kind)
+  if (ops.length === 0) {
+    useUi.getState().toast({
+      level: 'info',
+      message:
+        skipped > 0
+          ? 'Those layers are off screen, so they can’t be measured. Zoom to them, then try again.'
+          : 'Unlock the layers first, then try again.',
+    })
+    return
+  }
+  const verb = kind === 'group' ? 'Group' : 'Frame'
+  void applyOps(
+    services,
+    ops,
+    gestureLabel(verb, namesOf(services, editable(lookup(services), ids))),
+  ).then((ok) => ok && useUi.getState().setSelection(containers))
+}
+
+/** Ungroup (Ctrl+Shift+G): the selected frames' children take their place; the frames go. */
+export function ungroupSelection(services: Services): void {
+  const ids = selection()
+  if (ids.length === 0) return
+  services.frames.flushAll()
+  const { ops, freed, kept } = ungroupOps(services, ids)
+  // Top-level frames whose shapes or text can't sit on the page are kept (break 2g L2): say so,
+  // rather than asking for what is already selected.
+  const get = lookup(services)
+  const onPage = kept.filter((id) => {
+    const node = get(id)
+    return node?.type === 'frame' && node.children.length > 0 && isTopLevel(services.store, node)
+  })
+  const keptMessage =
+    onPage.length > 0
+      ? `Shapes and text can’t sit directly on the canvas, so ${
+          onPage.length === 1
+            ? `“${get(onPage[0] as string)?.name}” was`
+            : `${onPage.length} frames were`
+        } kept.`
+      : null
+  if (ops.length === 0) {
+    useUi.getState().toast({
+      level: 'info',
+      message: keptMessage ?? 'Select a frame or group with layers inside to ungroup it.',
+    })
+    return
+  }
+  if (keptMessage) useUi.getState().toast({ level: 'info', message: keptMessage })
+  const names = namesOf(
+    services,
+    ids.filter((id) => !kept.includes(id)),
+  )
+  void applyOps(services, ops, gestureLabel('Ungroup', names)).then(
+    (ok) => ok && useUi.getState().setSelection([...freed, ...kept]),
+  )
+}
+
+/** Flip horizontal / vertical (Shift+H / Shift+V). */
+export function flipSelection(services: Services, axis: FlipAxis): void {
+  services.frames.flushAll()
+  const ops = flipOps(services, selection(), axis)
+  if (ops.length === 0) return
+  const ids = ops.map((op) => (op as { id: string }).id)
+  const verb = axis === 'horizontal' ? 'Flip horizontal' : 'Flip vertical'
+  void applyOps(services, ops, gestureLabel(verb, namesOf(services, ids)))
+}
+
+/** Show / hide and lock / unlock the selection (Figma Ctrl+Shift+H / Ctrl+Shift+L). */
+export function toggleSelection(services: Services, prop: 'hidden' | 'locked'): void {
+  const get = lookup(services)
+  const ids = topmostOf(get, selection()).filter((id) => get(id)?.type !== 'page')
+  if (ids.length === 0) return
+  // Figma: if any is shown (unlocked), all become hidden (locked); else all are shown.
+  const value = ids.some((id) => !get(id)?.[prop])
+  const targets = ids.filter((id) => !!get(id)?.[prop] !== value)
+  const ops: Op[] = targets.map((id) =>
+    value
+      ? { op: 'update', id, set: { [prop]: true } }
+      : { op: 'update', id, set: {}, unset: [prop] },
+  )
+  const verb = prop === 'hidden' ? (value ? 'Hide' : 'Show') : value ? 'Lock' : 'Unlock'
+  void applyOps(services, ops, gestureLabel(verb, namesOf(services, targets))).then(
+    (ok) => ok && announce(`${verb}: ${layerNames(namesOf(services, targets))}`),
+  )
+}
+
+/** The layer whose look Paste properties applies (in this tab; Figma Ctrl+Alt+C). */
+let copiedLook: CanvasNode | null = null
+
+export function copyProperties(services: Services): void {
+  const id = useUi.getState().selectedId
+  const node = id ? services.store.get(id) : undefined
+  if (!node || node.type === 'page') return
+  copiedLook = structuredClone(node)
+  announce(`Copied the properties of “${node.name}”`)
+}
+
+export const hasCopiedProperties = () => copiedLook !== null
+
+/** Paste properties (Ctrl+Alt+V): the copied look onto every selected layer, one undo step. */
+export function pasteProperties(services: Services): void {
+  const source = copiedLook
+  if (!source) {
+    useUi.getState().toast({
+      level: 'info',
+      message: 'Copy a layer’s properties first: select it and press Ctrl+Alt+C.',
+    })
+    return
+  }
+  const get = lookup(services)
+  const targets = editable(get, selection()).flatMap((id) => get(id) ?? [])
+  const ops = pastePropertiesOps(source, targets)
+  if (ops.length === 0) return
+  void applyOps(
+    services,
+    ops,
+    gestureLabel(
+      'Paste properties to',
+      targets.map((t) => t.name),
+    ),
+  )
 }

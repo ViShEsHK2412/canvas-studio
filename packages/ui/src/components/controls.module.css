@@ -105,6 +105,11 @@
     background: var(--fill-selected);
     color: var(--fg);
   }
+  /* Some of the selection on, some off: half the "on" fill (review 2g #7, APG tri-state toggle). */
+  .iconButton[aria-pressed="mixed"] {
+    background: var(--fill-control);
+    color: var(--fg);
+  }
   .iconButton.pill[aria-pressed="true"] {
     background: var(--inverse-bg);
     color: var(--inverse-fg);
@@ -324,10 +329,16 @@
     align-items: end;
     gap: var(--row-gap);
   }
+  .fields[data-lane="none"] {
+    grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+  }
   /* A control that fills every field column (a select, a segmented control) but not the lane. */
   .wide {
     grid-column: 1 / -2;
     min-width: 0;
+  }
+  .fields[data-lane="none"] > .wide {
+    grid-column: 1 / -1;
   }
 
   /* ---------- Caption (label on top) ----------

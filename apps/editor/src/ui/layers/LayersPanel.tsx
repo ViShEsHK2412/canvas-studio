@@ -40,6 +40,7 @@ import {
 } from '../../state/actions.ts'
 import { useConnectionState, useNode, useRun, useServices, useUi } from '../../state/app.ts'
 import { announce } from '../announce.tsx'
+import { SelectionContextMenu } from '../ContextMenu.tsx'
 import s from './layers.module.css'
 import {
   ancestorsBelowPage,
@@ -692,56 +693,64 @@ function LayerTree({ pageId }: { pageId: string | null }) {
 
   return (
     <>
-      <div
-        ref={viewportRef}
-        className={s.viewport}
-        role="tree"
-        aria-label="Layers"
-        aria-multiselectable="true"
-        aria-describedby={helpId}
-        data-dragging={dragging || undefined}
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        onKeyDown={onKeyDown}
-        onPointerDown={onViewportPointerDown}
-      >
-        <div className={s.content} style={{ height: rows.length * ROW_HEIGHT }}>
-          {indices.map((i) => {
-            const row = rows[i] as LayerRow
-            return (
-              <LayerRowView
-                key={row.id}
-                row={row}
-                top={i * ROW_HEIGHT}
-                selected={selected.has(row.id)}
-                inSelected={
-                  !selected.has(row.id) &&
-                  selected.size > 0 &&
-                  ancestorsBelowPage(get, row.id).some((a) => selected.has(a))
-                }
-                dragged={draggedIds.has(row.id)}
-                sweep={sweep?.ids.has(row.id) ? sweep : null}
-                tabbable={row.id === tabId}
-                renaming={row.id === renamingId}
-                dropInside={indicator?.kind === 'inside' && indicator.rowIndex === i}
-                onPointerDown={onRowPointerDown}
-                onFocusRow={setFocusId}
-                onToggleOpen={(id) => setOpen(id, !row.expanded)}
-                onStartRename={startRename}
-                onFinishRename={finishRename}
-                onToggleProp={toggleProp}
-                onToolPointerDown={onToolPointerDown}
+      <SelectionContextMenu where="layers">
+        <div
+          ref={viewportRef}
+          className={s.viewport}
+          role="tree"
+          aria-label="Layers"
+          aria-multiselectable="true"
+          aria-describedby={helpId}
+          data-dragging={dragging || undefined}
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+          onKeyDown={onKeyDown}
+          onPointerDown={onViewportPointerDown}
+          onContextMenuCapture={(e) => {
+            // Figma: right-clicking a layer that isn't selected selects it first.
+            const id = (e.target as HTMLElement).closest<HTMLElement>('[data-layer-id]')?.dataset
+              .layerId
+            if (id && !useUi.getState().selection.includes(id)) useUi.getState().setSelection([id])
+          }}
+        >
+          <div className={s.content} style={{ height: rows.length * ROW_HEIGHT }}>
+            {indices.map((i) => {
+              const row = rows[i] as LayerRow
+              return (
+                <LayerRowView
+                  key={row.id}
+                  row={row}
+                  top={i * ROW_HEIGHT}
+                  selected={selected.has(row.id)}
+                  inSelected={
+                    !selected.has(row.id) &&
+                    selected.size > 0 &&
+                    ancestorsBelowPage(get, row.id).some((a) => selected.has(a))
+                  }
+                  dragged={draggedIds.has(row.id)}
+                  sweep={sweep?.ids.has(row.id) ? sweep : null}
+                  tabbable={row.id === tabId}
+                  renaming={row.id === renamingId}
+                  dropInside={indicator?.kind === 'inside' && indicator.rowIndex === i}
+                  onPointerDown={onRowPointerDown}
+                  onFocusRow={setFocusId}
+                  onToggleOpen={(id) => setOpen(id, !row.expanded)}
+                  onStartRename={startRename}
+                  onFinishRename={finishRename}
+                  onToggleProp={toggleProp}
+                  onToolPointerDown={onToolPointerDown}
+                />
+              )
+            })}
+            {indicator?.kind === 'line' ? (
+              <div
+                className={s.line}
+                style={{ top: indicator.y - 1, left: ROW_PAD + indentOf(indicator.depth) + 16 }}
               />
-            )
-          })}
-          {indicator?.kind === 'line' ? (
-            <div
-              className={s.line}
-              style={{ top: indicator.y - 1, left: ROW_PAD + indentOf(indicator.depth) + 16 }}
-            />
-          ) : null}
+            ) : null}
+          </div>
+          {rows.length === 0 ? <p className={s.hint}>No layers on this page.</p> : null}
         </div>
-        {rows.length === 0 ? <p className={s.hint}>No layers on this page.</p> : null}
-      </div>
+      </SelectionContextMenu>
       <p id={helpId} className="visually-hidden">
         Ctrl+Up and Ctrl+Down move a layer up or down, Ctrl+Left moves it out of its frame,
         Ctrl+Right moves it into the frame above. F2 renames, Ctrl+Shift+H hides, Ctrl+Shift+L
@@ -847,6 +856,7 @@ function LayerRowView({
       data-dim={hidden || row.hiddenAbove || undefined}
       data-drop={dropInside || undefined}
       data-top={row.depth === 0 || undefined}
+      data-layer-id={row.id}
       style={{ top, paddingLeft: ROW_PAD + indentOf(row.depth) }}
       onPointerDown={(e) => onPointerDown(e, row)}
       onFocus={(e) => {

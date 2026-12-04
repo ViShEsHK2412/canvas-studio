@@ -50,7 +50,7 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
   try {
     const { created } = ensureProject(paths, newId)
     if (created) log.info({ project: paths.root }, 'created new project')
-    const { engine, warnings, replayed } = loadProject(paths)
+    const { engine, warnings, replayed, upgraded } = loadProject(paths)
     for (const warning of warnings) log.warn(warning)
 
     let notify: (level: 'info' | 'warning' | 'error', message: string) => void = () => {}
@@ -79,6 +79,11 @@ export async function startServer(options: StartOptions): Promise<RunningServer>
       if (!persistence.flushNow())
         throw new Error('could not save the recovered changes; see the error above')
       log.info({ replayed }, 'recovered unsaved changes from the journal')
+    } else if (upgraded) {
+      // Files from an older format (migrated in memory on load) are written in the current one,
+      // so the next start doesn't migrate again and older copies of the app refuse them cleanly.
+      persistence.markAllDirty()
+      if (persistence.flushNow()) log.info('saved the project in the current file format')
     }
 
     const registry = createRegistry()

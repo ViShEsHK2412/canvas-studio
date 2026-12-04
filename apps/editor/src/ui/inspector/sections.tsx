@@ -1,11 +1,10 @@
 import { inFlow, isAutoLayout } from '@canvas/codec'
-import { DEG, rotate, round2, toLocal } from '@canvas/geometry'
+import { DEG, rotate, round2 } from '@canvas/geometry'
 import {
   type CanvasNode,
   COORD_LIMIT,
   type Layout,
   type NodeProps,
-  type Op,
   type Sizing,
 } from '@canvas/schema'
 import {
@@ -34,6 +33,8 @@ import {
   Link2,
   Minus,
   Plus,
+  RectangleHorizontal,
+  RectangleVertical,
   RotateCw,
   RotateCwSquare,
   Scan,
@@ -44,16 +45,20 @@ import {
   Unlink2,
   WrapText,
 } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { constrainedChildren, constraintOps } from '../../canvas/constraints.ts'
 import { isTopLevel, measureNode } from '../../canvas/measure.ts'
+import { reparentOps } from '../../canvas/reparent.ts'
 import { editLocked } from '../../canvas/selection.ts'
-import { deleteNodes } from '../../state/actions.ts'
+import { applyOps, deleteNodes } from '../../state/actions.ts'
 import { type Services, useDocVersion, useServices, useUi } from '../../state/app.ts'
+import { announce } from '../announce.tsx'
 import { typeName } from '../typeName.ts'
-import { type Change, type Extra, shared } from './edit.ts'
+import { addAutoLayout, removeAutoLayout } from './autoLayout.ts'
+import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
 import s from './inspector.module.css'
+import { FRAME_PRESETS, presetFor } from './presets.ts'
 
 /*
  * Properties panel sections, laid out per docs/research/17-merged-ui-spec.md §A–§C. Every layout
@@ -161,8 +166,57 @@ export function PositionSection(p: SectionProps) {
    * layer that is already rotated keeps the field, so it can be set back to 0.
    */
   const rotationLocked = flowing && p.nodes.every((n) => !n.rotation)
+  /*
+   * Ignore auto layout (Figma; open-pencil PositionSection header action, icon `scan`, shown when
+   * every selected layer's parent has auto layout; on when all are absolute; a click on a mixed
+   * selection makes them all absolute). Going absolute keeps each layer where it is on screen
+   * (canvas/reparent.ts, as Ctrl-drag does); coming back puts it in the flow at its place in order.
+   */
+  const inLayout = p.nodes.every(
+    (n) => !isTopLevel(store, n) && isAutoLayout(parentOf(services, n)),
+  )
+  const allAbsolute = p.nodes.every((n) => n.position === 'absolute')
+  // Review 2g #7: some absolute, some not reads "mixed" (APG toggle button tri-state).
+  const pressed = allAbsolute
+    ? true
+    : p.nodes.some((n) => n.position === 'absolute')
+      ? ('mixed' as const)
+      : false
+  const toggleAbsolute = () => {
+    if (allAbsolute) {
+      void p.ed.commit(() => ({ unset: ['position'] }), 'auto layout position').catch(ignore)
+      return
+    }
+    const ops = p.nodes
+      .filter((n) => n.position !== 'absolute')
+      .flatMap((n) => {
+        const parent = parentOf(services, n)
+        if (!parent) return []
+        const at = parent.children.indexOf(n.id)
+        return reparentOps(services, [n.id], parent.id, parent.children[at + 1] ?? null, {
+          absolute: true,
+        })
+      })
+    void applyOps(services, ops, 'Ignore auto layout')
+  }
   return (
-    <Section title="Position" collapsible={false}>
+    <Section
+      title="Position"
+      collapsible={false}
+      actions={
+        inLayout ? (
+          <IconButton
+            label="Ignore auto layout"
+            size="small"
+            aria-pressed={pressed}
+            disabled={p.disabled}
+            onClick={toggleAbsolute}
+          >
+            <Scan size={14} aria-hidden />
+          </IconButton>
+        ) : null
+      }
+    >
       {/* open-pencil PositionSection: X and Y carry their own letters under the "Position" title, so
           no second "Position" caption (review 2f #8; spec 17 §A: number fields need no caption). */}
       <FieldGroup>
@@ -394,34 +448,192 @@ export function SizeSection(p: SectionProps) {
       />
     )
   }
-  const field = (axis: Axis) => {
-    const other: Axis = axis === 'width' ? 'height' : 'width'
-    return (
-      <Num
-        {...p}
-        handle={axis === 'width' ? 'W' : 'H'}
-        label={axis === 'width' ? 'Width' : 'Height'}
-        what={locked ? 'size' : axis}
-        min={1}
-        max={COORD_LIMIT}
-        read={(n) => size(n, axis)}
-        write={(n, value) => {
-          const set: Partial<NodeProps> = { [axis]: { ...n[axis], mode: 'fixed', value } }
-          const b = locked && scalesWith(n, other) ? otherSide(n, axis, value) : null
-          if (b !== null) set[other] = { ...n[other], mode: 'fixed', value: Math.max(1, b) }
-          return { set }
-        }}
-        extra={(value) =>
-          follow(locked ? ['width', 'height'] : [axis])((n, a) =>
-            a === axis
-              ? value(n)
-              : ((scalesWith(n, a) ? otherSide(n, axis, value(n)) : null) ?? size(n, a) ?? 0),
-          )
-        }
-        {...(anyTop ? {} : { trailing: menu(axis) })}
-      />
+  /** A typed width or height: Fixed at `value`, the other side too while the ratio is locked. */
+  const writeSize =
+    (axis: Axis) =>
+    (n: CanvasNode, value: number): ReturnType<Change> => {
+      const other: Axis = axis === 'width' ? 'height' : 'width'
+      const set: Partial<NodeProps> = { [axis]: { ...n[axis], mode: 'fixed', value } }
+      const b = locked && scalesWith(n, other) ? otherSide(n, axis, value) : null
+      if (b !== null) set[other] = { ...n[other], mode: 'fixed', value: Math.max(1, b) }
+      return { set }
+    }
+  const extraSize = (axis: Axis) => (value: (n: CanvasNode) => number) =>
+    follow(locked ? ['width', 'height'] : [axis])((n, a) =>
+      a === axis
+        ? value(n)
+        : ((scalesWith(n, a) ? otherSide(n, axis, value(n)) : null) ?? size(n, a) ?? 0),
     )
+  /** The parent's content size along `axis` (its size less padding: what CSS `%` is a share of). */
+  const parentContent = (n: CanvasNode, axis: Axis): number | null => {
+    const parent = parentOf(services, n)
+    if (!parent || parent.type === 'page') return null
+    const outer = measured(services, parent, axis)
+    if (outer === null) return null
+    const [t, r, b, l] = parent.layout?.padding ?? [0, 0, 0, 0]
+    return Math.max(0, outer - (axis === 'width' ? r + l : t + b))
   }
+  /*
+   * Scootch SizeField takes any CSS size typed into W/H. Here each maps to what the schema has:
+   * `100px` → Fixed 100; `fit-content` / `auto` / `max-content` → Hug; `fill` / `stretch` / `100%`
+   * in an auto layout → Fill; any other `N%` → Fixed at N% of the parent's content size.
+   */
+  const parseSize = (axis: Axis) => (raw: string) => {
+    const text = raw.toLowerCase()
+    const px = /^(\d*\.?\d+)\s*px$/.exec(text)
+    if (px) {
+      const v = Math.min(COORD_LIMIT, Math.max(1, round2(Number(px[1]))))
+      return {
+        commit: () =>
+          p.ed.commit(
+            (n) => writeSize(axis)(n, v),
+            locked ? 'size' : axis,
+            extraSize(axis)(() => v),
+          ),
+      }
+    }
+    const options = modeOptions(axis).map((o) => o.value)
+    if (/^(fit-content|auto|max-content|hug)$/.test(text)) {
+      if (!options.includes('hug'))
+        // Review 2g #1: each error names the way out (better-writing: errors say how to fix).
+        return {
+          error:
+            'Hug works on text and auto layout frames. Add auto layout (Shift+A), or type a number.',
+        }
+      return { commit: () => setMode(axis, 'hug') }
+    }
+    const fillWord = /^(fill|stretch|-webkit-fill-available)$/.test(text)
+    if ((fillWord || text === '100%') && options.includes('fill'))
+      return { commit: () => setMode(axis, 'fill') }
+    if (fillWord)
+      return {
+        error: 'Fill works inside an auto layout frame. Type a number, or move the layer into one.',
+      }
+    const pct = /^(\d*\.?\d+)\s*%$/.exec(text)
+    if (pct) {
+      const share = Number(pct[1]) / 100
+      if (p.nodes.some((n) => parentContent(n, axis) === null))
+        return {
+          error: 'A % size needs its parent frame on screen. Scroll to it, or type a number.',
+        }
+      const at = (n: CanvasNode) =>
+        Math.min(COORD_LIMIT, Math.max(1, round2((parentContent(n, axis) ?? 0) * share)))
+      return {
+        commit: () =>
+          p.ed.commit(
+            (n) => writeSize(axis)(n, at(n)),
+            locked ? 'size' : axis,
+            extraSize(axis)(at),
+          ),
+      }
+    }
+    return null
+  }
+  const field = (axis: Axis) => (
+    <Num
+      {...p}
+      handle={axis === 'width' ? 'W' : 'H'}
+      label={axis === 'width' ? 'Width' : 'Height'}
+      what={locked ? 'size' : axis}
+      min={1}
+      max={COORD_LIMIT}
+      read={(n) => size(n, axis)}
+      write={writeSize(axis)}
+      extra={extraSize(axis)}
+      parseText={parseSize(axis)}
+      invalidText="Enter a size, such as 120, 50%, fit-content or fill"
+      {...(anyTop ? {} : { trailing: menu(axis) })}
+    />
+  )
+  // Presets and orientation are for frames (open-pencil FramePresetSelect, Penpot measures).
+  const framesOnly = p.nodes.every((n) => n.type === 'frame')
+  const sizes = p.nodes.map((n) => ({ w: size(n, 'width'), h: size(n, 'height') }))
+  const presetValue = shared(p.nodes, (n) => {
+    const w = size(n, 'width')
+    const h = size(n, 'height')
+    const preset = w !== null && h !== null ? presetFor(w, h) : null
+    return preset ? `${preset.width}x${preset.height}` : 'custom'
+  })
+  // Penpot `size-vertical` / `size-horizontal`: landscape when wider than tall.
+  const orientation = shared(p.nodes, (n) => {
+    const w = size(n, 'width') ?? 0
+    const h = size(n, 'height') ?? 0
+    return w > h ? 'landscape' : 'portrait'
+  })
+  /** Set both sides Fixed (open-pencil "Resize frame to preset"); constrained children follow. */
+  const resize = (to: (n: CanvasNode) => { width: number; height: number } | null) =>
+    void p.ed
+      .commit(
+        (n) => {
+          const t = to(n)
+          if (!t) return null
+          return {
+            set: {
+              width: { ...n.width, mode: 'fixed', value: t.width },
+              height: { ...n.height, mode: 'fixed', value: t.height },
+            },
+          }
+        },
+        'size',
+        follow(['width', 'height'])((n, a) => to(n)?.[a] ?? size(n, a) ?? 0),
+      )
+      .catch(ignore)
+  const unmeasured = sizes.some((z) => z.w === null || z.h === null)
+  const presetsRow = framesOnly ? (
+    <FieldGroup caption="Size presets">
+      <FieldsRow>
+        <Select
+          label="Size presets"
+          hideLabel
+          value={presetValue === 'custom' ? 'Custom' : presetValue}
+          disabled={p.disabled || unmeasured}
+          options={withMixed(
+            FRAME_PRESETS.map((preset) => ({
+              value: `${preset.width}x${preset.height}`,
+              label: preset.name,
+              group: preset.group,
+              detail: `${preset.width} × ${preset.height}`,
+            })),
+            presetValue,
+          )}
+          onChange={(value) => {
+            const preset = FRAME_PRESETS.find((f) => `${f.width}x${f.height}` === value)
+            if (preset) resize(() => ({ width: preset.width, height: preset.height }))
+          }}
+        />
+        <Segmented
+          label="Orientation"
+          hideLabel
+          disabled={p.disabled || unmeasured}
+          value={orientation === 'mixed' ? null : orientation}
+          options={[
+            {
+              value: 'portrait',
+              label: 'Portrait',
+              icon: <RectangleVertical size={16} aria-hidden />,
+            },
+            {
+              value: 'landscape',
+              label: 'Landscape',
+              icon: <RectangleHorizontal size={16} aria-hidden />,
+            },
+          ]}
+          // Penpot change-orientation-modifiers: landscape = max × min, portrait = min × max.
+          onChange={(o) =>
+            resize((n) => {
+              const w = size(n, 'width')
+              const h = size(n, 'height')
+              if (w === null || h === null) return null
+              const [long, short] = [Math.max(w, h), Math.min(w, h)]
+              return o === 'landscape'
+                ? { width: long, height: short }
+                : { width: short, height: long }
+            })
+          }
+        />
+      </FieldsRow>
+    </FieldGroup>
+  ) : null
   const limit = (axis: Axis, key: 'min' | 'max') => (
     <Num
       key={`${axis}-${key}`}
@@ -449,6 +661,7 @@ export function SizeSection(p: SectionProps) {
   const pairs = limits.flatMap((_, i) => (i % 2 === 0 ? [limits.slice(i, i + 2)] : []))
   return (
     <Section title="Size" collapsible={false}>
+      {presetsRow}
       <FieldGroup caption="Dimensions">
         <FieldsRow>
           {field('width')}
@@ -478,45 +691,6 @@ export function SizeSection(p: SectionProps) {
 
 // ---------------------------------------------------------------- Auto layout
 
-/** Removing auto layout: a Hug size has nothing left to hug, so it becomes Fixed at its size. */
-function fixedHug(services: Services, n: CanvasNode): Partial<NodeProps> {
-  const set: Partial<NodeProps> = {}
-  // Not on screen yet (never rendered): leave the size alone rather than guess.
-  const size = measureNode(services.store, services.frames, n.id)?.box
-  if (!size) return set
-  for (const axis of ['width', 'height'] as const)
-    if (mode(n[axis]) === 'hug')
-      set[axis] = { ...n[axis], mode: 'fixed', value: round2(size[axis]) }
-  return set
-}
-
-/**
- * ...and the children stay where the layout put them (Figma): measured x/y, Fill becomes Fixed
- * (outside a flow it would mean 100%), and the absolute flag no longer means anything.
- */
-const stayPut =
-  ({ store, frames }: Services): Extra =>
-  (nodes) =>
-    nodes.flatMap((frame) => {
-      const parentBox = measureNode(store, frames, frame.id)?.box
-      if (!parentBox) return []
-      return frame.children.flatMap((id): Op[] => {
-        const child = store.get(id)
-        const box = measureNode(store, frames, id)?.box
-        if (!child || !box) return []
-        const at = toLocal(parentBox, box.origin)
-        const set: Record<string, unknown> = { x: round2(at.x), y: round2(at.y) }
-        for (const axis of ['width', 'height'] as const) {
-          const m = mode(child[axis])
-          // Text keeps hugging its words; a Hug frame without auto layout has nothing to hug.
-          if (m === 'fill' || (m === 'hug' && child.type !== 'text'))
-            set[axis] = { ...child[axis], mode: 'fixed', value: round2(box[axis]) }
-        }
-        const unset = child.position === 'absolute' ? { unset: ['position'] } : {}
-        return [{ op: 'update', id, set, ...unset } as Op]
-      })
-    })
-
 type Flow = 'row' | 'column' | 'grid'
 // open-pencil LayoutFlowControl / FigCraft: direction as icons; wrap is a separate toggle.
 const FLOWS = [
@@ -534,6 +708,9 @@ type Padding = [number, number, number, number]
 export function LayoutSection(p: SectionProps) {
   const services = useServices()
   const [individual, setIndividual] = useState(false)
+  // Figma auto layout guide: Ctrl/Cmd-click a padding field to edit padding on all sides. Lasts
+  // until that field loses focus (after its commit).
+  const [allSides, setAllSides] = useState(false)
   const frames = p.nodes.filter((n) => n.type === 'frame')
   if (frames.length !== p.nodes.length) return null
   const fp = { ...p, nodes: frames }
@@ -561,26 +738,61 @@ export function LayoutSection(p: SectionProps) {
     return l.mode === 'column' ? { x: cross, y: main } : { x: main, y: cross }
   })
   const padOf = (n: CanvasNode): Padding => [...(layout(n).padding ?? [0, 0, 0, 0])] as Padding
-  const pad = (i: number, label: string) => (
-    <Num
-      {...fp}
-      handle={label[0] as string}
-      label={`${label} padding`}
-      what="padding"
-      min={0}
-      max={10_000}
-      read={(n) => padOf(n)[i] ?? 0}
-      write={(n, v) => {
-        const next = padOf(n)
-        next[i] = v
-        return { set: { layout: { ...layout(n), padding: next } } }
+  const everySide = (n: CanvasNode, v: number): ReturnType<Change> => ({
+    set: { layout: { ...layout(n), padding: [v, v, v, v] } },
+  })
+  /** A padding field that Ctrl/Cmd-click turns into "all sides" (Figma). */
+  const linked = (field: ReactNode, key: string) => (
+    // biome-ignore lint/a11y/noStaticElementInteractions: display: contents wrapper; the field inside is the control and keeps its own keyboard path (the "each side" toggle).
+    <span
+      key={key}
+      className={s.linked}
+      onPointerDownCapture={(e) => {
+        if (!(e.ctrlKey || e.metaKey) || allSides) return
+        setAllSides(true)
+        announce('Padding applies to all sides')
       }}
-    />
+      onInputCapture={(e) => {
+        // Review 2g #10: while linked, what is typed previews on every side (canvas and the other
+        // padding fields), so no field shows a number that is about to be replaced. After the
+        // field's own input handling, so its draft is kept.
+        if (!allSides || !(e.target instanceof HTMLInputElement)) return
+        const text = e.target.value.trim()
+        const v = Number(text)
+        queueMicrotask(() => {
+          if (text !== '' && Number.isFinite(v) && v >= 0 && v <= 10_000)
+            p.ed.preview((n) => everySide(n, v))
+          else p.ed.cancel()
+        })
+      }}
+      onBlur={() => setAllSides(false)}
+    >
+      {field}
+    </span>
   )
+  const pad = (i: number, label: string) =>
+    linked(
+      <Num
+        {...fp}
+        handle={label[0] as string}
+        label={`${label} padding`}
+        what="padding"
+        min={0}
+        max={10_000}
+        read={(n) => padOf(n)[i] ?? 0}
+        write={(n, v) => {
+          if (allSides) return everySide(n, v)
+          const next = padOf(n)
+          next[i] = v
+          return { set: { layout: { ...layout(n), padding: next } } }
+        }}
+      />,
+      label,
+    )
   // open-pencil PaddingControls / Penpot: a horizontal · vertical pair by default.
   const padPair = (axis: 'horizontal' | 'vertical') => {
     const [a, b] = axis === 'horizontal' ? [3, 1] : [0, 2]
-    return (
+    return linked(
       <Num
         {...fp}
         handle={
@@ -599,6 +811,7 @@ export function LayoutSection(p: SectionProps) {
           return pd[a] === pd[b] ? (pd[a] ?? 0) : Number.NaN
         }}
         write={(n, v) => {
+          if (allSides) return everySide(n, v)
           const next = padOf(n)
           next[a] = v
           next[b] = v
@@ -610,7 +823,8 @@ export function LayoutSection(p: SectionProps) {
           next[b] = apply(next[b] as number)
           return { set: { layout: { ...layout(n), padding: next } } }
         }}
-      />
+      />,
+      axis,
     )
   }
   const flowValue = flow === 'mixed' || flow === 'none' ? null : flow
@@ -625,15 +839,8 @@ export function LayoutSection(p: SectionProps) {
             label="Remove auto layout"
             size="small"
             disabled={p.disabled}
-            onClick={() =>
-              void p.ed
-                .commit(
-                  (n) => ({ unset: ['layout'], set: fixedHug(services, n) }),
-                  'auto layout',
-                  stayPut(services),
-                )
-                .catch(ignore)
-            }
+            shortcut="Shift+A"
+            onClick={() => void removeAutoLayout(services).catch(ignore)}
           >
             <Minus size={14} aria-hidden />
           </IconButton>
@@ -642,14 +849,8 @@ export function LayoutSection(p: SectionProps) {
             label="Add auto layout"
             size="small"
             disabled={p.disabled}
-            onClick={() =>
-              void p.ed
-                .commit(
-                  () => ({ set: { layout: { mode: 'row', gap: 8, align: 'start' } } }),
-                  'auto layout',
-                )
-                .catch(ignore)
-            }
+            shortcut="Shift+A"
+            onClick={() => void addAutoLayout(services).catch(ignore)}
           >
             <Plus size={14} aria-hidden />
           </IconButton>
@@ -794,7 +995,7 @@ export function LayoutSection(p: SectionProps) {
                   })
                 }
               />
-              <div className={individual ? s.pads : s.stack}>
+              <div className={`${individual ? s.pads : s.stack} ${allSides ? s.allSides : ''}`}>
                 {individual ? (
                   <>
                     {pad(0, 'Top')}

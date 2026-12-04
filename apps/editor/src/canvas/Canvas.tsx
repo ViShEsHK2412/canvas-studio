@@ -1,4 +1,4 @@
-import { frameSize, isAutoLayout, paintBackground } from '@canvas/codec'
+import { frameSize, inFlow, isAutoLayout, paintBackground } from '@canvas/codec'
 import {
   type Box,
   type Camera,
@@ -13,7 +13,6 @@ import {
   type Rect,
   rasterScale,
   rectToScreen,
-  rotate,
   round2,
   SNAP_THRESHOLD_PX,
   screenToWorld,
@@ -28,6 +27,8 @@ import {
 import type { CanvasNode, Op } from '@canvas/schema'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { describeFailure, useNode, useServices, useUi } from '../state/app.ts'
+import { SelectionContextMenu, setMenuPoint } from '../ui/ContextMenu.tsx'
+import { editorFor } from '../ui/inspector/edit.ts'
 import { isShortcutSurface, isTypingTarget } from '../ui/shortcuts.ts'
 import { typeName } from '../ui/typeName.ts'
 import { cameraActions, FIT_PADDING, frameRect, pageFrames } from './cameraActions.ts'
@@ -41,6 +42,7 @@ import {
   sameOrder,
   slotIn,
 } from './dropTarget.ts'
+import { edgeSizing } from './edgeSizing.ts'
 import { FRAME_SRCDOC, FrameRenderer } from './frameRenderer.ts'
 import {
   boundsOf,
@@ -56,6 +58,7 @@ import {
   rotateOps,
   selectionBox,
   snapTargets,
+  toParent,
   topmost,
 } from './gestures.ts'
 import { type DrawTool, drawOp, insertImages, insertTarget, isTextDrag } from './insert.ts'
@@ -68,10 +71,30 @@ import {
   type NodeStart,
   ROTATE_CURSOR,
 } from './interaction.ts'
-import { deepestAt, isTopLevel, measureNode, parentAngle } from './measure.ts'
+import {
+  contentFrame,
+  deepestAt,
+  fromContent,
+  IDENTITY,
+  isTopLevel,
+  measureNode,
+  parentLinear,
+  toLinear,
+} from './measure.ts'
 import { boxToScreen, drawOverlay, EMPTY_OVERLAY, type OverlayState, titleBand } from './overlay.ts'
 import { reparentOps } from './reparent.ts'
 import { editLocked, type PickMode, pathTo, pick, toggle } from './selection.ts'
+import {
+  type Band,
+  type Bands,
+  bandAt,
+  bandName,
+  bandOp,
+  dragValue,
+  insideFrame,
+  spacingBands,
+} from './spacing.ts'
+import { duplicateInPlace } from './structure.ts'
 import { Toolbar } from './Toolbar.tsx'
 
 /** Above this many siblings the reflow jumps instead of sliding (FEEL.md §7 frame budget). */
@@ -79,6 +102,22 @@ const MAX_SLIDING = 200
 
 /** FEEL.md §2: hover comes back this long after the camera stops. */
 const HOVER_RESUME_MS = 64
+
+const rectCorners = (r: { x: number; y: number; width: number; height: number }): Vec[] => [
+  { x: r.x, y: r.y },
+  { x: r.x + r.width, y: r.y },
+  { x: r.x + r.width, y: r.y + r.height },
+  { x: r.x, y: r.y + r.height },
+]
+const sameBand = (a: Band, b: Band) =>
+  JSON.stringify(a.key) === JSON.stringify(b.key) &&
+  a.value === b.value &&
+  JSON.stringify(a.rect) === JSON.stringify(b.rect)
+const sameBandOrNull = (a: Band | null, b: Band | null) => a === b || (!!a && !!b && sameBand(a, b))
+
+/** No rotation and no mirror: world axes. */
+const isPlain = (l: { angle: number; sx: number; sy: number }) =>
+  l.angle === 0 && l.sx === 1 && l.sy === 1
 
 const inside = (r: { x: number; y: number; width: number; height: number }, p: Vec) =>
   p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
@@ -122,6 +161,8 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const pointer = useRef<Vec | null>(null)
   const mods = useRef<Mods>({ shift: false, alt: false, ctrl: false })
   const drag = useRef<Drag>({ kind: 'idle' })
+  /** The selected auto-layout frame's spacing bands while the pointer is over it (Phase 2g). */
+  const bandHover = useRef<{ bands: Bands; band: Band | null } | null>(null)
   /** When the current draw-tool press started (the text tool's drag threshold is timed). */
   const drawStartedAt = useRef(0)
   const before = useRef(new Map<string, CanvasNode>())
@@ -249,7 +290,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         !!m &&
         m.box.angle === 0 &&
         !!node &&
-        parentAngle(store, node) === 0
+        isPlain(parentLinear(store, node))
       )
     })
     return { resize, rotate: false }
@@ -303,7 +344,13 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       schedule()
       // A camera move mid-gesture moves the world under a still pointer: re-run the gesture.
       const kind = drag.current.kind
-      if (kind === 'moving' || kind === 'resizing' || kind === 'rotating' || kind === 'marquee')
+      if (
+        kind === 'moving' ||
+        kind === 'resizing' ||
+        kind === 'rotating' ||
+        kind === 'marquee' ||
+        kind === 'spacing'
+      )
         updateRef.current()
       if (hoverTimer) clearTimeout(hoverTimer)
       hoverTimer = setTimeout(() => {
@@ -368,6 +415,22 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         y: Math.min(s0.y, d.current.y),
         width: Math.abs(d.current.x - s0.x),
         height: Math.abs(d.current.y - s0.y),
+      }
+    }
+    const shown = d.kind === 'spacing' ? { bands: d.bands, band: d.band } : bandHover.current
+    if (shown && (d.kind === 'spacing' || (d.kind === 'idle' && !camera.moving))) {
+      const active = shown.band
+      state.bands = shown.bands.bands.map((b) => ({
+        quad: rectCorners(b.rect).map((q) => fromContent(shown.bands.frame, q)),
+        active: !!active && sameBand(b, active),
+      }))
+      if (active) {
+        const value = d.kind === 'spacing' ? d.value : active.value
+        const r = active.rect
+        state.bandChip = {
+          text: `${bandName(active)} ${fmt(value)}`,
+          at: fromContent(shown.bands.frame, { x: r.x + r.width / 2, y: r.y }),
+        }
       }
     }
     const idle = d.kind === 'idle' && !camera.moving
@@ -592,7 +655,18 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       }
       return true
     }
-    const list = topmost(services, ids).filter((id) => movable(services, id))
+    let list = topmost(services, ids).filter((id) => movable(services, id))
+    // Alt-drag duplicates (Figma, Excalidraw): copies appear on the originals and move instead.
+    let duplicate: { ops: Op[]; originals: readonly string[] } | undefined
+    if (mods.current.alt && d.press.kind === 'node' && list.length > 0) {
+      const copy = duplicateInPlace(get, list)
+      if (copy && store.setPreview(copy.ops)) {
+        services.frames.flushAll()
+        duplicate = { ops: copy.ops, originals: ids }
+        list = copy.copies
+        ui().setSelection(list)
+      }
+    }
     const nodes = snapshot(list)
     const union = unionRects(nodes.map((n) => n.world))
     if (nodes.length === 0 || !union) return false
@@ -609,6 +683,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       guides: [],
       gaps: [],
       structure: structureFor(nodes),
+      ...(duplicate ? { duplicate } : {}),
     }
     if (!drag.current.structure && nodes.some((n) => n.flow))
       ui().toast({
@@ -628,7 +703,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     nodes.sort((a, b) => parent.children.indexOf(a.id) - parent.children.indexOf(b.id))
     return {
       parentId,
-      parentBox: measureNode(store, services.frames, parentId)?.box ?? null,
+      parentFrame: contentFrame(store, services.frames, parentId),
       siblings: [...parent.children],
       flow: nodes.every((n) => n.flow),
       target: parentId,
@@ -690,7 +765,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         s.drop = null
         s.blocked = true
       } else s.drop = { parentId: pageId, beforeId: null, absolute: true }
-      return liftOps(d.nodes, s.parentBox, delta)
+      return liftOps(d.nodes, s.parentFrame, delta)
     }
     const targetId = s.target
     const flowTarget = isAutoLayout(get(targetId)) && !ctrl
@@ -701,7 +776,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       }
       // Ctrl inside its own auto layout: the layer leaves the flow where it is dropped.
       s.drop = { parentId: s.parentId, beforeId: nextSibling(s, ids), absolute: true }
-      return liftOps(d.nodes, s.parentBox, delta)
+      return liftOps(d.nodes, s.parentFrame, delta)
     }
     if (flowTarget) {
       const slot = slotIn(services, targetId, w, dragged)
@@ -716,7 +791,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       s.drop = { parentId: targetId, beforeId: null, absolute: true }
     }
     s.outline = measureNode(store, services.frames, targetId)?.box ?? null
-    return liftOps(d.nodes, s.parentBox, delta)
+    return liftOps(d.nodes, s.parentFrame, delta)
   }
 
   const frameRendererOf = (id: string) => {
@@ -763,13 +838,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       const el = els[i]
       const m = boxes[i]
       if (!el || !m) return
-      const v = rotate(
-        {
-          x: n.box.origin.x + delta.x - m.box.origin.x,
-          y: n.box.origin.y + delta.y - m.box.origin.y,
-        },
-        -n.parentAngle,
-      )
+      const v = toParent(n, {
+        x: n.box.origin.x + delta.x - m.box.origin.x,
+        y: n.box.origin.y + delta.y - m.box.origin.y,
+      })
       el.style.translate = `${round2(v.x)}px ${round2(v.y)}px`
       el.style.zIndex = '1'
       if (!s.lifted.includes(el)) s.lifted.push(el)
@@ -799,12 +871,12 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     // FEEL.md §7: big flows skip the slide rather than miss the frame budget.
     const reduce =
       before.size > MAX_SLIDING || window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const angle = (d.structure as Structure).parentBox?.angle ?? 0
+    const space = s.parentFrame?.linear ?? IDENTITY
     for (const [el, from] of before) {
       for (const a of el.getAnimations()) a.cancel()
       if (reduce) continue
       const to = el.getBoundingClientRect()
-      const v = rotate({ x: from.left - to.left, y: from.top - to.top }, -angle)
+      const v = toLinear(space, { x: from.left - to.left, y: from.top - to.top })
       if (Math.abs(v.x) < 0.5 && Math.abs(v.y) < 0.5) continue
       s.slides.push(
         el.animate([{ translate: `${v.x}px ${v.y}px` }, { translate: '0px 0px' }], {
@@ -837,6 +909,19 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       ui().setSelection(
         d.additive ? [...d.base, ...hits.filter((id) => !d.base.includes(id))] : hits,
       )
+      scheduleRef.current()
+      return
+    }
+    if (d.kind === 'spacing') {
+      const b = world(p)
+      d.value = dragValue(
+        d.band,
+        d.bands.frame,
+        { x: b.x - d.origin.x, y: b.y - d.origin.y },
+        m.ctrl,
+      )
+      d.ops = [bandOp(d.bands, d.band, d.value, m)]
+      if (!store.setPreview(d.ops)) finishGesture(false)
       scheduleRef.current()
       return
     }
@@ -877,7 +962,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         const slot = reflow ? String(drop.beforeId) : null
         const slide = reflow && slot !== s.slot ? siblingRects(d) : null
         s.slot = slot
-        if (!store.setPreview(d.ops)) {
+        if (!store.setPreview(withCopies(d, d.ops))) {
           finishGesture(false)
           return
         }
@@ -924,10 +1009,14 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       d.ops = r.ops
       d.degrees = r.degrees
     }
-    if (!store.setPreview(d.ops)) finishGesture(false)
+    if (!store.setPreview(d.kind === 'moving' ? withCopies(d, d.ops) : d.ops)) finishGesture(false)
     scheduleRef.current()
   }
   updateRef.current = updateGesture
+
+  /** An Alt-drag's copies are created first, in the same preview and the same undo step. */
+  const withCopies = (d: Moving, ops: Op[]): Op[] =>
+    d.duplicate ? [...d.duplicate.ops, ...ops] : ops
 
   /** Back to idle; arrow-key nudges are allowed again. */
   const toIdle = () => {
@@ -939,12 +1028,24 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     const d = drag.current
     toIdle()
     delete viewportRef.current?.dataset.panning
+    if (d.kind === 'spacing') {
+      finishSpacing(d, commit)
+      return
+    }
     if (d.kind !== 'moving' && d.kind !== 'resizing' && d.kind !== 'rotating') {
       scheduleRef.current()
       return
     }
+    const copying = d.kind === 'moving' ? d.duplicate : undefined
+    if (copying && !commit) {
+      store.clearPreview()
+      if (d.kind === 'moving' && d.structure) clearLifted(d.structure)
+      ui().setSelection(copying.originals)
+      scheduleRef.current()
+      return
+    }
     if (d.kind === 'moving' && d.structure && finishStructure(d, commit)) return
-    const ops = d.ops.map(rounded)
+    const ops = [...(copying?.ops ?? []), ...d.ops.map(rounded)]
     const changed = ops.some(
       (op) =>
         op.op === 'update' &&
@@ -955,12 +1056,18 @@ export function Canvas({ pageId }: { pageId: string | null }) {
             ) !== JSON.stringify(value),
         ),
     )
-    if (!commit || !changed) {
+    if (!commit || (!changed && !copying)) {
       store.clearPreview()
       scheduleRef.current()
       return
     }
-    const verb = d.kind === 'moving' ? 'Move' : d.kind === 'resizing' ? 'Resize' : 'Rotate'
+    const verb = copying
+      ? 'Duplicate'
+      : d.kind === 'moving'
+        ? 'Move'
+        : d.kind === 'resizing'
+          ? 'Resize'
+          : 'Rotate'
     const names = d.kind === 'rotating' ? [d.node.name] : d.nodes.map((n) => n.name)
     const label = gestureLabel(verb, names)
     store.commitPending()
@@ -973,12 +1080,48 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       })
     scheduleRef.current()
   }
+  /** One undo step per band drag (Scootch records each drag as one change). */
+  const finishSpacing = (d: Extract<Drag, { kind: 'spacing' }>, commit: boolean) => {
+    const node = get(d.bands.id)
+    // The bands are measured again on the next pointer move (their values just changed).
+    bandHover.current = null
+    if (
+      !commit ||
+      d.ops.length === 0 ||
+      !node ||
+      // The saved layout from the drag's start (the store shows the preview now).
+      JSON.stringify(d.bands.layout) ===
+        JSON.stringify((d.ops[0] as { set: { layout: unknown } }).set.layout)
+    ) {
+      store.clearPreview()
+      scheduleRef.current()
+      return
+    }
+    applyBand(d.ops, d.band, node.name)
+  }
+
+  const applyBand = (ops: Op[], band: Band, name: string) => {
+    store.commitPending()
+    services.connection
+      .run('document.apply', {
+        ops,
+        label: gestureLabel(`Set ${bandName(band).toLowerCase()} of`, [name]),
+      })
+      .then(() => store.settlePending())
+      .catch((error: unknown) => {
+        store.clearPreview()
+        ui().toast({ level: 'error', message: describeFailure(error) })
+      })
+    scheduleRef.current()
+  }
+
   /** Drop a tree-changing drag (2d). Returns false when it was a plain move (the usual commit). */
   const finishStructure = (d: Moving, commit: boolean): boolean => {
     const s = d.structure as Structure
     clearLifted(s)
     if (commit && s.blocked) {
       store.clearPreview()
+      if (d.duplicate) ui().setSelection(d.duplicate.originals)
       ui().toast({
         level: 'info',
         message: 'Only frames can sit directly on the canvas. Drop the layer inside a frame.',
@@ -990,6 +1133,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     const ids = d.nodes.map((n) => n.id)
     const drop = s.drop
     if (
+      !d.duplicate &&
       !drop.absolute &&
       drop.parentId === s.parentId &&
       sameOrder(s.siblings, ids, drop.beforeId)
@@ -1000,10 +1144,13 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     }
     // Measured as shown now (the drop position); converted using the layers' saved props.
     services.frames.flushAll()
-    const ops = reparentOps(services, ids, drop.parentId, drop.beforeId, {
-      absolute: drop.absolute,
-      original: before.current,
-    }).map(rounded)
+    const ops = [
+      ...(d.duplicate?.ops ?? []),
+      ...reparentOps(services, ids, drop.parentId, drop.beforeId, {
+        absolute: drop.absolute,
+        original: before.current,
+      }).map(rounded),
+    ]
     if (ops.length === 0 || !store.setPreview(ops)) {
       store.clearPreview()
       scheduleRef.current()
@@ -1014,7 +1161,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       .run('document.apply', {
         ops,
         label: gestureLabel(
-          'Move',
+          d.duplicate ? 'Duplicate' : 'Move',
           d.nodes.map((n) => n.name),
         ),
       })
@@ -1190,6 +1337,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       e.currentTarget.dataset.panning = 'true'
       return
     }
+    if (e.button === 2) {
+      contextPress(p)
+      return
+    }
     if (e.button !== 0) return
     capture(e.currentTarget, e.pointerId)
     services.nudge.pointerActive = true
@@ -1218,7 +1369,22 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       }
       return
     }
-    // 2. A node (Figma rules), or empty canvas.
+    // 2. A spacing band of the selected auto-layout frame (Figma padding / gap handles, Scootch).
+    const hovered = bandHover.current
+    if (hovered?.band && online()) {
+      drag.current = {
+        kind: 'spacing',
+        pointerId: e.pointerId,
+        start: p,
+        origin: world(p),
+        bands: hovered.bands,
+        band: hovered.band,
+        value: hovered.band.value,
+        ops: [],
+      }
+      return
+    }
+    // 3. A node (Figma rules), or empty canvas.
     const c = candidateAt(p, m.ctrl ? 'deep' : 'click')
     if (!c.id) {
       drag.current = {
@@ -1255,13 +1421,64 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     drag.current = { ...base, press: { kind: 'node', click: [c.id] } }
   }
 
+  /**
+   * Right-click (Figma): an unselected layer under the pointer becomes the selection first, empty
+   * canvas clears it; the point is kept for the menu's Paste here.
+   */
+  const contextPress = (p: Vec) => {
+    const selection = ui().selection
+    const onBox = selectionHit(p) !== null
+    const c = candidateAt(p, mods.current.ctrl ? 'deep' : 'click')
+    if (!onBox && c.id && !selection.includes(c.id)) ui().setSelection([c.id])
+    else if (!onBox && !c.id) ui().setSelection([])
+    const hit = frameAt(p)
+    const frameId = hit?.body && lodRef.current.live.has(hit.id) ? hit.id : null
+    const w = world(p)
+    if (frameId) services.frames.flushAll()
+    setMenuPoint({
+      world: w,
+      frameId,
+      containerId: frameId ? containerUnder(services, frameId, w, new Set()) : null,
+    })
+  }
+
+  /** Bands show while the pointer is over the one selected auto-layout frame (Move tool only). */
+  const updateBandHover = (p: Vec) => {
+    const ids = ui().selection
+    const prev = bandHover.current
+    let next: typeof prev = null
+    if (ids.length === 1 && ui().tool === 'select' && !space.current && !camera.moving) {
+      services.frames.flushAll()
+      const bands = spacingBands(services, ids[0] as string, camera.camera.zoom)
+      const size = bands ? measureNode(store, services.frames, bands.id)?.box : null
+      const w = world(p)
+      if (bands && size && insideFrame(bands, w, size) && !selectionHit(p))
+        next = { bands, band: bandAt(bands, w) }
+    }
+    const changed =
+      !!prev !== !!next ||
+      (prev &&
+        next &&
+        (prev.bands.id !== next.bands.id ||
+          JSON.stringify(prev.bands.layout) !== JSON.stringify(next.bands.layout) ||
+          prev.bands.bands.length !== next.bands.bands.length ||
+          !sameBandOrNull(prev.band, next.band)))
+    bandHover.current = next
+    if (changed) scheduleRef.current()
+  }
+
   const setCursor = (el: HTMLElement, p: Vec) => {
     if (space.current) {
       el.style.cursor = ''
       return
     }
     const hit = selectionHit(p)
-    if (!hit) el.style.cursor = ''
+    const band = hit ? null : bandHover.current?.band
+    if (band) {
+      const angle = bandHover.current?.bands.frame.linear.angle ?? 0
+      const vertical = band.key.kind === 'gap' ? band.key.axis === 'row' : band.key.side % 2 === 0
+      el.style.cursor = handleCursor(vertical ? 'n' : 'e', angle)
+    } else if (!hit) el.style.cursor = ''
     else if (hit.kind === 'rotate') el.style.cursor = ROTATE_CURSOR
     else {
       const box = selectionBox(services, ui().selection)
@@ -1275,6 +1492,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     mods.current = modsOf(e)
     const d = drag.current
     if (d.kind === 'idle') {
+      updateBandHover(p)
       setCursor(e.currentTarget, p)
       const over = camera.moving ? null : candidateAt(p, mods.current.ctrl ? 'deep' : 'click').id
       if (over !== hover.current) {
@@ -1292,6 +1510,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     if (d.kind === 'drawing') {
       updateDrawing(d, p)
       return
+    }
+    if (d.kind === 'spacing' && d.ops.length === 0) {
+      if (Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD) return
+      if (!store.get(d.bands.id)) return toIdle()
     }
     if (d.kind === 'pressed') {
       if (Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD) return
@@ -1325,6 +1547,36 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || space.current) return
     const p = screenPoint(e)
+    // An edge handle of a single selected layer: text back to auto width / height, auto layout to
+    // Hug, Alt to Fill (FEEL.md §5, Figma).
+    const hit = selectionHit(p)
+    const selected = ui().selection
+    if (hit?.kind === 'handle' && selected.length === 1) {
+      const node = get(selected[0] as string)
+      const parent = node?.parentId ? get(node.parentId) : undefined
+      const set =
+        node &&
+        edgeSizing(node, hit.handle, {
+          alt: e.altKey,
+          autoLayout: isAutoLayout(node),
+          inFlow: inFlow(node, parent),
+        })
+      if (node && set) {
+        const label = node.type === 'text' ? 'text resizing' : 'size'
+        void editorFor(services)
+          .commit(() => ({ set }), label)
+          .catch(() => {})
+      }
+      return
+    }
+    // Scootch: double-click a band to clear it.
+    const hovered = bandHover.current
+    if (hovered?.band && online()) {
+      const node = get(hovered.bands.id)
+      const op = bandOp(hovered.bands, hovered.band, 0, mods.current)
+      if (node && store.setPreview([op])) applyBand([op], hovered.band, node.name)
+      return
+    }
     const c = candidateAt(p, 'descend')
     // Double-click on text starts typing at that point (FEEL.md §3, PLAN 2f).
     const id = c.id ?? ui().selectedId
@@ -1371,60 +1623,66 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   }, [])
 
   return (
-    <div
-      ref={viewportRef}
-      className={s.viewport}
-      role="application"
-      aria-roledescription="canvas"
-      aria-label="Design canvas"
-      aria-describedby="canvas-help"
-      data-shortcut-scope
-      // biome-ignore lint/a11y/noNoninteractiveTabindex: role="application" is the interactive canvas widget; it must be in the Tab order.
-      tabIndex={0}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onDoubleClick={onDoubleClick}
-      onFocus={(e) => {
-        if (e.target === e.currentTarget && lastTab.current > performance.now() - 300)
-          e.currentTarget.dataset.tabFocus = ''
-      }}
-      onBlur={(e) => {
-        if (e.target === e.currentTarget) delete e.currentTarget.dataset.tabFocus
-      }}
-      onDragOver={onDragOver}
-      onDrop={onDrop}
-      data-tool={tool === 'select' ? undefined : tool}
-      onPointerCancel={() => cancelRef.current()}
-      onLostPointerCapture={() => cancelRef.current()}
-      // Middle-click must pan, never start the browser's autoscroll.
-      onMouseDown={(e) => {
-        if (e.button === 1) e.preventDefault()
-      }}
-      onPointerLeave={() => {
-        pointer.current = null
-        if (hover.current) {
-          hover.current = null
-          scheduleRef.current()
-        }
-      }}
-    >
-      <div ref={worldRef} className={s.world}>
-        {frameIds.map((id) => (
-          <FrameHost key={id} id={id} tier={tierOf(lod, id)} />
-        ))}
+    <SelectionContextMenu where="canvas">
+      <div
+        ref={viewportRef}
+        className={s.viewport}
+        role="application"
+        aria-roledescription="canvas"
+        aria-label="Design canvas"
+        aria-describedby="canvas-help"
+        data-shortcut-scope
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: role="application" is the interactive canvas widget; it must be in the Tab order.
+        tabIndex={0}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onDoubleClick={onDoubleClick}
+        onFocus={(e) => {
+          if (e.target === e.currentTarget && lastTab.current > performance.now() - 300)
+            e.currentTarget.dataset.tabFocus = ''
+        }}
+        onBlur={(e) => {
+          if (e.target === e.currentTarget) delete e.currentTarget.dataset.tabFocus
+        }}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        data-tool={tool === 'select' ? undefined : tool}
+        onPointerCancel={() => cancelRef.current()}
+        onLostPointerCapture={() => cancelRef.current()}
+        // Middle-click must pan, never start the browser's autoscroll.
+        onMouseDown={(e) => {
+          if (e.button === 1) e.preventDefault()
+        }}
+        onPointerLeave={() => {
+          pointer.current = null
+          if (bandHover.current) {
+            bandHover.current = null
+            scheduleRef.current()
+          }
+          if (hover.current) {
+            hover.current = null
+            scheduleRef.current()
+          }
+        }}
+      >
+        <div ref={worldRef} className={s.world}>
+          {frameIds.map((id) => (
+            <FrameHost key={id} id={id} tier={tierOf(lod, id)} />
+          ))}
+        </div>
+        <canvas ref={overlayRef} className={s.overlay} aria-hidden />
+        <p id="canvas-help" className={s.srOnly}>
+          Enter selects the first layer inside, Shift+Enter or Escape goes up a level, Tab and
+          Shift+Tab move between layers at the same level, Ctrl+A selects all of them, arrow keys
+          nudge by 1 pixel (Shift for 10). In an auto layout, arrow keys along its direction change
+          the order instead. Delete removes. Escape clears the selection so Tab leaves the canvas.
+          Scroll or hold Space and drag to pan; Ctrl+scroll to zoom.
+        </p>
+        <SelectionStatus />
+        <Toolbar />
       </div>
-      <canvas ref={overlayRef} className={s.overlay} aria-hidden />
-      <p id="canvas-help" className={s.srOnly}>
-        Enter selects the first layer inside, Shift+Enter or Escape goes up a level, Tab and
-        Shift+Tab move between layers at the same level, Ctrl+A selects all of them, arrow keys
-        nudge by 1 pixel (Shift for 10). In an auto layout, arrow keys along its direction change
-        the order instead. Delete removes. Escape clears the selection so Tab leaves the canvas.
-        Scroll or hold Space and drag to pan; Ctrl+scroll to zoom.
-      </p>
-      <SelectionStatus />
-      <Toolbar />
-    </div>
+    </SelectionContextMenu>
   )
 }
 

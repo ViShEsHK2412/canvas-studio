@@ -11,6 +11,8 @@ import type { Op } from '@canvas/schema'
 import type { ConstrainedChild } from './constraints.ts'
 import type { Structure } from './dropTarget.ts'
 import type { DrawTool, InsertTarget } from './insert.ts'
+import type { Linear } from './measure.ts'
+import type { Band, Bands } from './spacing.ts'
 
 export type { Handle }
 
@@ -171,6 +173,12 @@ export interface NodeStart {
   angle: number
   /** Sum of ancestor rotations (radians). */
   parentAngle: number
+  /**
+   * The parent's content space and the node's own box space, with mirrors from flipped layers
+   * (measure.ts `Linear`). Absent = no flips: plain rotations by `parentAngle` / `box.angle`.
+   */
+  parentLinear?: Linear
+  boxLinear?: Linear
   world: Rect
   box: Box
   flow: boolean
@@ -220,6 +228,11 @@ export type Drag =
       gaps: GapGuide[]
       /** Nested layers can change parent or flow position (2d); null for top-level frames. */
       structure: Structure | null
+      /**
+       * Alt-drag (Figma, Excalidraw): the creates for the copies being dragged, sent before the
+       * move in the same step, and the originals to select again if the drag is cancelled.
+       */
+      duplicate?: { ops: Op[]; originals: readonly string[] }
     }
   | {
       kind: 'resizing'
@@ -254,6 +267,17 @@ export type Drag =
       scope: string | null
       base: readonly string[]
       additive: boolean
+    }
+  | {
+      /** Dragging a padding or gap band of a selected auto-layout frame (Phase 2g, Scootch). */
+      kind: 'spacing'
+      pointerId: number
+      start: Vec
+      origin: Vec
+      bands: Bands
+      band: Band
+      value: number
+      ops: Op[]
     }
   | {
       /** Drawing a new layer with the Frame, Rectangle or Text tool (2f). */

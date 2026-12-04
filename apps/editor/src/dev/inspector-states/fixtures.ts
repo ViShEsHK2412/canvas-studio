@@ -662,6 +662,39 @@ export const STATES: Record<string, Fixture> = {
       ],
       select: ['price', 'period'],
     },
+    // Per-range styling (text overhaul): one layer, runs differ in size, weight, family and
+    // colour, so Font / Weight / Size read "Mixed".
+    'text-runs': in1(
+      text('runs', 'Hero headline', 'Ship faster with fewer meetings', {
+        font: { family: 'Inter', size: 40, weight: 400 },
+        text: {
+          characters: 'Ship faster with fewer meetings',
+          runs: [
+            { start: 0, length: 11, style: { weight: 800, color: '#4F46E5' } },
+            { start: 17, length: 6, style: { size: 56, italic: true, family: 'Georgia' } },
+          ],
+        },
+      }),
+    ),
+    'text-vertical-align': in1(
+      text('cta', 'Button label', 'Start free trial\nNo card needed', {
+        width: fixed(320),
+        height: fixed(160),
+        font: { size: 20, align: 'center', verticalAlign: 'middle', paragraphSpacing: 12 },
+      }),
+    ),
+    'text-long': in1(
+      text(
+        'legal',
+        'Legal footnote',
+        `${'Prices exclude VAT where applicable; annual plans renew automatically unless cancelled thirty days before renewal. '.repeat(12)}\nhttps://example.com/terms-and-conditions/enterprise-agreement-2026-final-version-with-annex`,
+        {
+          width: fixed(420),
+          height: hug,
+          font: { size: 12, lineHeight: 18, paragraphSpacing: 8, verticalAlign: 'bottom' },
+        },
+      ),
+    ),
   }),
 
   ...group('Selection', {
@@ -771,7 +804,136 @@ export const STATES: Record<string, Fixture> = {
     ),
   }),
 
+  // Phase 2g panel controls: align / distribute, ignore auto layout, presets, selection colours.
+  ...group('Arrange', {
+    'align-one-child': in1(rect('hero-img', 'Hero image', { x: 312, y: 96 })),
+    'align-two': {
+      roots: [
+        desktop([
+          rect('a', 'Starter card background', { y: 160 }),
+          rect('b', 'Pro card background', { x: 540, y: 200, height: fixed(400) }),
+        ]),
+      ],
+      select: ['a', 'b'],
+    },
+    'distribute-three': {
+      roots: [
+        desktop([
+          rect('s1', 'Starter card background', { x: 80 }),
+          rect('s2', 'Pro card background', { x: 520 }),
+          rect('s3', 'Enterprise card background', { x: 1000 }),
+        ]),
+      ],
+      select: ['s1', 's2', 's3'],
+    },
+    'align-in-auto-layout': {
+      roots: [
+        desktop([
+          pricingCard({}, [
+            text('plan', 'Plan name', 'Pro'),
+            text('price', 'Price', '$24'),
+            text('blurb', 'Plan description', 'For growing teams'),
+          ]),
+        ]),
+      ],
+      select: ['plan', 'price', 'blurb'],
+    },
+    'align-locked': in1(rect('bg', 'Locked background', { locked: true })),
+    'ignore-auto-layout-mixed': {
+      roots: [
+        desktop([
+          pricingCard({}, [
+            text('plan', 'Plan name', 'Pro'),
+            rect('ribbon', 'Most popular ribbon', {
+              position: 'absolute',
+              x: 248,
+              y: -12,
+              width: fixed(96),
+              height: fixed(24),
+            }),
+          ]),
+        ]),
+      ],
+      select: ['plan', 'ribbon'],
+    },
+    'preset-iphone': {
+      roots: [
+        {
+          ...desktop([]),
+          id: 'mobile',
+          name: 'Pricing — iPhone 16',
+          width: fixed(393),
+          height: fixed(852),
+        },
+      ],
+      select: ['mobile'],
+    },
+    'preset-custom-landscape': {
+      roots: [desktop([], { height: fixed(900) })],
+      select: ['pricing'],
+    },
+    'preset-mixed-frames': {
+      roots: [
+        desktop([]),
+        { ...desktop([]), id: 'mobile', name: 'Pricing — Mobile', x: 1600, width: fixed(390) },
+      ],
+      select: ['pricing', 'mobile'],
+    },
+    'selection-colors': {
+      roots: [
+        desktop([
+          pricingCard({}, [
+            text('plan', 'Plan name', 'Pro'),
+            text('price', 'Price', '$24', { fills: [solid('#4F46E5')] }),
+            rect('divider', 'Divider', { height: fixed(1), fills: [solid('#E4E4E7')] }),
+            rect('badge', 'Badge', { fills: [solid('#4F46E5', 0.1)], strokes: [line('#4F46E5')] }),
+          ]),
+        ]),
+      ],
+      select: ['card'],
+    },
+    'selection-colors-two': {
+      roots: [
+        desktop([
+          rect('a', 'Starter card background', { fills: [solid('#F4F4F5')] }),
+          rect('b', 'Pro card background', { x: 540, fills: [solid('#EEF2FF')] }),
+        ]),
+      ],
+      select: ['a', 'b'],
+    },
+  }),
+
   ...group('Worst case', {
+    'wc-selection-colors-40': in1({
+      id: 'palette',
+      type: 'frame',
+      name: 'Every brand colour, ever',
+      x: 0,
+      y: 0,
+      width: fixed(1200),
+      height: fixed(800),
+      fills: [solid('color(display-p3 0.123456 0.654321 0.999999 / 0.333333)')],
+      kids: Array.from({ length: 40 }, (_, i) =>
+        rect(`sw${i}`, `Swatch ${i + 1}`, {
+          x: (i % 10) * 120,
+          y: Math.floor(i / 10) * 120,
+          width: fixed(100),
+          height: fixed(100),
+          fills: [solid(GAMUT[i % GAMUT.length] as string, ((i % 9) + 1) / 9)],
+          strokes: i % 3 ? [] : [line(`oklch(0.${(i % 9) + 1} 0.2 ${i * 9})`)],
+        }),
+      ),
+    }),
+    'wc-align-1000-apart': {
+      roots: [
+        desktop([
+          rect('far1', 'Far left', { x: -1_000_000, y: -1_000_000 }),
+          rect('far2', 'Far right', { x: 1_000_000, y: 1_000_000, width: fixed(0.01) }),
+          rect('far3', 'Middle', { x: 0.333, y: 0.333 }),
+        ]),
+      ],
+      select: ['far1', 'far2', 'far3'],
+    },
     'wc-name-200': in1({ ...pricingCard(), name: NAME_200 }),
     'wc-name-intl': in1(text('intl', NAME_INTL, 'عرض لفترة محدودة')),
     'wc-coords-extreme': {

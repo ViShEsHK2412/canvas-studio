@@ -112,7 +112,7 @@ describe('liftOps', () => {
     ...over,
   })
   it('a flow child leaves the flow at the pointer, sized as measured', () => {
-    const parent = { origin: { x: 100, y: 100 }, width: 300, height: 200, angle: 0 }
+    const parent = { origin: { x: 100, y: 100 }, linear: { angle: 0, sx: 1, sy: 1 } as const }
     expect(liftOps([start({})], parent, { x: 5, y: 7 })).toEqual([
       {
         op: 'update',
@@ -126,6 +126,21 @@ describe('liftOps', () => {
         },
       },
     ])
+  })
+  it('in a parent flipped horizontally, the layer moves the other way in its own x', () => {
+    const parent = { origin: { x: 400, y: 100 }, linear: { angle: 0, sx: -1, sy: 1 } as const }
+    const lifted = liftOps([start({ boxLinear: { angle: 0, sx: -1, sy: 1 } })], parent, {
+      x: 5,
+      y: 7,
+    })[0]
+    // Its right edge (world 155) is the mirrored parent's local left: 400 - 155 = 245.
+    expect(lifted).toMatchObject({ set: { x: 245, y: 27 } })
+    const moved = liftOps(
+      [start({ flow: false, x: 3, y: 4, parentLinear: { angle: 0, sx: -1, sy: 1 } })],
+      null,
+      { x: 5, y: 7 },
+    )[0]
+    expect(moved).toMatchObject({ set: { x: -2, y: 11 } })
   })
   it('an absolute layer just moves', () => {
     expect(liftOps([start({ flow: false, x: 3, y: 4 })], null, { x: 5, y: 7 })).toEqual([

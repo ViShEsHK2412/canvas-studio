@@ -1,7 +1,46 @@
-import { ChevronDown, ChevronUp, CircleAlert, Info, Plus, TriangleAlert, X } from 'lucide-react'
-import { type ReactNode, useId, useState } from 'react'
-import { IconButton } from './controls.tsx'
+import {
+  ChevronDown,
+  ChevronUp,
+  CircleAlert,
+  Info,
+  Plus,
+  RotateCcw,
+  TriangleAlert,
+  X,
+} from 'lucide-react'
+import { createContext, type ReactNode, useContext, useId, useState } from 'react'
+import { IconButton, useReadOnly } from './controls.tsx'
 import s from './panel.module.css'
+
+/** A section's "undo my changes" action (Scootch `Heading` `onReset`). */
+export interface SectionReset {
+  onReset: () => void
+}
+
+/**
+ * Supplies the reset for a section by its title, or null while the section is unchanged (Scootch
+ * shows Reset only once the section has changes). Provided by the panel that knows the baseline.
+ */
+export const SectionResetContext = createContext<((title: string) => SectionReset | null) | null>(
+  null,
+)
+
+function ResetButton({ title }: { title: string }) {
+  const readOnly = useReadOnly()
+  const reset = useContext(SectionResetContext)?.(title) ?? null
+  if (!reset) return null
+  return (
+    <IconButton
+      label={`Reset ${title.toLowerCase()}`}
+      title={`Reset ${title.toLowerCase()} to how it was when selected`}
+      size="small"
+      disabled={readOnly}
+      onClick={reset.onReset}
+    >
+      <RotateCcw size={14} aria-hidden />
+    </IconButton>
+  )
+}
 
 /**
  * Panel section (spec 17 §A). Header 32px, title 12/600 `--fg-2`, actions always visible on the
@@ -43,21 +82,29 @@ export function Section({
     </IconButton>
   ) : null
   if (add && empty) {
+    // Review 2g #2 (no layout shift): the + keeps a fixed 20px slot in the trailing lane, after
+    // Reset, so Reset appearing never moves it. The header button still covers the whole row
+    // (its ::after); the + is only its picture, so it is hidden from assistive tech.
     return (
       <section className={s.section} aria-label={title} data-empty>
-        <h2 className={s.heading}>
-          <button
-            type="button"
-            className={s.addHeader}
-            aria-label={add.label}
-            title={add.title}
-            disabled={add.disabled}
-            onClick={add.onAdd}
-          >
-            <span>{title}</span>
-            <Plus size={14} aria-hidden />
-          </button>
-        </h2>
+        <div className={s.emptyRow}>
+          <h2 className={s.heading}>
+            <button
+              type="button"
+              className={s.addHeader}
+              aria-label={add.label}
+              title={add.title}
+              disabled={add.disabled}
+              onClick={add.onAdd}
+            >
+              <span>{title}</span>
+            </button>
+          </h2>
+          <ResetButton title={title} />
+          <span className={s.addIcon} aria-hidden>
+            <Plus size={14} />
+          </span>
+        </div>
       </section>
     )
   }
@@ -80,6 +127,8 @@ export function Section({
             <span className={s.title}>{title}</span>
           )}
         </h2>
+        {/* Scootch Heading: Reset sits before the section's own actions, once there are changes. */}
+        <ResetButton title={title} />
         {actions}
         {plus}
       </div>

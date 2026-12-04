@@ -1,9 +1,20 @@
 import { isAutoLayout } from '@canvas/codec'
-import { type Box, DEG, round2, toLocal } from '@canvas/geometry'
+import { type Box, DEG, round2 } from '@canvas/geometry'
 import { ALLOWED_CHILDREN, type CanvasNode, type Op, type PropKey } from '@canvas/schema'
 import type { Services } from '../state/app.ts'
 import type { DocStore } from '../state/docStore.ts'
-import { type FrameRegistry, measureNode } from './measure.ts'
+import {
+  boxLinear,
+  type ContentFrame,
+  compose,
+  contentFrame,
+  contentLinear,
+  type FrameRegistry,
+  IDENTITY,
+  localOrigin,
+  measureNode,
+  toContent,
+} from './measure.ts'
 
 export interface ReparentOptions {
   /** Keep the nodes out of the new parent's auto layout (Ctrl-drag, "ignore auto layout"). */
@@ -71,6 +82,12 @@ export function reparentOps(
   const toPage = parent.type === 'page'
   const flow = isAutoLayout(parent) && !options.absolute && !toPage
   const parentBox = toPage ? null : boxOf(store, frames, parentId)
+  // The new parent's content space (mirrored when it or a parent is flipped). Without a live frame,
+  // the document-only box with the parent's own linear map is the best estimate.
+  const space: ContentFrame | null = toPage
+    ? null
+    : (contentFrame(store, frames, parentId) ??
+      (parentBox ? { origin: parentBox.origin, linear: contentLinear(store, parent) } : null))
   const ops: Op[] = []
   for (const id of movable) {
     const node = options.original?.get(id) ?? (store.get(id) as CanvasNode)
@@ -87,14 +104,37 @@ export function reparentOps(
       if (isAutoLayout(parent)) set.position = 'absolute'
       else if (node.position === 'absolute') unset.push('position')
       if (measured.box) {
-        const origin = parentBox ? toLocal(parentBox, measured.box.origin) : measured.box.origin
-        set.x = round2(origin.x)
-        set.y = round2(origin.y)
-        const angle = measured.box.angle - (parentBox?.angle ?? 0)
+        const box = measured.box
+        const current = store.get(id) ?? node
+        // The world map the layer's content is drawn with now: its box, then its own flip.
+        const before = compose(boxLinear(store, current), {
+          angle: 0,
+          sx: node.flipX ? -1 : 1,
+          sy: node.flipY ? -1 : 1,
+        })
+        const target = space?.linear ?? IDENTITY
+        // Keep it looking the same: turn it to the same world angle, and when the new parent
+        // mirrors differently, flip it so its content isn't mirrored by the move.
+        const angle = (box.angle - target.angle) * target.sx * target.sy
+        const own = compose(target, { angle, sx: 1, sy: 1 })
+        const fx = (before.sx * own.sx) as 1 | -1
+        const fy = (before.sy * own.sy) as 1 | -1
+        const origin = localOrigin(box, own)
+        const local = space ? toContent(space, origin) : origin
+        set.x = round2(local.x)
+        set.y = round2(local.y)
         const rotation = round2(-angle / DEG)
         if (toPage || Math.abs(rotation) < 0.005) {
           if (node.rotation) unset.push('rotation')
         } else if (rotation !== (node.rotation ?? 0)) set.rotation = rotation
+        if (fx < 0 !== !!node.flipX) {
+          if (fx < 0) set.flipX = true
+          else unset.push('flipX')
+        }
+        if (fy < 0 !== !!node.flipY) {
+          if (fy < 0) set.flipY = true
+          else unset.push('flipY')
+        }
         // Outside a flow, Fill means "100% of the parent", which would resize the node.
         for (const axis of ['width', 'height'] as const) {
           const size = node[axis]

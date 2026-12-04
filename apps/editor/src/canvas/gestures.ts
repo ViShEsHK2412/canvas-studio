@@ -21,7 +21,18 @@ import {
 import type { CanvasNode, Op } from '@canvas/schema'
 import type { Services } from '../state/app.ts'
 import type { NodeStart } from './interaction.ts'
-import { inFlowOf, isTopLevel, measureNode, parentAngle, visualAngle } from './measure.ts'
+import {
+  boxLinear,
+  IDENTITY,
+  inFlowOf,
+  isTopLevel,
+  type Linear,
+  measureNode,
+  parentAngle,
+  parentLinear,
+  toLinear,
+  visualAngle,
+} from './measure.ts'
 import { editLocked } from './selection.ts'
 
 /**
@@ -36,7 +47,7 @@ export function nodeStart(services: Services, id: string): NodeStart | null {
   const m = node ? measureNode(store, frames, id) : null
   if (!node || !m) return null
   const own = visualAngle(node)
-  const total = m.box.angle
+  const top = isTopLevel(store, node)
   return {
     id,
     name: node.name,
@@ -44,8 +55,10 @@ export function nodeStart(services: Services, id: string): NodeStart | null {
     y: node.y ?? 0,
     width: m.box.width,
     height: m.box.height,
-    angle: isTopLevel(store, node) ? 0 : own,
-    parentAngle: total - (isTopLevel(store, node) ? 0 : own),
+    angle: top ? 0 : own,
+    parentAngle: top ? 0 : parentLinear(store, node).angle,
+    parentLinear: parentLinear(store, node),
+    boxLinear: boxLinear(store, node),
     world: m.bounds,
     box: m.box,
     flow: !isTopLevel(store, node) && inFlowOf(store, node),
@@ -124,6 +137,13 @@ export function snapTargets(
 
 const px = (v: number) => Math.round(v)
 
+/** The parent's space of a gesture node (a plain rotation unless a flipped layer mirrors it). */
+const parentSpace = (n: NodeStart): Linear =>
+  n.parentLinear ?? { ...IDENTITY, angle: n.parentAngle }
+
+/** A world delta in the node's parent space (where its x / y live). */
+export const toParent = (n: NodeStart, d: Vec): Vec => toLinear(parentSpace(n), d)
+
 /** Move: the full delta from the press, with axis lock (Shift) and snapping (unless Ctrl). */
 export function moveOps(
   nodes: readonly NodeStart[],
@@ -156,7 +176,7 @@ export function moveOps(
   const ops: Op[] = nodes
     .filter((n) => !n.flow)
     .map((n) => {
-      const p = rotate(d, -n.parentAngle)
+      const p = toParent(n, d)
       return { op: 'update', id: n.id, set: { x: px(n.x + p.x), y: px(n.y + p.y) } }
     })
   return { ops, delta: d }
@@ -204,7 +224,9 @@ export function resizeOps(
     const n = nodes[0] as NodeStart
     const node = services.store.get(n.id)
     if (!node) return []
-    const total = n.parentAngle + n.angle
+    // The box's own axes on screen; a mirrored box (flipped parent) runs its local axes backwards.
+    const total = n.boxLinear?.angle ?? n.parentAngle + n.angle
+    const mirror = n.boxLinear ?? IDENTITY
     let local = rotate(delta, -total)
     const start = { x: 0, y: 0, width: n.width, height: n.height }
     let r = resizeBox(start, handle, local.x, local.y, opts)
@@ -222,7 +244,11 @@ export function resizeOps(
     const height = px(r.height)
     const set: Record<string, unknown> = {}
     if (!n.flow) {
-      const o = rotate({ x: r.x, y: r.y }, n.angle)
+      // The new box in screen-box axes, back in the node's own axes (mirrored axes count from the
+      // far side), then turned into the parent's space by the node's own rotation.
+      const lx = mirror.sx < 0 ? n.width - r.x - r.width : r.x
+      const ly = mirror.sy < 0 ? n.height - r.y - r.height : r.y
+      const o = rotate({ x: lx, y: ly }, n.angle)
       set.x = px(n.x + o.x)
       set.y = px(n.y + o.y)
     }
@@ -276,7 +302,9 @@ export function rotateOps(
 ): { ops: Op[]; degrees: number } {
   const a0 = Math.atan2(start.y - center.y, start.x - center.x)
   const a1 = Math.atan2(now.y - center.y, now.x - center.x)
-  let visual = n.angle + (a1 - a0)
+  // Behind a mirrored parent the stored turn runs the other way to the pointer.
+  const p = parentSpace(n)
+  let visual = n.angle + p.sx * p.sy * (a1 - a0)
   // Stored value, counter-clockwise degrees in (-180, 180].
   let degrees = -visual / DEG
   degrees = ((((degrees + 180) % 360) + 360) % 360) - 180

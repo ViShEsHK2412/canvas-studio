@@ -67,6 +67,14 @@ export interface NumberFieldProps {
   handleAfter?: boolean
   /** No box of its own: part of a larger field (the opacity part of a paint field). */
   bare?: boolean
+  /**
+   * Typed text the field understands besides numbers (Scootch SizeField: `fit-content`, `50%`,
+   * `100px` in W/H). Return null to let the number parser read it, `{ commit }` to take it, or
+   * `{ error }` to keep the text with that message.
+   */
+  parseText?: (text: string) => { commit: () => unknown } | { error: string } | null
+  /** The message for text that isn't a number (default: "Enter a number, such as 24 or 12*2"). */
+  invalidText?: string
 }
 
 /**
@@ -92,6 +100,8 @@ export function NumberField({
   trailing,
   handleAfter,
   bare,
+  parseText,
+  invalidText = 'Enter a number, such as 24 or 12*2',
 }: NumberFieldProps) {
   const id = useId()
   // Edits paused (review 2f #7): the value stays readable and copyable, nothing can change it.
@@ -108,13 +118,15 @@ export function NumberField({
   const stateRef = useRef(state)
   const [pending, setPending] = useState<number | null>(null)
   const [invalid, setInvalid] = useState(false)
+  // A message from `parseText` replaces the default one while it applies.
+  const [textError, setTextError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const handleRef = useRef<HTMLSpanElement>(null)
   /** clientX of the last pointer event of this scrub (deltas are taken from it). */
   const lastX = useRef(0)
   const arrowTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const latest = useRef({ onCommit, onCommitEach, onPreview, onCancel, config, value })
-  latest.current = { onCommit, onCommitEach, onPreview, onCancel, config, value }
+  const latest = useRef({ onCommit, onCommitEach, onPreview, onCancel, config, value, parseText })
+  latest.current = { onCommit, onCommitEach, onPreview, onCancel, config, value, parseText }
   const errorId = `${id}-error`
 
   // The committed value stands in until the document catches up, so the field never flickers back.
@@ -159,6 +171,25 @@ export function NumberField({
   const send = useCallback(
     (event: NumberFieldEvent) => {
       const before = stateRef.current
+      if (event.type === 'TYPE' || event.type === 'ESCAPE') setTextError(null)
+      // Words and units the field understands itself (Scootch SizeField) come before the maths.
+      const parsed =
+        event.type === 'COMMIT' && before.kind === 'editing'
+          ? (latest.current.parseText?.(before.draft.trim()) ?? null)
+          : null
+      if (parsed && 'error' in parsed) {
+        setTextError(parsed.error)
+        setInvalid(true)
+        return { type: 'invalid' } as NumberFieldEffect
+      }
+      if (parsed) {
+        stateRef.current = { kind: 'idle' }
+        setState(stateRef.current)
+        setInvalid(false)
+        setTextError(null)
+        whenRejected(parsed.commit(), () => {})
+        return { type: 'commit', value: Number.NaN } as NumberFieldEffect
+      }
       const each = latest.current.onCommitEach
       if (
         event.type === 'COMMIT' &&
@@ -387,7 +418,7 @@ export function NumberField({
         </span>
         {trailing}
       </div>
-      {invalid ? <FieldError id={errorId}>Enter a number, such as 24 or 12*2</FieldError> : null}
+      {invalid ? <FieldError id={errorId}>{textError ?? invalidText}</FieldError> : null}
     </>
   )
 }

@@ -1,9 +1,18 @@
 import { isAutoLayout } from '@canvas/codec'
-import { type Box, type Rect, rotate, toLocal, type Vec } from '@canvas/geometry'
+import { type Box, boxQuad, type Rect, toLocal, type Vec } from '@canvas/geometry'
 import type { CanvasNode, Op } from '@canvas/schema'
 import type { Services } from '../state/app.ts'
+import { toParent } from './gestures.ts'
 import type { NodeStart } from './interaction.ts'
-import { isTopLevel, measureNode } from './measure.ts'
+import {
+  type ContentFrame,
+  contentFrame,
+  fromContent,
+  isTopLevel,
+  localOrigin,
+  measureNode,
+  toContent,
+} from './measure.ts'
 import { lockedDeep } from './selection.ts'
 
 /**
@@ -22,7 +31,8 @@ export interface Drop {
 export interface Structure {
   /** The dragged layers' shared parent. */
   parentId: string
-  parentBox: Box | null
+  /** The parent's content space on the canvas (its children's x / y). */
+  parentFrame: ContentFrame | null
   /** Its children when the drag started (to tell a real reorder from a no-op). */
   siblings: readonly string[]
   /** Every dragged layer sits in that parent's auto layout. */
@@ -204,7 +214,8 @@ export function slotIn(
   const { store, frames } = services
   const container = store.get(containerId)
   const box = container ? measureNode(store, frames, containerId)?.box : null
-  if (!container || !box) return { beforeId: null, bar: null }
+  const space = container ? contentFrame(store, frames, containerId) : null
+  if (!container || !box || !space) return { beforeId: null, bar: null }
   const flow = container.children.filter((id) => {
     const child = store.get(id)
     return child && !dragged.has(id) && !child.hidden && child.position !== 'absolute'
@@ -227,8 +238,13 @@ export function slotIn(
     }
     const m = measureNode(store, frames, id)
     if (!m) continue
-    const o = toLocal(box, m.box.origin)
-    children.push({ id, rect: { x: o.x, y: o.y, width: m.box.width, height: m.box.height } })
+    // The box's corners in the container's content space (mirrored there when it is flipped).
+    const corners = boxQuad(m.box).map((q) => toContent(space, q))
+    const xs = corners.map((q) => q.x)
+    const ys = corners.map((q) => q.y)
+    const x = Math.min(...xs)
+    const y = Math.min(...ys)
+    children.push({ id, rect: { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y } })
   }
   const [t, r, b, l] = container.layout?.padding ?? [0, 0, 0, 0]
   const content = {
@@ -239,15 +255,12 @@ export function slotIn(
   }
   const slot = insertionSlot(
     children,
-    toLocal(box, world),
+    toContent(space, world),
     mainAxis(container),
     container.layout?.gap ?? 0,
     content,
   )
-  const toWorld = (v: Vec) => {
-    const w = rotate(v, box.angle)
-    return { x: box.origin.x + w.x, y: box.origin.y + w.y }
-  }
+  const toWorld = (v: Vec) => fromContent(space, v)
   // Anchor to the flow child after the slot; at the end, append (absolute siblings keep their order).
   const beforeId = children[slot.index]?.id ?? null
   return { beforeId, bar: [toWorld(slot.bar[0]), toWorld(slot.bar[1])] }
@@ -259,18 +272,24 @@ const px = (v: number) => Math.round(v)
  * Preview for dragging layers outside their flow: each follows the pointer as an absolute layer in
  * its own parent (so its slot closes). Fill sizes become the measured size so nothing jumps.
  */
-export function liftOps(starts: readonly NodeStart[], parentBox: Box | null, delta: Vec): Op[] {
+export function liftOps(
+  starts: readonly NodeStart[],
+  parent: ContentFrame | null,
+  delta: Vec,
+): Op[] {
   return starts.map((n) => {
     const set: Record<string, unknown> = {}
-    if (n.flow && parentBox) {
-      const local = toLocal(parentBox, { x: n.box.origin.x + delta.x, y: n.box.origin.y + delta.y })
+    if (n.flow && parent) {
+      // The node's own top-left (not the box's screen corner: a mirrored box counts from the far side).
+      const o = localOrigin(n.box, n.boxLinear ?? { angle: n.box.angle, sx: 1, sy: 1 })
+      const local = toContent(parent, { x: o.x + delta.x, y: o.y + delta.y })
       set.position = 'absolute'
       set.x = px(local.x)
       set.y = px(local.y)
       set.width = { mode: 'fixed', value: px(n.width) }
       set.height = { mode: 'fixed', value: px(n.height) }
     } else {
-      const d = rotate(delta, -n.parentAngle)
+      const d = toParent(n, delta)
       set.x = px(n.x + d.x)
       set.y = px(n.y + d.y)
     }

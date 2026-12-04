@@ -65,6 +65,9 @@
     --fill-active: rgb(255 255 255 / 10%);
     --fill-selected: rgb(255 255 255 / 11%);
     --fill-track-active: rgb(255 255 255 / 16%);
+    /* Selected text in panel inputs: monochrome, so the only blue stays on the canvas (review 2g
+       #5). With --fg on top it measures about 7.8:1 over --surface-1. */
+    --text-selection: rgb(255 255 255 / 24%);
     --fg: #fafafa;
     --fg-2: #e5e5e5;
     --fg-3: #d4d4d4;
@@ -128,6 +131,12 @@
 
   :focus:not(:focus-visible) {
     outline: none;
+  }
+
+  /* Text frames on the canvas are their own documents, so text being typed there keeps its own. */
+  ::selection {
+    background: var(--text-selection);
+    color: var(--fg);
   }
 
   .visually-hidden {

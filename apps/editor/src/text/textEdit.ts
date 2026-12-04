@@ -1,5 +1,12 @@
 import type { Vec } from '@canvas/geometry'
-import type { CreateOp, Op } from '@canvas/schema'
+import {
+  type CanvasNode,
+  type CreateOp,
+  type Font,
+  MAX_TEXT_RUNS,
+  type NodeProps,
+  type Op,
+} from '@canvas/schema'
 import { createEmptyHistoryState, registerHistory } from '@lexical/history'
 import { registerPlainText } from '@lexical/plain-text'
 import { $trimTextContentFromAnchor } from '@lexical/selection'
@@ -15,7 +22,10 @@ import {
   DRAGSTART_COMMAND,
   DROP_COMMAND,
   type EditorState,
+  HISTORY_MERGE_TAG,
+  INSERT_LINE_BREAK_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
+  KEY_DOWN_COMMAND,
   KEY_ESCAPE_COMMAND,
   KEY_TAB_COMMAND,
   type LexicalEditor,
@@ -26,10 +36,27 @@ import { gestureLabel } from '../canvas/gestures.ts'
 import { editLocked } from '../canvas/selection.ts'
 import { describeFailure, type Services, useUi } from '../state/app.ts'
 import { isTypingTarget } from '../ui/keys.ts'
-import { $readLines, $writeLines } from './lexical.ts'
 import {
+  $caretStyle,
+  $hasRange,
+  $patchSelection,
+  $readLines,
+  $selectionStyles,
+  $setCaretStyle,
+  $writeLines,
+  registerRunStyles,
+} from './lexical.ts'
+import {
+  type BaseStyle,
+  type FormatKind,
+  foldRuns,
+  formatPatch,
   fromLines,
+  nameFromText,
+  patchStyle,
   planCommit,
+  type RunStyle,
+  type StylePatch,
   sameText,
   sanitizePaste,
   type TextContent,
@@ -66,17 +93,49 @@ export interface BeginOptions {
  * Presses here don't end typing, so a property change applies to the text being typed (Excalidraw
  * `textWysiwyg` keeps its session open for the properties panel and its popovers).
  */
-const PANEL = 'aside[aria-label="Properties"], [popover]'
+const PANEL =
+  // Base UI lists and menus (font picker, weight, size presets) are portalled outside the panel.
+  'aside[aria-label="Properties"], [popover], [role="listbox"], [role="menu"]'
 
 const inPanel = (target: EventTarget | null) => target instanceof Element && !!target.closest(PANEL)
 
 const inCanvas = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[aria-roledescription="canvas"]')
 
-const withText = (op: CreateOp, text: TextContent): CreateOp => ({
-  ...op,
-  node: { ...op.node, text },
-})
+const withText = (op: CreateOp, text: TextContent, font?: Font): CreateOp => {
+  const node: CanvasNode = { ...op.node, text }
+  if (font) {
+    if (Object.keys(font).length) node.font = font
+    else delete node.font
+  }
+  return { ...op, node }
+}
+
+/** What a run shows where it sets nothing: the node's font and its top solid fill's colour. */
+export function baseStyleOf(node: CanvasNode | undefined): BaseStyle {
+  const top = (node?.fills ?? []).filter((f) => f.visible !== false).at(-1)
+  return { ...(node?.font ?? {}), color: top?.type === 'solid' ? top.color : undefined }
+}
+
+/** The styles under the selection, for the properties panel (TextEditing.range). */
+export interface TextRange {
+  id: string
+  /** Characters are selected (styles apply to them); false = a caret (styles apply to all text). */
+  selected: boolean
+  /** Distinct run styles over the selection (or over all text for a caret); null = node style. */
+  styles: readonly (RunStyle | null)[]
+}
+
+/**
+ * Figma text shortcuts while typing: Ctrl+B bold, Ctrl+I italic, Ctrl+U underline, Ctrl+Shift+X
+ * strikethrough (research 02 §8). Matched on `code`, so they work in any keyboard layout.
+ */
+const FORMAT_KEYS: Record<string, FormatKind> = {
+  KeyB: 'bold',
+  KeyI: 'italic',
+  KeyU: 'underline',
+  'Shift+KeyX': 'strike',
+}
 
 interface Session {
   id: string
@@ -97,7 +156,11 @@ interface Session {
   restoreFocus: HTMLElement | null
   /** The unsaved layer this session creates (see BeginOptions.create), or null once saved. */
   create: CreateOp | null
+  /** This session saved its own create (its echo is not a change from elsewhere). */
+  ownCreate: boolean
   checkRaf: number
+  /** Editor state before a style preview (a scrub in the panel), restored by cancelStyle. */
+  styleBase: EditorState | null
 }
 
 /**
@@ -122,6 +185,7 @@ export class TextEditing {
   /** Name of the layer whose session ended last (the "deleted elsewhere" message needs it). */
   private endedName = ''
   private readonly listeners = new Set<() => void>()
+  private rangeSnapshot: TextRange | null = null
 
   constructor(services: Services) {
     this.services = services
@@ -130,6 +194,88 @@ export class TextEditing {
   /** The text node being typed in, or null. */
   get active(): string | null {
     return this.state.kind === 'editing' ? this.state.id : null
+  }
+
+  /** The selection inside the text being typed, for the panel (stable while it doesn't change). */
+  get range(): TextRange | null {
+    return this.rangeSnapshot
+  }
+
+  /**
+   * Style the selected characters (or, with only a caret, all of the text) from the panel or a
+   * shortcut, inside the session: one undo step with the typing. `patchFor` gets each run's
+   * current style. `preview` shows it until `style` or `cancelStyle` (a scrub). False when idle.
+   */
+  style(patchFor: (style: RunStyle | null) => StylePatch, preview = false): boolean {
+    const session = this.session
+    if (!session) return false
+    const { editor } = session
+    const base = baseStyleOf(this.services.store.get(session.id))
+    // A scrub's frames replace each other: back to where it started, then the next frame.
+    if (session.styleBase) {
+      const restore = session.styleBase
+      editor.update(() => $restoreEditorState(editor, restore), {
+        discrete: true,
+        tag: HISTORY_MERGE_TAG,
+      })
+    }
+    if (preview) session.styleBase ??= editor.getEditorState()
+    else session.styleBase = null
+    editor.update(
+      () => {
+        $patchSelection(patchFor, base, !$hasRange())
+      },
+      { discrete: true, ...(preview ? { tag: HISTORY_MERGE_TAG } : {}) },
+    )
+    return true
+  }
+
+  /** Drop a style preview (Escape during a scrub). */
+  cancelStyle(): void {
+    const session = this.session
+    if (!session?.styleBase) return
+    const restore = session.styleBase
+    session.styleBase = null
+    session.editor.update(() => $restoreEditorState(session.editor, restore), {
+      discrete: true,
+      tag: HISTORY_MERGE_TAG,
+    })
+  }
+
+  private updateRange(): void {
+    const session = this.session
+    let next: TextRange | null = null
+    if (session) {
+      next = session.editor.getEditorState().read(() => {
+        const selected = $hasRange()
+        return { id: session.id, selected, styles: $selectionStyles(!selected) }
+      })
+    }
+    const prev = this.rangeSnapshot
+    if (JSON.stringify(prev) === JSON.stringify(next)) return
+    this.rangeSnapshot = next
+    for (const l of this.listeners) l()
+  }
+
+  /**
+   * Ctrl+B / I / U / Shift+X while typing (Figma): toggle over the selected characters. With only a
+   * caret, the toggle applies to what is typed next (Figma; break 2g L6), not to the whole text.
+   */
+  private format(kind: FormatKind): void {
+    const session = this.session
+    if (!session) return
+    const { editor } = session
+    const base = baseStyleOf(this.services.store.get(session.id))
+    const caret = editor.getEditorState().read(() => $caretStyle(editor))
+    if (caret !== undefined) {
+      const next = patchStyle(caret, formatPatch(kind, [caret], base), base)
+      editor.update(() => void $setCaretStyle(editor, next), { discrete: true })
+      this.updateRange()
+      return
+    }
+    const styles = editor.getEditorState().read(() => $selectionStyles(false))
+    const patch = formatPatch(kind, styles, base)
+    this.style(() => patch)
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -276,7 +422,22 @@ export class TextEditing {
       if (!$isRangeSelection(selection)) return
       const room = MAX_CHARS - $getRoot().getTextContentSize() + selection.getTextContent().length
       if (text.length > room) full()
-      if (text && room > 0) selection.insertRawText(text.slice(0, room))
+      if (!text || room <= 0) return
+      // Each pasted line is a paragraph, as if typed with Enter.
+      text
+        .slice(0, room)
+        .split('\n')
+        .forEach((line, i) => {
+          const at = $getSelection()
+          if (!$isRangeSelection(at)) return
+          if (i > 0) at.insertParagraph()
+          if (line) at.insertText(line)
+        })
+    }
+    const paragraph = () => {
+      const selection = $getSelection()
+      if ($isRangeSelection(selection)) selection.insertParagraph()
+      return true
     }
     const block = (event: Event | null) => {
       event?.preventDefault()
@@ -287,12 +448,20 @@ export class TextEditing {
       registerHistory(editor, createEmptyHistoryState(), 300),
       // Break 2f M2: typing stops at the schema's limit, so the save is never refused for it.
       registerMaxLength(editor, MAX_CHARS, full),
-      // One paragraph per layer: Enter is a line break (characters hold '\n').
+      registerRunStyles(editor),
+      // Enter starts a paragraph (characters hold '\n'; Figma paragraph spacing goes between them).
+      // Plain text would insert a <br>; Shift+Enter is a new paragraph too (no soft breaks yet).
+      editor.registerCommand(INSERT_PARAGRAPH_COMMAND, paragraph, COMMAND_PRIORITY_HIGH),
+      editor.registerCommand(INSERT_LINE_BREAK_COMMAND, paragraph, COMMAND_PRIORITY_HIGH),
       editor.registerCommand(
-        INSERT_PARAGRAPH_COMMAND,
-        () => {
-          const selection = $getSelection()
-          if ($isRangeSelection(selection)) selection.insertLineBreak()
+        KEY_DOWN_COMMAND,
+        (event) => {
+          if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return false
+          const kind = FORMAT_KEYS[event.shiftKey ? `Shift+${event.code}` : event.code]
+          if (!kind) return false
+          event.preventDefault()
+          // Outside this command's update: style() runs its own.
+          queueMicrotask(() => this.format(kind))
           return true
         },
         COMMAND_PRIORITY_HIGH,
@@ -338,6 +507,7 @@ export class TextEditing {
         COMMAND_PRIORITY_HIGH,
       ),
       editor.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
+        if (this.session?.editor === editor) this.updateRange()
         if (tags.has('history-merge') && dirtyLeaves.size === 0) return
         if (dirtyElements.size === 0 && dirtyLeaves.size === 0) return
         if (this.session?.editor === editor) this.send({ type: 'CHANGE' })
@@ -346,7 +516,10 @@ export class TextEditing {
       // typed (the local preview stays on top of it), and the user is told once. Style changes
       // (the properties panel while typing) aren't a conflict.
       store.subscribePatches((ops) => {
-        if (ops.some((op) => writesText(op, id))) this.send({ type: 'REMOTE' })
+        // Our own saved create coming back is not a change from elsewhere (it said "changed
+        // elsewhere" on the first panel edit of a new text layer).
+        const own = (op: Op) => op.op === 'create' && this.session?.ownCreate === true
+        if (ops.some((op) => writesText(op, id) && !own(op))) this.send({ type: 'REMOTE' })
       }),
       store.subscribeTouched((touched) => {
         if (this.previewing) return
@@ -408,7 +581,9 @@ export class TextEditing {
       },
       restoreFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
       create: opts.create ?? null,
+      ownCreate: false,
       checkRaf: 0,
+      styleBase: null,
     }
     this.session = session
     if (session.last === null) this.preview()
@@ -566,8 +741,9 @@ export class TextEditing {
     const session = this.session
     if (!session?.create) return
     const text = this.read(session)
-    const op = withText(session.create, text)
+    const op = named(withText(session.create, text), text)
     session.create = null
+    session.ownCreate = true
     session.start = text
     session.last = text
     this.sendCreate(op)
@@ -596,6 +772,7 @@ export class TextEditing {
     session.dispose()
     session.detach()
     session.editor.setRootElement(null)
+    this.updateRange()
     // Give keyboard focus back to the canvas if it is still inside the frame.
     if (session.el.ownerDocument.hasFocus()) session.restoreFocus?.focus({ preventScroll: true })
     return session
@@ -607,10 +784,15 @@ export class TextEditing {
     const session = this.teardown() as Session
     const { store, connection, frames } = this.services
     this.endedName = session.name
-    const name = store.get(id)?.name ?? session.name
+    const node = store.get(id)
+    const name = node?.name ?? session.name
+    // Styling that covers every character becomes the layer's own font (Figma: bold over all the
+    // text is a bold layer, not a bold range).
+    const folded = foldRuns(text, (node ?? session.create?.node)?.font)
     if (session.create) {
       // tldraw / Excalidraw: a new text layer left empty is never added.
-      if (save && text.characters.length > 0) this.sendCreate(withText(session.create, text))
+      if (save && text.characters.length > 0)
+        this.sendCreate(named(withText(session.create, folded.text, folded.font), folded.text))
       else {
         store.clearPreview()
         const ui = useUi.getState()
@@ -619,11 +801,33 @@ export class TextEditing {
       frames.renderer(session.frameId)?.refresh(id)
       return
     }
-    const plan = save ? planCommit(session.start, text, conflict) : 'none'
+    const fontChanged = JSON.stringify(folded.font) !== JSON.stringify(node?.font ?? {})
+    let plan = save ? planCommit(session.start, folded.text, conflict) : 'none'
+    if (save && plan === 'none' && fontChanged) plan = 'update'
+    if (plan === 'update' && folded.text.runs.length > MAX_TEXT_RUNS) {
+      // Break 2g M3 backstop: the server would refuse this with a raw schema message. Say why in
+      // plain words before sending, and keep the typing so the user can fix it and save again.
+      store.clearPreview()
+      queueMicrotask(() => {
+        if (this.state.kind === 'idle') this.begin(id, { text })
+      })
+      useUi.getState().toast({
+        level: 'error',
+        message: `This text has more than ${MAX_TEXT_RUNS.toLocaleString()} separately styled parts, so it can't be saved. Give more of it one style (select it and pick one color or weight), then press Escape to save. Your typing is kept.`,
+      })
+      frames.renderer(session.frameId)?.refresh(id)
+      return
+    }
     if (plan === 'none') store.clearPreview()
     else {
-      const ops: Op[] =
-        plan === 'delete' ? [{ op: 'delete', id }] : [{ op: 'update', id, set: { text } }]
+      const set: Partial<NodeProps> = { text: folded.text }
+      if (fontChanged) set.font = folded.font
+      // Figma names a text layer after its text until it is renamed: the name follows the text
+      // while it still matches the old text (or the default name).
+      const auto = node && (node.name === 'Text' || node.name === nameFromText(session.start))
+      const nextName = nameFromText(folded.text)
+      if (auto && nextName && nextName !== node.name) set.name = nextName
+      const ops: Op[] = plan === 'delete' ? [{ op: 'delete', id }] : [{ op: 'update', id, set }]
       if (plan === 'delete') {
         const ui = useUi.getState()
         ui.setSelection(ui.selection.filter((s) => s !== id))
@@ -678,6 +882,12 @@ export function registerMaxLength(
       $restoreEditorState(editor, previous)
     } else $trimTextContentFromAnchor(editor, selection.anchor, over)
   })
+}
+
+/** A new text layer is named after its text (Figma), when the text gives a usable name. */
+function named(op: CreateOp, text: TextContent): CreateOp {
+  const name = nameFromText(text)
+  return name ? { ...op, node: { ...op.node, name } } : op
 }
 
 /** Does this op change node `id`'s text (not its style or place)? */

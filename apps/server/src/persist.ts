@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   closeSync,
+  copyFileSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -18,12 +19,14 @@ import {
   CanvasFile,
   type CanvasNode,
   describeError,
+  dropInvalidRuns,
   FORMAT_VERSION,
   FrameFile,
   migrate,
   Op,
   stableStringify,
   type Transaction,
+  upgradeTextRuns,
 } from '@canvas/schema'
 import writeFileAtomic from 'write-file-atomic'
 import { z } from 'zod'
@@ -61,6 +64,41 @@ export interface LoadResult {
   engine: Engine
   warnings: string[]
   replayed: number
+  /** Some files were written in an older format; save every file again so disk holds the new one. */
+  upgraded: boolean
+}
+
+const versionOf = (data: unknown) =>
+  typeof data === 'object' && data !== null
+    ? (data as { formatVersion?: unknown }).formatVersion
+    : 0
+
+/**
+ * Journal lines carry no format version, and one written before 2g can hold old-style text run
+ * styles in a create or update op. Upgrade them the same way the v1 → v2 file migration does, so
+ * replay doesn't stop at the first such entry (which would lose every later entry).
+ */
+function upgradeJournalLine(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || !Array.isArray((raw as { ops?: unknown }).ops)) {
+    return raw
+  }
+  const entry = raw as { ops: unknown[] }
+  const ops = entry.ops.map((op) => {
+    if (typeof op !== 'object' || op === null) return op
+    const o = op as Record<string, unknown>
+    const node = o.node as Record<string, unknown> | undefined
+    if (o.op === 'create' && node && typeof node === 'object' && node.text !== undefined) {
+      const size = (node.font as { size?: unknown } | undefined)?.size
+      const text = upgradeTextRuns(node.text, typeof size === 'number' ? size : undefined)
+      return { ...o, node: { ...node, text } }
+    }
+    const set = o.set as Record<string, unknown> | undefined
+    if (o.op === 'update' && set && typeof set === 'object' && set.text !== undefined) {
+      return { ...o, set: { ...set, text: upgradeTextRuns(set.text) } }
+    }
+    return op
+  })
+  return { ...entry, ops }
 }
 
 /**
@@ -78,9 +116,12 @@ export function quarantine(paths: ProjectPaths, path: string): string {
 
 export function loadProject(paths: ProjectPaths): LoadResult {
   const warnings: string[] = []
+  let upgraded = false
   let canvas: CanvasFile
   try {
-    canvas = CanvasFile.parse(migrate(readJson(paths.canvasFile)))
+    const raw = readJson(paths.canvasFile)
+    if (versionOf(raw) !== FORMAT_VERSION) upgraded = true
+    canvas = CanvasFile.parse(migrate(raw))
   } catch (error) {
     throw new LoadError(`${paths.canvasFile}: ${describeError(error)}`)
   }
@@ -95,7 +136,19 @@ export function loadProject(paths: ProjectPaths): LoadResult {
     const path = join(paths.framesDir, file)
     let frame: FrameFile
     try {
-      frame = FrameFile.parse(migrate(readJson(path)))
+      const raw = readJson(path)
+      if (versionOf(raw) !== FORMAT_VERSION) upgraded = true
+      // Drop a run that still fails RunStyle (with a warning) instead of quarantining the frame.
+      const { data, dropped } = dropInvalidRuns(migrate(raw))
+      if (dropped.length > 0) {
+        upgraded = true
+        // Keep the original beside the quarantined files: the next save rewrites this one.
+        mkdirSync(paths.rejectedDir, { recursive: true })
+        const copy = join(paths.rejectedDir, `${basename(file, '.json')}.${Date.now()}.json`)
+        copyFileSync(path, copy)
+        warnings.push(...dropped.map((d) => `${file}: ${d}; original copied to ${copy}`))
+      }
+      frame = FrameFile.parse(data)
       const root = frame.nodes[0] as CanvasNode
       if (
         root.id !== frame.frameId ||
@@ -144,7 +197,7 @@ export function loadProject(paths: ProjectPaths): LoadResult {
   } else {
     // No usable checkpoint: the journal only holds entries newer than the files, so start
     // replay at its first entry instead of discarding it.
-    const first = JournalEntry.safeParse(readLineSafe(lines[0]))
+    const first = JournalEntry.safeParse(upgradeJournalLine(readLineSafe(lines[0])))
     if (first.success) checkpointRev = first.data.rev - 1
     if (parsedCheckpoint) warnings.push('checkpoint.json unreadable; replaying the whole journal')
   }
@@ -154,7 +207,7 @@ export function loadProject(paths: ProjectPaths): LoadResult {
   for (let i = 0; i < lines.length; i++) {
     let entry: JournalEntry
     try {
-      entry = JournalEntry.parse(JSON.parse(lines[i] as string))
+      entry = JournalEntry.parse(upgradeJournalLine(JSON.parse(lines[i] as string)))
     } catch {
       warnings.push(
         i === lines.length - 1
@@ -178,7 +231,7 @@ export function loadProject(paths: ProjectPaths): LoadResult {
       break
     }
   }
-  return { engine, warnings, replayed }
+  return { engine, warnings, replayed, upgraded }
 }
 
 function readJsonSafe(path: string): unknown {

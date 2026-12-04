@@ -70,10 +70,13 @@ export function opsFor(nodes: readonly CanvasNode[], change: Change, extra?: Ext
 }
 
 export interface Editor {
-  /** Show the change locally (drag, scrub, picker); nothing is saved. */
-  preview: (change: Change, extra?: Extra) => void
+  /**
+   * Show the change locally (drag, scrub, picker); nothing is saved. `deep`: the change also goes
+   * to every layer inside the selected ones (selection colours).
+   */
+  preview: (change: Change, extra?: Extra, deep?: boolean) => void
   /** Save the change as one undo step (replacing any preview). `what` names it in the undo label. */
-  commit: (change: Change, what: string, extra?: Extra) => Promise<void>
+  commit: (change: Change, what: string, extra?: Extra, deep?: boolean) => Promise<void>
   /** Drop the preview. */
   cancel: () => void
 }
@@ -95,17 +98,26 @@ export function editorFor(services: Services): Editor {
 
 function createEditor(services: Services): Editor {
   const { store, connection } = services
-  const current = () =>
+  const selected = () =>
     useUi
       .getState()
       .selection.map((id) => store.get(id))
       .filter((n): n is CanvasNode => !!n && n.type !== 'page')
+  /** The selected layers, and with `deep` everything inside them too (each once). */
+  const current = (deep?: boolean) => {
+    const top = selected()
+    if (!deep) return top
+    const seen = new Set<string>()
+    return top
+      .flatMap((n) => store.doc.subtree(n.id))
+      .filter((n) => !seen.has(n.id) && seen.add(n.id))
+  }
   // A preview's base: the nodes as saved, so a scrub always starts from the real value.
   let base: CanvasNode[] | null = null
   return {
-    preview(change, extra) {
+    preview(change, extra, deep) {
       if (connection.state.kind !== 'open') return
-      const now = current()
+      const now = current(deep)
       // A new selection mid-scrub starts a new base.
       if (base && (base.length !== now.length || base.some((n, i) => n.id !== now[i]?.id)))
         base = null
@@ -117,8 +129,8 @@ function createEditor(services: Services): Editor {
       if (extra) store.clearPreview()
       store.setPreview(opsFor(base, change, extra))
     },
-    async commit(change, what, extra) {
-      const nodes = base ?? current()
+    async commit(change, what, extra, deep) {
+      const nodes = base ?? current(deep)
       base = null
       // Extra ops read the document as saved, never a preview of this same edit.
       if (extra) store.clearPreview()
@@ -137,7 +149,7 @@ function createEditor(services: Services): Editor {
       await services.nudge.flush()
       store.setPreview(ops)
       store.commitPending()
-      const names = nodes.map((n) => n.name)
+      const names = (deep ? selected() : nodes).map((n) => n.name)
       const label = gestureLabel(`Change ${what} of`, names)
       try {
         await connection.run('document.apply', { ops, label })

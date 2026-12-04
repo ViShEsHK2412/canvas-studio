@@ -260,7 +260,8 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 
 
 - [x] Spec-17 UI pass (docs/research/17-merged-ui-spec.md, from open-pencil, Penpot, tldraw, Excalidraw, FigCraft, Graphite, Onlook, Paper): captions on top, one row grid with an action lane, inline Fixed/Hug/Fill menus, ratio lock, rotate 90°, paint rows as one field, Typography with a "…" popover, real tooltips, layers 16px indent/fade/sweep. Workbenches: `#/inspector-states` (65 states) and `#/states`; all pass the layout audit.
-- [ ] Open: flip H/V (no schema prop), blend-mode hover preview (needs a custom select), rotation reflow of auto-layout children (renderer change).
+- [x] Phase 2g (docs/plan-next.md, every item from a reference repo): align/distribute (+ Alt shortcuts), selection colours, ignore-auto-layout toggle, frame presets + orientation, reset per section, select parent, CSS sizes in W/H, Shift+A wrap, Ctrl-click padding, document colours; context menu, z-order, frame selection, group (= unclipped frame for now), ungroup, flip H/V (`flipX`/`flipY`), Alt-drag duplicate, Hand toggle, spacing bands, command palette (Ctrl+K); text overhaul (per-range styles, Ctrl+B/I/U, font picker, size presets, vertical align, paragraph spacing, edge double-click sizing, canvas no longer scrolls while typing); Base UI selects; no pointer lock; no layout shift (audited on 93 workbench states). File format v2 (text run styles) with a v1 migration.
+- [ ] Open: real Figma groups (bounds from rendered children), rotation reflow of auto-layout children (renderer change), Scale tool (K), Shift+Enter soft line break.
 
 **Deferred from Phase 2:** Smart Selection, Tidy up, Scale tool, grid track spans.
 

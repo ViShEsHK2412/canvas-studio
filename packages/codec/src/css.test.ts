@@ -7,7 +7,9 @@ import {
   frameSize,
   paintBackground,
   paintImage,
+  runCss,
   strokeOverlayCss,
+  TEXT_RULES,
 } from './css.ts'
 
 const frame = (over: Partial<CanvasNode> = {}): CanvasNode => ({
@@ -515,5 +517,102 @@ describe('image layers (2f)', () => {
     )
     expect(css.overflow).toBe('clip')
     expect(css['border-radius']).toBe('8px 8px 8px 8px')
+  })
+})
+
+describe('flip', () => {
+  it('mirrors inside the box, after the rotation, from the top-left', () => {
+    expect(cssFor(frame({ flipX: true }), frame())).toMatchObject({
+      'transform-origin': '0 0',
+      transform: 'translate(100%, 0) scale(-1, 1)',
+    })
+    expect(cssFor(frame({ flipY: true }), frame()).transform).toBe(
+      'translate(0, 100%) scale(1, -1)',
+    )
+    expect(cssFor(frame({ rotation: 30, flipX: true, flipY: true }), frame()).transform).toBe(
+      'rotate(-30deg) translate(100%, 100%) scale(-1, -1)',
+    )
+    expect(cssFor(frame({ flipX: false }), frame()).transform).toBeUndefined()
+  })
+
+  it('a top-level frame flips but never rotates', () => {
+    expect(cssFor(frame({ rotation: 30, flipX: true }), undefined, true).transform).toBe(
+      'translate(100%, 0) scale(-1, 1)',
+    )
+  })
+})
+
+describe('text: typography (vertical align, paragraph spacing, runs)', () => {
+  const text = (over: Partial<CanvasNode>): CanvasNode => ({
+    id: 't',
+    type: 'text',
+    name: 'T',
+    parentId: 'f',
+    children: [],
+    ...over,
+  })
+
+  it('text: vertical align centres or bottoms a box taller than its text', () => {
+    const fixed = {
+      width: { mode: 'fixed' as const, value: 100 },
+      height: { mode: 'fixed' as const, value: 80 },
+    }
+    expect(cssFor(text({ ...fixed, font: { verticalAlign: 'middle' } }), frame())).toMatchObject({
+      display: 'flex',
+      'flex-direction': 'column',
+      'justify-content': 'center',
+    })
+    expect(
+      cssFor(text({ ...fixed, font: { verticalAlign: 'bottom' } }), frame())['justify-content'],
+    ).toBe('flex-end')
+    // Top is the default; a hug height has no room to move in; max lines keeps its -webkit-box.
+    expect(
+      cssFor(text({ ...fixed, font: { verticalAlign: 'top' } }), frame()).display,
+    ).toBeUndefined()
+    expect(cssFor(text({ font: { verticalAlign: 'middle' } }), frame()).display).toBeUndefined()
+    expect(
+      cssFor(text({ ...fixed, font: { verticalAlign: 'bottom', maxLines: 2 } }), frame()).display,
+    ).toBe('-webkit-box')
+    expect(
+      cssFor(text({ ...fixed, hidden: true, font: { verticalAlign: 'middle' } }), frame()).display,
+    ).toBe('none')
+  })
+
+  it('text: paragraph spacing is a custom property the shared text rules read', () => {
+    expect(
+      cssFor(text({ font: { paragraphSpacing: 12 } }), frame())['--cs-paragraph-spacing'],
+    ).toBe('12px')
+    expect(
+      cssFor(text({ font: { paragraphSpacing: 0 } }), frame())['--cs-paragraph-spacing'],
+    ).toBeUndefined()
+    expect(TEXT_RULES).toContain('p + p { margin-top: var(--cs-paragraph-spacing, 0px); }')
+  })
+
+  it('text runs: each styled range maps like the node font', () => {
+    expect(runCss(undefined)).toEqual({})
+    expect(
+      runCss({
+        family: 'Inter',
+        size: 24,
+        weight: 700,
+        italic: true,
+        letterSpacing: 0.05,
+        decoration: 'strike',
+        color: '#f00',
+      }),
+    ).toEqual({
+      'font-family': 'Inter',
+      'font-size': '24px',
+      'font-weight': '700',
+      'font-style': 'italic',
+      'letter-spacing': '0.05em',
+      'text-decoration-line': 'line-through',
+      color: '#f00',
+    })
+    // A range can switch off what the node turns on.
+    expect(runCss({ italic: false, decoration: 'none' })).toEqual({
+      'font-style': 'normal',
+      'text-decoration-line': 'none',
+    })
   })
 })

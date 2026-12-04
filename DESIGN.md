@@ -94,6 +94,7 @@ The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, 
 | `--fill-active` | `rgb(255 255 255 / 10%)` | pressed state, slider value fill at rest, switch track off |
 | `--fill-selected` | `rgb(255 255 255 / 11%)` | selected segment, selected option, anchor cell |
 | `--fill-track-active` | `rgb(255 255 255 / 16%)` | slider fill while hovered/dragged/focused |
+| `--text-selection` | `rgb(255 255 255 / 24%)` | `::selection` in panel inputs, with `--fg` text (no blue outside the canvas) |
 | `--fg` | `#fafafa` | primary text, active values, active icons |
 | `--fg-2` | `#e5e5e5` | menu text, values at rest |
 | `--fg-3` | `#d4d4d4` | highlighted secondary, checked icons |
@@ -428,6 +429,7 @@ Designs on the canvas can be any color, so overlays must read on white and black
   --fill-active: rgb(255 255 255 / 10%);
   --fill-selected: rgb(255 255 255 / 11%);
   --fill-track-active: rgb(255 255 255 / 16%);
+  --text-selection: rgb(255 255 255 / 24%);
   --fg: #fafafa;
   --fg-2: #e5e5e5;
   --fg-3: #d4d4d4;

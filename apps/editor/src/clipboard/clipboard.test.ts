@@ -112,14 +112,16 @@ describe('command registry', () => {
     expect(key('KeyV', { metaKey: true })).toBe('paste')
     expect(key('KeyD', { ctrlKey: true })).toBe('duplicate')
     expect(key('KeyK', { ctrlKey: true, shiftKey: true })).toBe('placeImage')
-    expect(key('KeyK', { ctrlKey: true })).toBeNull()
+    expect(key('KeyK', { ctrlKey: true })).toBe('palette')
+    expect(key('Slash', { ctrlKey: true })).toBe('palette')
     expect(key('Slash', { shiftKey: true })).toBe('shortcuts')
     expect(key('Slash', { ctrlKey: true, shiftKey: true })).toBe('shortcuts')
   })
 
   it('modifiers match exactly and typing wins', () => {
     expect(key('KeyZ', { ctrlKey: true, shiftKey: true })).toBe('redo')
-    expect(key('KeyC', { ctrlKey: true, altKey: true })).toBeNull()
+    expect(key('KeyC', { ctrlKey: true, altKey: true })).toBe('copyProperties')
+    expect(key('KeyX', { ctrlKey: true, altKey: true })).toBeNull()
     expect(key('KeyR', { ctrlKey: true })).toBeNull() // Ctrl+R stays the browser's reload
     const input = { tagName: 'INPUT', type: 'text' } as unknown as EventTarget
     expect(key('KeyV', { ctrlKey: true, target: input })).toBeNull()

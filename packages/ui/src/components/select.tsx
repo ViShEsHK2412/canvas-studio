@@ -20,6 +20,13 @@ export interface SelectOption {
   value: string
   label: string
   disabled?: boolean
+  /**
+   * A heading the option is listed under; consecutive options with the same group share one
+   * (open-pencil FramePresetSelect: Phone, Tablet, Desktop…).
+   */
+  group?: string
+  /** Quiet text at the row's end, e.g. a preset's "402 × 874" (open-pencil, Penpot presets). */
+  detail?: string
 }
 
 export interface SelectProps {
@@ -39,6 +46,17 @@ export interface SelectProps {
   onPreview?: (value: string) => void
   /** The list closed without a new choice: drop what `onPreview` showed. */
   onPreviewEnd?: () => void
+}
+
+/** Runs of options under the same heading, in list order. */
+function groupsOf(options: readonly SelectOption[]) {
+  const runs: { group: string | undefined; items: SelectOption[] }[] = []
+  for (const o of options) {
+    const last = runs.at(-1)
+    if (last && last.group === o.group) last.items.push(o)
+    else runs.push({ group: o.group, items: [o] })
+  }
+  return runs
 }
 
 /** Shows a value too long for its box in full as a tooltip (nothing clipped without one). */
@@ -155,23 +173,34 @@ export function Select({
             }}
           >
             <BaseSelect.List className={s.scroll} aria-label={label}>
-              {listed.map((o) => (
-                <BaseSelect.Item
-                  key={o.value}
-                  value={o.value}
-                  label={o.label}
-                  disabled={o.disabled ?? false}
-                  className={s.item}
-                  data-value={o.value}
-                  onFocus={() => preview(o.value)}
-                  onPointerMove={() => preview(o.value)}
-                >
-                  <BaseSelect.ItemIndicator className={s.check} keepMounted>
-                    <Check size={16} aria-hidden />
-                  </BaseSelect.ItemIndicator>
-                  <BaseSelect.ItemText className={s.text}>{o.label}</BaseSelect.ItemText>
-                </BaseSelect.Item>
-              ))}
+              {groupsOf(listed).map(({ group, items }) => {
+                const rows = items.map((o) => (
+                  <BaseSelect.Item
+                    key={o.value}
+                    value={o.value}
+                    label={o.label}
+                    disabled={o.disabled ?? false}
+                    className={s.item}
+                    data-value={o.value}
+                    onFocus={() => preview(o.value)}
+                    onPointerMove={() => preview(o.value)}
+                  >
+                    <BaseSelect.ItemIndicator className={s.check} keepMounted>
+                      <Check size={16} aria-hidden />
+                    </BaseSelect.ItemIndicator>
+                    <BaseSelect.ItemText className={s.text}>{o.label}</BaseSelect.ItemText>
+                    {o.detail ? <span className={s.detail}>{o.detail}</span> : null}
+                  </BaseSelect.Item>
+                ))
+                return group ? (
+                  <BaseSelect.Group key={`g-${group}`} className={s.group}>
+                    <BaseSelect.GroupLabel className={s.groupLabel}>{group}</BaseSelect.GroupLabel>
+                    {rows}
+                  </BaseSelect.Group>
+                ) : (
+                  <Fragment key={`g-${items[0]?.value}`}>{rows}</Fragment>
+                )
+              })}
             </BaseSelect.List>
           </BaseSelect.Popup>
         </BaseSelect.Positioner>

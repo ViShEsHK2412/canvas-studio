@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import {
   appendFileSync,
+  existsSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -224,6 +225,103 @@ describe('persistence', () => {
     expect(engine.doc.get('p1')?.children).toEqual([])
     expect(engine.doc.has('orph')).toBe(false)
     expect(warnings).toHaveLength(2)
+  })
+
+  // Break 2g H1: a frame file written before 2g (formatVersion 1, free-form run styles) used to be
+  // quarantined whole because RunStyle is strict.
+  function writeV1Project(paths: ReturnType<typeof projectPaths>, runs: unknown[]) {
+    const page = { id: 'p1', type: 'page', name: 'P', parentId: null, children: ['fb'] }
+    const frame = { id: 'fb', type: 'frame', name: 'B', parentId: 'p1', children: ['t1'] }
+    const text = {
+      id: 't1',
+      type: 'text',
+      name: 'Styled',
+      parentId: 'fb',
+      children: [],
+      text: { characters: 'Bold then plain', runs },
+    }
+    writeFileSync(paths.canvasFile, JSON.stringify({ formatVersion: 1, pages: [page] }))
+    writeFileSync(
+      join(paths.framesDir, 'fb.json'),
+      JSON.stringify({ formatVersion: 1, frameId: 'fb', nodes: [frame, text] }),
+    )
+  }
+
+  it('loads a v1 frame with old-style text runs intact and saves it as v2', async () => {
+    const dir = tempProject()
+    const paths = projectPaths(dir)
+    ensureProject(paths, newId)
+    writeV1Project(paths, [
+      { start: 0, length: 4, style: { fontWeight: 700, lineHeight: 2 } },
+      { start: 5, length: 4, style: { fontStyle: 'italic', color: '#ff0000' } },
+    ])
+    const { server } = await boot(dir)
+    await server.stop()
+    servers.splice(servers.indexOf(server), 1)
+    expect(existsSync(paths.rejectedDir)).toBe(false)
+    const saved = JSON.parse(readFileSync(join(paths.framesDir, 'fb.json'), 'utf8'))
+    expect(saved.formatVersion).toBe(2)
+    expect(saved.nodes[1].text.runs).toEqual([
+      { start: 0, length: 4, style: { weight: 700 } },
+      { start: 5, length: 4, style: { italic: true, color: '#ff0000' } },
+    ])
+    expect(JSON.parse(readFileSync(paths.canvasFile, 'utf8')).formatVersion).toBe(2)
+    const reloaded = loadProject(paths)
+    expect(reloaded.upgraded).toBe(false)
+    expect(reloaded.engine.doc.get('p1')?.children).toEqual(['fb'])
+  })
+
+  it('drops only a run that still fails RunStyle, keeping the frame and a copy of the file', () => {
+    const dir = tempProject()
+    const paths = projectPaths(dir)
+    ensureProject(paths, newId)
+    writeV1Project(paths, [])
+    const file = join(paths.framesDir, 'fb.json')
+    const v2 = JSON.parse(readFileSync(file, 'utf8'))
+    v2.formatVersion = FORMAT_VERSION
+    v2.nodes[1].text.runs = [
+      { start: 0, length: 4, style: { weight: 700 } },
+      { start: 5, length: 4, style: { fontWeight: 700 } },
+    ]
+    writeFileSync(file, JSON.stringify(v2))
+    const { engine, warnings, upgraded } = loadProject(paths)
+    expect(upgraded).toBe(true)
+    expect(engine.doc.get('t1')?.text?.runs).toEqual([
+      { start: 0, length: 4, style: { weight: 700 } },
+    ])
+    expect(warnings.join()).toMatch(/fb\.json: node t1: dropped text run 1/)
+    expect(readdirSync(paths.rejectedDir)).toHaveLength(1)
+  })
+
+  it('replays a pre-2g journal entry with old-style runs instead of stopping there', () => {
+    const dir = tempProject()
+    const a = openProject(dir)
+    const pageId = a.engine.doc.rootIds[0] as string
+    const { id } = a.run('frame.create', { pageId }) as { id: string }
+    a.persistence.flushNow()
+    a.persistence.abandon()
+    const node = {
+      id: 'tx1',
+      type: 'text',
+      name: 'T',
+      parentId: id,
+      children: [],
+      text: { characters: 'Hi', runs: [{ start: 0, length: 2, style: { fontWeight: 700 } }] },
+    }
+    const rev = a.engine.rev
+    const entry = (r: number, ops: unknown[]) =>
+      `${JSON.stringify({ rev: r, id: `x${r}`, author: 'agent', label: 'old', ops, time: 1 })}\n`
+    appendFileSync(
+      a.paths.journal,
+      entry(rev + 1, [{ op: 'create', node, parentId: id, beforeId: null }]) +
+        entry(rev + 2, [{ op: 'update', id: 'tx1', set: { name: 'After' } }]),
+    )
+    const b = loadProject(a.paths)
+    expect(b.replayed).toBe(2)
+    expect(b.engine.doc.get('tx1')?.text?.runs).toEqual([
+      { start: 0, length: 2, style: { weight: 700 } },
+    ])
+    expect(b.engine.doc.get('tx1')?.name).toBe('After')
   })
 })
 

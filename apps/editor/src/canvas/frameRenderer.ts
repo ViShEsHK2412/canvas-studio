@@ -1,6 +1,7 @@
-import { cssFor, strokeOverlayCss } from '@canvas/codec'
+import { cssFor, cssText, runCss, strokeOverlayCss, TEXT_RULES } from '@canvas/codec'
 import type { CanvasNode } from '@canvas/schema'
 import type { DocStore } from '../state/docStore.ts'
+import { toLines } from '../text/runs.ts'
 
 /**
  * The frame's own page: no scripts ever run inside (the iframe sandbox omits allow-scripts and the
@@ -14,7 +15,7 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 body { font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; color: #000; }
 *, *::before, *::after { box-sizing: border-box; }
 [data-editing] { outline: none; }
-[data-editing] p { margin: 0; }
+${TEXT_RULES}
 </style></head><body></body></html>`
 
 /**
@@ -23,6 +24,8 @@ body { font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; -webkit-
  */
 export class FrameRenderer {
   private readonly elements = new Map<string, HTMLElement>()
+  /** The text each text element shows, so a style-only patch doesn't rebuild its paragraphs. */
+  private readonly textKeys = new WeakMap<HTMLElement, string>()
   private root: HTMLElement | null = null
   private readonly store: DocStore
   private readonly frameId: string
@@ -125,14 +128,42 @@ export class FrameRenderer {
     el.removeAttribute('style')
     for (const [key, value] of Object.entries(css)) el.style.setProperty(key, value)
     if (node.type === 'text') {
+      el.setAttribute('data-text', '')
       // While typing, Lexical owns the element's children (text/textEdit.ts); styles still apply.
-      if (el.hasAttribute('data-editing')) return
-      const text = node.text?.characters ?? ''
-      if (el.textContent !== text) el.textContent = text
+      if (el.hasAttribute('data-editing')) {
+        this.textKeys.delete(el) // Lexical's DOM: rebuilt from the document once typing ends
+        return
+      }
+      this.applyText(el, node)
       return
     }
     if (node.type === 'image') this.applyPicture(el, node)
     this.applyStrokeLayer(el, node)
+  }
+
+  /**
+   * A text layer's content in the DOM Lexical edits (research 02 §6.1): a `<p>` per paragraph, a
+   * `<span>` per styled run (codec runCss), `<p><br></p>` for an empty paragraph. Entering and
+   * leaving typing then moves nothing, and mixed styles show outside editing too.
+   */
+  private applyText(el: HTMLElement, node: CanvasNode): void {
+    const key = JSON.stringify(node.text ?? null)
+    if (this.textKeys.get(el) === key && el.firstChild) return
+    this.textKeys.set(el, key)
+    const doc = this.document
+    const paragraphs = toLines(node.text).map((line) => {
+      const p = doc.createElement('p')
+      for (const seg of line) {
+        const span = doc.createElement('span')
+        const css = cssText(runCss(seg.style ?? undefined))
+        if (css) span.setAttribute('style', css)
+        span.textContent = seg.text
+        p.append(span)
+      }
+      if (!p.firstChild) p.append(doc.createElement('br'))
+      return p
+    })
+    el.replaceChildren(...paragraphs)
   }
 
   /**

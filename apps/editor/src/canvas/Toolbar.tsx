@@ -9,6 +9,7 @@ import {
   useState,
 } from 'react'
 import { type Tool, useConnectionState, useServices, useUi } from '../state/app.ts'
+import { toggleHand } from '../ui/shortcuts.ts'
 import { insertImages } from './insert.ts'
 import s from './toolbar.module.css'
 
@@ -90,7 +91,7 @@ export function Toolbar() {
         }
         data-locked={(active && toolLocked && LOCKABLE.has(def.tool)) || undefined}
         tabIndex={active ? 0 : -1}
-        onClick={() => setTool(def.tool)}
+        onClick={() => (def.tool === 'hand' ? toggleHand() : setTool(def.tool))}
       >
         <def.Icon size={20} strokeWidth={1.75} aria-hidden />
       </IconButton>

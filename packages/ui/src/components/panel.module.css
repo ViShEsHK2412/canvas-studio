@@ -63,8 +63,7 @@
   .toggle:focus-visible svg {
     visibility: visible;
   }
-  .toggle:focus-visible,
-  .addHeader:focus-visible {
+  .toggle:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
@@ -78,22 +77,57 @@
   .section[data-empty] .heading {
     height: 32px;
   }
+  /* The empty header, its Reset and the + share one 32px row. The header button's ::after covers
+     the whole row, so a click anywhere adds; Reset sits above it. */
+  .emptyRow {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+  }
+  .emptyRow > button {
+    position: relative;
+    z-index: 1;
+  }
   .addHeader {
-    justify-content: space-between;
-    padding-right: 3px;
     color: var(--fg-muted);
   }
-  .addHeader svg {
-    color: var(--fg-icon);
+  .addHeader::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-6);
+  }
+  .addHeader:focus-visible {
+    outline: none;
+  }
+  .addHeader:focus-visible::after {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   .addHeader:disabled {
+    color: var(--fg-faint);
+  }
+  /* Same 20px lane and 14px glyph as a small IconButton + in a non-empty header. */
+  .addIcon {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    color: var(--fg-icon);
+    pointer-events: none;
+    transition: color var(--dur-hover) var(--ease);
+  }
+  .emptyRow:has(.addHeader:disabled) .addIcon {
     color: var(--fg-faint);
   }
   @media (hover: hover) and (pointer: fine) {
     .toggle:hover,
     .toggle:hover svg,
     .addHeader:hover:not(:disabled),
-    .addHeader:hover:not(:disabled) svg {
+    .emptyRow:has(.addHeader:hover:not(:disabled)) .addIcon {
       color: var(--fg);
       visibility: visible;
     }

@@ -214,23 +214,33 @@ export const Effect = z.discriminatedUnion('type', [
 ])
 export type Effect = z.infer<typeof Effect>
 
-/** Basic type style for a whole text node (per-range runs come with rich text editing). */
+// Letters and digits in any script (CSS identifiers allow them); no brackets, colons or ;.
+const FontFamily = z.string().regex(/^[\p{L}\p{M}\p{N}_\s,'"-]{1,120}$/u)
+const FontSize = finite.min(1).max(1000)
+const FontWeight = z.number().int().min(1).max(1000)
+const LetterSpacing = finite.min(-1).max(5)
+const Decoration = z.enum(['none', 'underline', 'strike'])
+
+/** The type style of a whole text node; `text.runs` override parts of it per range. */
 export const Font = z.strictObject({
-  family: z
-    .string()
-    // Letters and digits in any script (CSS identifiers allow them); no brackets, colons or ;.
-    .regex(/^[\p{L}\p{M}\p{N}_\s,'"-]{1,120}$/u)
-    .optional(),
-  size: finite.min(1).max(1000).optional(),
-  weight: z.number().int().min(1).max(1000).optional(),
+  family: FontFamily.optional(),
+  size: FontSize.optional(),
+  weight: FontWeight.optional(),
   /** px when > 4, otherwise a multiplier. */
   lineHeight: finite.min(0).max(1000).optional(),
   /** em */
-  letterSpacing: finite.min(-1).max(5).optional(),
+  letterSpacing: LetterSpacing.optional(),
   align: z.enum(['left', 'center', 'right', 'justify']).optional(),
+  /**
+   * Where the text sits in a box taller than it (fixed height): Figma "Align top / middle /
+   * bottom", open-pencil `textAlignVertical`, Penpot vertical-align. Default top.
+   */
+  verticalAlign: z.enum(['top', 'middle', 'bottom']).optional(),
+  /** px between paragraphs (lines split by a newline): Figma / open-pencil `paragraphSpacing`. */
+  paragraphSpacing: finite.min(0).max(1000).optional(),
   italic: z.boolean().optional(),
   case: z.enum(['none', 'upper', 'lower', 'title']).optional(),
-  decoration: z.enum(['none', 'underline', 'strike']).optional(),
+  decoration: Decoration.optional(),
   /** Truncate after this many lines (with an ellipsis). */
   maxLines: z.number().int().min(1).max(1000).optional(),
   /** Vertical trim: cut the box to cap height / baseline (`text-box`). */
@@ -238,11 +248,28 @@ export const Font = z.strictObject({
 })
 export type Font = z.infer<typeof Font>
 
+/**
+ * The style of a range of characters: what Figma, open-pencil (`StyleRun`) and Penpot style per
+ * range from the panel. Keys left out use the node's `font` (and its fills for `color`).
+ */
+export const RunStyle = z.strictObject({
+  family: FontFamily.optional(),
+  size: FontSize.optional(),
+  weight: FontWeight.optional(),
+  italic: z.boolean().optional(),
+  /** em */
+  letterSpacing: LetterSpacing.optional(),
+  decoration: Decoration.optional(),
+  /** A solid text colour for the range (the node's fills paint the rest). */
+  color: Color.optional(),
+})
+export type RunStyle = z.infer<typeof RunStyle>
+
 export const TextRun = z.strictObject({
   /** Offsets are UTF-16 code units. */
   start: z.number().int().min(0),
   length: z.number().int().min(0),
-  style: z.record(z.string(), z.union([z.string(), z.number()])),
+  style: RunStyle,
 })
 
 /** Largest image the asset store accepts (bytes). */
@@ -264,9 +291,12 @@ export const ImageContent = z.strictObject({
 })
 export type ImageContent = z.infer<typeof ImageContent>
 
+/** Most style runs one text layer can hold. */
+export const MAX_TEXT_RUNS = 10_000
+
 export const TextContent = z.strictObject({
   characters: z.string().max(100_000),
-  runs: z.array(TextRun).max(10_000).default([]),
+  runs: z.array(TextRun).max(MAX_TEXT_RUNS).default([]),
 })
 
 /** Props that ops may set. Structural fields (id, type, parentId, children) are excluded. */
@@ -277,6 +307,12 @@ export const NodeProps = z.strictObject({
   x: coord,
   y: coord,
   rotation: finite,
+  /**
+   * Mirror the layer inside its own box (Figma Flip horizontal / vertical, Shift+H / Shift+V;
+   * open-pencil `flipX`/`flipY`). The box keeps its place; rotation turns the mirrored box.
+   */
+  flipX: z.boolean(),
+  flipY: z.boolean(),
   width: Sizing,
   height: Sizing,
   layout: Layout,

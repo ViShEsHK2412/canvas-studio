@@ -39,6 +39,10 @@ export interface OverlayState {
   /** Auto-layout insertion bar (world points) and the container it drops into (2d). */
   dropBar: [Vec, Vec] | null
   dropTarget: Box | null
+  /** Spacing bands of a selected auto-layout frame (world quads); the active one is stronger. */
+  bands: { quad: Vec[]; active: boolean }[]
+  /** The active band's name and value, by the band. */
+  bandChip: { text: string; at: Vec } | null
 }
 
 export const EMPTY_OVERLAY: OverlayState = {
@@ -55,6 +59,8 @@ export const EMPTY_OVERLAY: OverlayState = {
   marquee: null,
   dropBar: null,
   dropTarget: null,
+  bands: [],
+  bandChip: null,
 }
 
 /** A world box in screen space. */
@@ -361,6 +367,19 @@ export function drawOverlay(
     ctx.fillText(ellipsize(ctx, frame.name, r.width), Math.round(r.x), Math.round(r.y - 5))
   }
 
+  // Spacing bands under the selection outline, in selection-blue tints (Scootch scrub bands; Figma
+  // shows its padding / gap handles in its selection colour too).
+  for (const band of state.bands) {
+    const [first, ...rest] = band.quad.map((p) => worldToScreen(camera, p))
+    if (!first) continue
+    ctx.beginPath()
+    ctx.moveTo(first.x, first.y)
+    for (const p of rest) ctx.lineTo(p.x, p.y)
+    ctx.closePath()
+    ctx.fillStyle = band.active ? 'rgb(13 153 255 / 32%)' : 'rgb(13 153 255 / 12%)'
+    ctx.fill()
+  }
+
   if (state.hoverParent) strokeBox(ctx, boxToScreen(camera, state.hoverParent), 0.25)
   if (state.hover) strokeBox(ctx, boxToScreen(camera, state.hover), 0.5)
   for (const box of state.selected) strokeBox(ctx, boxToScreen(camera, box), 1)
@@ -381,6 +400,10 @@ export function drawOverlay(
     }
   }
   drawGuides(ctx, camera, state, size)
+  if (state.bandChip) {
+    const at = worldToScreen(camera, state.bandChip.at)
+    chip(ctx, state.bandChip.text, at.x, at.y - 8, size, 'selection')
+  }
   if (state.dropTarget) strokeBox(ctx, boxToScreen(camera, state.dropTarget), 1)
   if (state.dropBar)
     bar(ctx, worldToScreen(camera, state.dropBar[0]), worldToScreen(camera, state.dropBar[1]))

@@ -1,0 +1,191 @@
+/* Font picker (Penpot font selector, Figma UI3): the 28px field and the DESIGN §9.11 list
+   surface, same tokens as @canvas/ui select.module.css. Rows are 28px; each name is set in its
+   own font. The popup only fades in and closes instantly; nothing moves. */
+@layer components {
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--row-gap);
+    min-width: 0;
+  }
+  .caption {
+    display: block;
+    height: 16px;
+    padding-left: 2px;
+    overflow: hidden;
+    color: var(--fg-muted);
+    font: 500 var(--text-11) / 16px var(--font-sans);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    height: var(--row-h);
+    padding: 0 2px 0 8px;
+    border-radius: var(--radius-6);
+    background: var(--fill-control);
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .field:focus-within {
+    background: var(--fill-hover);
+  }
+  .field:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .field[data-invalid] {
+    box-shadow: inset 0 -1px 0 var(--fg);
+  }
+  .field[data-readonly],
+  .field[data-readonly]:focus-within {
+    background: var(--fill-control);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .field:hover:not([data-readonly]) {
+      background: var(--fill-hover);
+    }
+  }
+  .input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg-2);
+    font: 500 var(--text-12) / 1 var(--font-sans);
+    outline: 0;
+    text-overflow: ellipsis;
+  }
+  .input::placeholder {
+    color: var(--fg-muted);
+  }
+  .trigger {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-inner);
+    background: transparent;
+    color: var(--fg-subtle);
+  }
+  .trigger:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .trigger:hover {
+      background: var(--fill-hover-2);
+      color: var(--fg);
+    }
+  }
+  .error {
+    margin: 0;
+    color: var(--fg);
+    font: 500 var(--text-11) / 16px var(--font-sans);
+  }
+
+  .positioner {
+    z-index: 60;
+    outline: 0;
+  }
+  .popup {
+    box-sizing: border-box;
+    width: max(var(--anchor-width), 240px);
+    max-width: 280px;
+    max-height: min(360px, var(--available-height));
+    padding: 4px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--radius-8);
+    background: var(--surface-1);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+    color: var(--fg-2);
+    outline: 0;
+    opacity: 1;
+    transition: opacity var(--dur-fade) var(--ease);
+  }
+  .popup[data-starting-style] {
+    opacity: 0;
+  }
+  .popup[data-ending-style] {
+    opacity: 0;
+    transition: none;
+  }
+  .list {
+    outline: 0;
+  }
+  .list[data-empty] {
+    display: none;
+  }
+  .empty:empty {
+    display: none;
+  }
+  .empty {
+    padding: 6px 8px;
+    color: var(--fg-muted);
+    font: 500 var(--text-12) / 16px var(--font-sans);
+  }
+  .group + .group {
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--divider);
+  }
+  .groupLabel {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px 0 32px;
+    color: var(--fg-muted);
+    font: 500 var(--text-11) / 16px var(--font-sans);
+    user-select: none;
+  }
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row-h);
+    padding: 0 8px;
+    border-radius: var(--radius-inner);
+    color: var(--fg-2);
+    white-space: nowrap;
+    outline: 0;
+    cursor: default;
+    user-select: none;
+  }
+  .item[data-highlighted] {
+    background: var(--fill-hover);
+    color: var(--fg);
+  }
+  .item[data-selected] {
+    color: var(--fg);
+  }
+  .check {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    color: var(--fg);
+    visibility: hidden;
+  }
+  .check[data-selected],
+  .item[data-selected] > .check {
+    visibility: visible;
+  }
+  /* 13px so the face is recognisable; one line, ellipsis, full name as the title. */
+  .preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-13, 13px);
+    line-height: 1.2;
+    text-overflow: ellipsis;
+  }
+}

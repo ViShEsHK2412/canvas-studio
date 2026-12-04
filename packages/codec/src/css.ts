@@ -5,6 +5,7 @@ import type {
   GradientPaint,
   Layout,
   Paint,
+  RunStyle,
   Sizing,
   Stroke,
 } from '@canvas/schema'
@@ -334,19 +335,81 @@ function fontCss(node: CanvasNode, css: Css) {
     css['text-decoration-line'] = f.decoration === 'strike' ? 'line-through' : 'underline'
   // Vertical trim (Chrome 133+, Safari 18.2+): cut the line box to cap height and baseline.
   if (f.trim) css['text-box'] = 'trim-both cap alphabetic'
+  if (f.paragraphSpacing) css['--cs-paragraph-spacing'] = px(f.paragraphSpacing)
   if (f.maxLines !== undefined) {
     // Truncate with an ellipsis. Set before `hidden` in cssFor, which still wins with display:none.
     css.display = '-webkit-box'
     css['-webkit-box-orient'] = 'vertical'
     css['-webkit-line-clamp'] = String(f.maxLines)
     css.overflow = 'hidden'
+  } else if (f.verticalAlign && f.verticalAlign !== 'top' && heightMode(node) !== 'hug') {
+    // Figma "Align middle / bottom" (open-pencil `textAlignVertical`, Penpot vertical-align: a
+    // flex column on the text box). Only a box taller than its text shows it; a hug height is
+    // always exactly the text. Max lines needs `-webkit-box`, so it wins over this.
+    css.display = 'flex'
+    css['flex-direction'] = 'column'
+    css['justify-content'] = f.verticalAlign === 'middle' ? 'center' : 'flex-end'
   }
 }
+
+/**
+ * Rules every text node needs, for the canvas frame page and for exports: one `<p>` per paragraph
+ * (the DOM Lexical edits, research 02 §6.1, so entering edit mode moves nothing), no margins, and
+ * Figma's paragraph spacing between paragraphs (`--cs-paragraph-spacing`, set by cssFor).
+ */
+export const TEXT_RULES =
+  '[data-text] > p { margin: 0; } [data-text] > p + p { margin-top: var(--cs-paragraph-spacing, 0px); }'
+
+/**
+ * CSS for one styled range of a text node (a `<span>` inside its paragraph). Keys the run leaves
+ * out inherit from the node. Same mapping as the node's own font (fontCss).
+ */
+export function runCss(style: RunStyle | undefined): Css {
+  const css: Css = {}
+  if (!style) return css
+  if (style.family) css['font-family'] = style.family
+  if (style.size !== undefined) css['font-size'] = px(style.size)
+  if (style.weight !== undefined) css['font-weight'] = String(style.weight)
+  if (style.italic !== undefined) css['font-style'] = style.italic ? 'italic' : 'normal'
+  if (style.letterSpacing !== undefined) css['letter-spacing'] = `${round(style.letterSpacing)}em`
+  if (style.decoration !== undefined)
+    css['text-decoration-line'] =
+      style.decoration === 'strike'
+        ? 'line-through'
+        : style.decoration === 'underline'
+          ? 'underline'
+          : 'none'
+  // Over gradient text (transparent colour, fills clipped to the glyphs) a coloured range paints
+  // its own glyphs on top.
+  if (style.color) css.color = style.color
+  return css
+}
+
+/** The height mode as `sizing` reads it: no mode with a value is fixed, nothing at all is hug. */
+const heightMode = (node: CanvasNode) =>
+  node.height?.mode ?? (node.height?.value !== undefined ? 'fixed' : 'hug')
 
 const CASE: Record<Exclude<NonNullable<Font['case']>, 'none'>, string> = {
   upper: 'uppercase',
   lower: 'lowercase',
   title: 'capitalize',
+}
+
+/**
+ * Rotation then flip, both from the box's top-left (origin `0 0`). A flip mirrors the layer inside
+ * its own box: `translate(100%) scale(-1, 1)` (open-pencil `svg/export.ts`: translate by the width,
+ * then scale -1; percentages are the element's own size, so Hug and Fill sizes work too). Composed
+ * after the rotation, so the rotated box stays where it is and its content is mirrored in it.
+ * Top-level frames never rotate, but they can flip.
+ */
+export function transformCss(node: CanvasNode, isRoot = false): string | undefined {
+  const parts: string[] = []
+  if (node.rotation && !isRoot) parts.push(`rotate(${round(-node.rotation)}deg)`)
+  if (node.flipX || node.flipY) {
+    parts.push(`translate(${node.flipX ? '100%' : '0'}, ${node.flipY ? '100%' : '0'})`)
+    parts.push(`scale(${node.flipX ? -1 : 1}, ${node.flipY ? -1 : 1})`)
+  }
+  return parts.length ? parts.join(' ') : undefined
 }
 
 /**
@@ -388,10 +451,11 @@ export function cssFor(node: CanvasNode, parent: CanvasNode | undefined, isRoot 
   if (shape) css['corner-shape'] = shape
   if (node.blend && node.blend !== 'normal') css['mix-blend-mode'] = node.blend
   if (node.opacity !== undefined && node.opacity < 1) css.opacity = String(round(node.opacity))
-  if (node.rotation && !isRoot) {
-    // Figma: positive = counter-clockwise around the node's top-left.
+  const transform = transformCss(node, isRoot)
+  if (transform) {
+    // Figma: positive rotation = counter-clockwise around the node's top-left.
     css['transform-origin'] = '0 0'
-    css.transform = `rotate(${round(-node.rotation)}deg)`
+    css.transform = transform
   }
   if (node.type === 'text') fontCss(node, css)
   // A hidden top-level frame still shows on the canvas (dimmed by the editor), like Figma.

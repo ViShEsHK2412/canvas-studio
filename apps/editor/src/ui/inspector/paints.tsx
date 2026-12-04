@@ -194,7 +194,12 @@ export function FillSection(p: SectionProps) {
     <ListSection
       title="Fill"
       addLabel="Add fill"
-      mixedNote="The selected layers differ. Press + to give them all one fill."
+      mixedNote={
+        // One text layer seen as several ranges (textStyle.ts): its characters differ in colour.
+        new Set(p.nodes.map((n) => n.id)).size === 1 && p.nodes.length > 1
+          ? 'The text has more than one color. Press + to give it one fill.'
+          : 'The selected layers differ. Press + to give them all one fill.'
+      }
       full={fullAt(p, 'fills', MAX_FILLS, 'fills')}
       disabled={p.disabled}
       mixed={list === 'mixed'}

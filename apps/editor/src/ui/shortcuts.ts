@@ -1,11 +1,27 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
+import { cameraActions } from '../canvas/cameraActions.ts'
 import { reorderOps } from '../canvas/dropTarget.ts'
 import { editLocked, firstChild, parentOf, sibling } from '../canvas/selection.ts'
+import { editable } from '../canvas/structure.ts'
 import { duplicateSelection, placeImages, requestPlainPaste } from '../clipboard/clipboard.ts'
-import { deleteNodes, reorderLayers, undoRedo } from '../state/actions.ts'
+import {
+  copyProperties,
+  deleteNodes,
+  flipSelection,
+  hasCopiedProperties,
+  pasteProperties,
+  reorderLayers,
+  toggleSelection,
+  undoRedo,
+  ungroupSelection,
+  wrapSelection,
+  zOrder,
+} from '../state/actions.ts'
 import { type Services, type Tool, useServices, useUi } from '../state/app.ts'
 import { announce } from './announce.tsx'
+import { ALIGN_NAMES, DISTRIBUTE_NAMES, runAlign, runDistribute } from './inspector/align.ts'
+import { shiftA } from './inspector/autoLayout.ts'
 import {
   chordMatches,
   inCanvas,
@@ -14,6 +30,7 @@ import {
   type KeyEventLike,
   parseChord,
 } from './keys.ts'
+import { hasTextSelected, TEXT_TOGGLES_READY, toggleSelectedText } from './textToggles.ts'
 
 export { isShortcutSurface, isTypingTarget }
 
@@ -23,7 +40,7 @@ export { isShortcutSurface, isTypingTarget }
  * runs the first command whose chord and focus rules match.
  */
 
-export type CommandGroup = 'Tools' | 'Edit' | 'Selection' | 'View' | 'Help'
+export type CommandGroup = 'Tools' | 'Edit' | 'Arrange' | 'Selection' | 'View' | 'Help'
 
 /**
  * Where the key works. Typing in a text field never triggers anything.
@@ -36,7 +53,8 @@ export type Scope = 'anywhere' | 'surface' | 'canvas'
 export interface CommandContext {
   services: Services
   pageId: string | null
-  event: KeyboardEvent
+  /** The key press; absent when the command runs from a menu or the command palette. */
+  event?: KeyboardEvent
   /** Resolves once a pending nudge is saved (undo must take back the right step). */
   flushed: Promise<void>
 }
@@ -61,6 +79,10 @@ export interface Command {
    * the native copy, cut and paste events, which carry the clipboard.
    */
   run?: (ctx: CommandContext) => unknown
+  /** Can it run now (menus and the palette grey it out / leave it out otherwise)? Default yes. */
+  when?: (services: Services) => boolean
+  /** Extra words the command palette matches ("z-order", "mirror"). */
+  keywords?: string
 }
 
 const tool =
@@ -69,6 +91,23 @@ const tool =
     if (services.store.gestureActive) return
     useUi.getState().setTool(t)
   }
+
+/** The tool in use before the hand: H again or Escape goes back to it (Excalidraw). */
+let beforeHand: Tool = 'select'
+useUi.subscribe((now, prev) => {
+  if (now.tool === 'hand' && prev.tool !== 'hand') beforeHand = prev.tool
+})
+
+/** Excalidraw `actionToggleHandTool`: the hand tool toggles; leaving it restores the last tool. */
+export function toggleHand(): void {
+  const ui = useUi.getState()
+  ui.setTool(ui.tool === 'hand' ? beforeHand : 'hand')
+}
+
+/** Something on the canvas that commands can change (not a page, not locked). */
+const hasEditable = (services: Services) =>
+  editable(getter(services), useUi.getState().selection).length > 0
+const hasSelection = () => useUi.getState().selection.length > 0
 
 const sel = () => useUi.getState()
 const getter = (services: Services) => (id: string) => services.store.get(id)
@@ -93,7 +132,9 @@ export const COMMANDS: readonly Command[] = [
     keys: ['KeyH'],
     scope: 'surface',
     repeat: false,
-    run: tool('hand'),
+    run: ({ services }) => {
+      if (!services.store.gestureActive) toggleHand()
+    },
   },
   {
     id: 'tool.frame',
@@ -264,6 +305,231 @@ export const COMMANDS: readonly Command[] = [
     scope: 'surface',
     duringGesture: true,
   },
+  // Align (Figma help "Adjust alignment…": Alt+A/D/W/S/H/V; Penpot shortcuts.cljs the same).
+  ...(
+    [
+      ['left', 'KeyA'],
+      ['right', 'KeyD'],
+      ['top', 'KeyW'],
+      ['bottom', 'KeyS'],
+      ['hcenter', 'KeyH'],
+      ['vcenter', 'KeyV'],
+    ] as const
+  ).map(
+    ([edge, key]): Command => ({
+      id: `align.${edge}`,
+      label: ALIGN_NAMES[edge],
+      group: 'Edit',
+      keys: [`Alt+${key}`],
+      scope: 'surface',
+      repeat: false,
+      run: ({ services, flushed }) => {
+        void flushed.then(() => runAlign(services, edge))
+      },
+    }),
+  ),
+  // Distribute (open-pencil commands/registry.ts: Alt+Shift+H / Alt+Shift+V off the Mac).
+  ...(
+    [
+      ['horizontal', 'KeyH'],
+      ['vertical', 'KeyV'],
+    ] as const
+  ).map(
+    ([axis, key]): Command => ({
+      id: `distribute.${axis}`,
+      label: DISTRIBUTE_NAMES[axis],
+      group: 'Edit',
+      keys: [`Alt+Shift+${key}`],
+      scope: 'surface',
+      repeat: false,
+      run: ({ services, flushed }) => {
+        void flushed.then(() => runDistribute(services, axis))
+      },
+    }),
+  ),
+  {
+    // Figma "Add auto layout" (Shift+A); open-pencil `selection.wrapInAutoLayout`. A short verb
+    // phrase (review 2g #8; Figma lists "Add auto layout" / "Remove auto layout"); what it does
+    // (wrap the selection, or toggle on one frame) is in the keywords the palette matches.
+    id: 'autoLayout',
+    label: 'Add or remove auto layout',
+    group: 'Edit',
+    keys: ['Shift+KeyA'],
+    scope: 'surface',
+    repeat: false,
+    keywords: 'wrap toggle frame',
+    run: ({ services }) => shiftA(services),
+  },
+  // Figma text shortcuts on selected text layers (break 2g L5). While typing, the text editor
+  // handles them itself (text/textEdit.ts); here they style whole layers.
+  ...(
+    [
+      ['bold', 'Bold', 'Mod+KeyB', 'weight strong'],
+      ['italic', 'Italic', 'Mod+KeyI', 'slant oblique'],
+      ['underline', 'Underline', 'Mod+KeyU', 'decoration'],
+      ['strike', 'Strikethrough', 'Mod+Shift+KeyX', 'decoration line through'],
+    ] as const
+  ).map(
+    ([kind, label, chord, keywords]): Command => ({
+      id: `text.${kind}`,
+      label,
+      group: 'Edit',
+      keys: [chord],
+      // A Ctrl chord: also while a panel button has focus (typing fields never see it).
+      scope: 'anywhere',
+      repeat: false,
+      keywords,
+      when: (services) => TEXT_TOGGLES_READY && hasTextSelected(services),
+      // No text layer selected (or not wired yet): the key stays with the browser.
+      run: ({ services }) =>
+        hasTextSelected(services) ? toggleSelectedText(services, kind) : false,
+    }),
+  ),
+
+  {
+    id: 'copyProperties',
+    label: 'Copy properties',
+    group: 'Edit',
+    keys: ['Mod+Alt+KeyC'],
+    scope: 'anywhere',
+    keywords: 'style look',
+    when: (services) => {
+      const id = sel().selectedId
+      return !!id && getter(services)(id)?.type !== 'page'
+    },
+    run: ({ services }) => copyProperties(services),
+  },
+  {
+    id: 'pasteProperties',
+    label: 'Paste properties',
+    group: 'Edit',
+    keys: ['Mod+Alt+KeyV'],
+    scope: 'anywhere',
+    keywords: 'style look apply',
+    when: (services) => hasCopiedProperties() && hasEditable(services),
+    run: ({ services }) => pasteProperties(services),
+  },
+
+  // Arrange (Figma Object menu; open-pencil `OBJECT_MENU`, tldraw context-menu groups)
+  {
+    id: 'bringForward',
+    label: 'Bring forward',
+    group: 'Arrange',
+    keys: ['Mod+BracketRight'],
+    scope: 'anywhere',
+    keywords: 'z-order layer up raise',
+    when: hasEditable,
+    run: ({ services }) => zOrder(services, 'forward'),
+  },
+  {
+    id: 'bringToFront',
+    label: 'Bring to front',
+    group: 'Arrange',
+    keys: ['Mod+Alt+BracketRight'],
+    scope: 'anywhere',
+    keywords: 'z-order layer top',
+    when: hasEditable,
+    run: ({ services }) => zOrder(services, 'front'),
+  },
+  {
+    id: 'sendBackward',
+    label: 'Send backward',
+    group: 'Arrange',
+    keys: ['Mod+BracketLeft'],
+    scope: 'anywhere',
+    keywords: 'z-order layer down lower',
+    when: hasEditable,
+    run: ({ services }) => zOrder(services, 'backward'),
+  },
+  {
+    id: 'sendToBack',
+    label: 'Send to back',
+    group: 'Arrange',
+    keys: ['Mod+Alt+BracketLeft'],
+    scope: 'anywhere',
+    keywords: 'z-order layer bottom',
+    when: hasEditable,
+    run: ({ services }) => zOrder(services, 'back'),
+  },
+  {
+    id: 'frameSelection',
+    label: 'Frame selection',
+    group: 'Arrange',
+    keys: ['Mod+Alt+KeyG'],
+    scope: 'anywhere',
+    keywords: 'wrap container',
+    when: hasEditable,
+    run: ({ services }) => wrapSelection(services, 'frame'),
+  },
+  {
+    id: 'group',
+    label: 'Group selection',
+    group: 'Arrange',
+    keys: ['Mod+KeyG'],
+    scope: 'anywhere',
+    keywords: 'wrap',
+    when: hasEditable,
+    run: ({ services }) => wrapSelection(services, 'group'),
+  },
+  {
+    id: 'ungroup',
+    label: 'Ungroup',
+    group: 'Arrange',
+    keys: ['Mod+Shift+KeyG'],
+    scope: 'anywhere',
+    keywords: 'unwrap remove frame',
+    when: (services) =>
+      editable(getter(services), sel().selection).some(
+        (id) => (getter(services)(id)?.children.length ?? 0) > 0,
+      ),
+    run: ({ services }) => ungroupSelection(services),
+  },
+  {
+    id: 'flipHorizontal',
+    label: 'Flip horizontal',
+    group: 'Arrange',
+    keys: ['Shift+KeyH'],
+    scope: 'surface',
+    keywords: 'mirror',
+    when: hasEditable,
+    run: ({ services }) => flipSelection(services, 'horizontal'),
+  },
+  {
+    id: 'flipVertical',
+    label: 'Flip vertical',
+    group: 'Arrange',
+    keys: ['Shift+KeyV'],
+    scope: 'surface',
+    keywords: 'mirror',
+    when: hasEditable,
+    run: ({ services }) => flipSelection(services, 'vertical'),
+  },
+  {
+    id: 'toggleHidden',
+    label: 'Show / hide',
+    group: 'Arrange',
+    keys: ['Mod+Shift+KeyH'],
+    scope: 'anywhere',
+    keywords: 'visibility visible eye',
+    when: hasSelection,
+    // The layers tree handles this key itself for its focused row.
+    run: ({ services, event }) => {
+      if (event?.defaultPrevented) return
+      toggleSelection(services, 'hidden')
+    },
+  },
+  {
+    id: 'toggleLocked',
+    label: 'Lock / unlock',
+    group: 'Arrange',
+    keys: ['Mod+Shift+KeyL'],
+    scope: 'anywhere',
+    when: hasSelection,
+    run: ({ services, event }) => {
+      if (event?.defaultPrevented) return
+      toggleSelection(services, 'locked')
+    },
+  },
 
   // Selection (FEEL.md §3)
   {
@@ -314,6 +580,10 @@ export const COMMANDS: readonly Command[] = [
     group: 'Selection',
     keys: ['Shift+Enter', 'Shift+NumpadEnter'],
     scope: 'surface',
+    when: (services) => {
+      const id = sel().selectedId
+      return !!id && !!parentOf(getter(services), id)
+    },
     run: ({ services }) => toParent(services),
   },
   {
@@ -326,7 +596,8 @@ export const COMMANDS: readonly Command[] = [
     run: ({ services }) => {
       const ui = sel()
       if ((ui.tool !== 'select' || ui.toolLocked) && !services.store.gestureActive) {
-        ui.setTool('select')
+        // Excalidraw: Escape leaves the hand tool for the tool used before it.
+        ui.setTool(ui.tool === 'hand' ? beforeHand : 'select')
         // Escape also ends a tool lock (Q).
         if (ui.toolLocked) {
           ui.setToolLocked(false)
@@ -362,6 +633,8 @@ export const COMMANDS: readonly Command[] = [
     keys: ['Mod+Equal', 'Equal'],
     scope: 'anywhere',
     external: true,
+    // The canvas handles the keys; the palette runs it from here.
+    run: ({ services }) => cameraActions(services).zoomIn(),
   },
   {
     id: 'zoomOut',
@@ -370,6 +643,8 @@ export const COMMANDS: readonly Command[] = [
     keys: ['Mod+Minus', 'Minus'],
     scope: 'anywhere',
     external: true,
+    // The canvas handles the keys; the palette runs it from here.
+    run: ({ services }) => cameraActions(services).zoomOut(),
   },
   {
     id: 'zoom100',
@@ -378,6 +653,8 @@ export const COMMANDS: readonly Command[] = [
     keys: ['Shift+Digit0', 'Mod+Digit0'],
     scope: 'surface',
     external: true,
+    // The canvas handles the keys; the palette runs it from here.
+    run: ({ services }) => cameraActions(services).zoomTo100(),
   },
   {
     id: 'fitAll',
@@ -386,6 +663,8 @@ export const COMMANDS: readonly Command[] = [
     keys: ['Shift+Digit1'],
     scope: 'surface',
     external: true,
+    // The canvas handles the keys; the palette runs it from here.
+    run: ({ services }) => cameraActions(services).fitAll(),
   },
   {
     id: 'fitSelection',
@@ -394,9 +673,22 @@ export const COMMANDS: readonly Command[] = [
     keys: ['Shift+Digit2'],
     scope: 'surface',
     external: true,
+    // The canvas handles the keys; the palette runs it from here.
+    when: hasSelection,
+    run: ({ services }) => cameraActions(services).fitSelection(),
   },
 
   // Help
+  {
+    id: 'palette',
+    label: 'Search commands and layers',
+    group: 'Help',
+    keys: ['Mod+KeyK', 'Mod+Slash'],
+    // Figma Actions (Ctrl+K / Ctrl+/), doop CommandPalette.
+    scope: 'anywhere',
+    repeat: false,
+    run: () => useCommandPalette.getState().setOpen(true),
+  },
   {
     id: 'shortcuts',
     label: 'Keyboard shortcuts',
@@ -533,6 +825,20 @@ export function matchShortcut(e: KeyEventLike): ShortcutAction | null {
   return { nudge: { dx: x * step, dy: y * step } }
 }
 
+/** The command palette (Ctrl+K / Ctrl+/). */
+export const useCommandPalette = create<{ open: boolean; setOpen: (open: boolean) => void }>(
+  (set) => ({ open: false, setOpen: (open) => set({ open }) }),
+)
+
+/** Run a command from a menu or the palette (no key press): flushes a pending nudge first. */
+export function runCommand(services: Services, id: string): void {
+  const command = COMMANDS.find((c) => c.id === id)
+  if (!command?.run || services.store.gestureActive) return
+  if (command.when && !command.when(services)) return
+  const flushed = services.nudge.flush()
+  command.run({ services, pageId: useUi.getState().pageId, flushed })
+}
+
 /** The keyboard shortcuts dialog (cheat sheet). */
 export const useShortcutsHelp = create<{ open: boolean; setOpen: (open: boolean) => void }>(
   (set) => ({ open: false, setOpen: (open) => set({ open }) }),
@@ -576,8 +882,9 @@ export function useShortcuts(pageId: string | null) {
     const queue = { reorders: Promise.resolve() }
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing) return
-      // A modal dialog owns the keyboard (it closes itself on Escape).
+      // A modal dialog owns the keyboard (it closes itself on Escape); so does an open menu.
       if (document.querySelector('dialog[open]')) return
+      if ((e.target as Element | null)?.closest?.('[role="menu"], [role="dialog"]')) return
       const action = matchShortcut(e)
       if (!action) return
       if (typeof action === 'object')

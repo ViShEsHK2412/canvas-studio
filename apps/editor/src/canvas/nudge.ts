@@ -1,8 +1,7 @@
-import { rotate } from '@canvas/geometry'
 import type { Op } from '@canvas/schema'
 import { describeFailure, type Services, useUi } from '../state/app.ts'
 import { gestureLabel, placeable } from './gestures.ts'
-import { parentAngle } from './measure.ts'
+import { type Linear, parentLinear, toLinear } from './measure.ts'
 
 /** FEEL.md §4: a run of nudges becomes one undo step after this pause (open-pencil NUDGE_COMMIT_DELAY). */
 export const NUDGE_COMMIT_MS = 300
@@ -15,7 +14,7 @@ export class Nudger {
   private readonly services: Services
   private run: {
     ids: string[]
-    starts: Map<string, { x: number; y: number; angle: number }>
+    starts: Map<string, { x: number; y: number; space: Linear }>
     dx: number
     dy: number
     ops: Op[]
@@ -43,11 +42,11 @@ export class Nudger {
       this.run.ids.every((id, i) => id === selection[i])
     if (!same) {
       this.flush()
-      const starts = new Map<string, { x: number; y: number; angle: number }>()
+      const starts = new Map<string, { x: number; y: number; space: Linear }>()
       for (const id of selection) {
         const node = store.get(id)
         if (node)
-          starts.set(id, { x: node.x ?? 0, y: node.y ?? 0, angle: parentAngle(store, node) })
+          starts.set(id, { x: node.x ?? 0, y: node.y ?? 0, space: parentLinear(store, node) })
       }
       this.run = { ids: selection, starts, dx: 0, dy: 0, ops: [] }
     }
@@ -55,8 +54,8 @@ export class Nudger {
     run.dx += dx
     run.dy += dy
     run.ops = [...run.starts].map(([id, s]) => {
-      // Screen-direction nudge, converted into the parent's (possibly rotated) space.
-      const d = rotate({ x: run.dx, y: run.dy }, -s.angle)
+      // Screen-direction nudge, converted into the parent's (possibly rotated or mirrored) space.
+      const d = toLinear(s.space, { x: run.dx, y: run.dy })
       return {
         op: 'update' as const,
         id,

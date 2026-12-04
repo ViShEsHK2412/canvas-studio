@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { useUi } from '../state/app.ts'
 import { matchesFilter } from './ShortcutsDialog.tsx'
-import { COMMANDS, matchShortcut, notePointerFocus } from './shortcuts.ts'
+import { COMMANDS, matchShortcut, notePointerFocus, toggleHand } from './shortcuts.ts'
 
 const key = (code: string, target: EventTarget | null, extra: Partial<KeyboardEvent> = {}) =>
   matchShortcut({
@@ -59,5 +60,44 @@ describe('shortcut sheet filter', () => {
     expect(matchesFilter(command('undo'), 'ctrl d')).toBe(false)
     expect(matchesFilter(command('undo'), 'ctrl')).toBe(true)
     expect(matchesFilter(command('undo'), '')).toBe(true)
+  })
+})
+
+describe('Phase 2g keys (Figma)', () => {
+  it('z-order, frame / group / ungroup, flip, hide / lock, copy / paste properties, palette', () => {
+    const ctrl = { ctrlKey: true }
+    expect(key('BracketRight', null, ctrl)).toBe('bringForward')
+    expect(key('BracketRight', null, { ctrlKey: true, altKey: true })).toBe('bringToFront')
+    expect(key('BracketLeft', null, ctrl)).toBe('sendBackward')
+    expect(key('BracketLeft', null, { ctrlKey: true, altKey: true })).toBe('sendToBack')
+    expect(key('KeyG', null, { ctrlKey: true, altKey: true })).toBe('frameSelection')
+    expect(key('KeyG', null, ctrl)).toBe('group')
+    expect(key('KeyG', null, { ctrlKey: true, shiftKey: true })).toBe('ungroup')
+    expect(key('KeyH', null, { shiftKey: true })).toBe('flipHorizontal')
+    expect(key('KeyV', null, { shiftKey: true })).toBe('flipVertical')
+    expect(key('KeyH', null)).toBe('tool.hand')
+    expect(key('KeyH', null, { ctrlKey: true, shiftKey: true })).toBe('toggleHidden')
+    expect(key('KeyL', null, { ctrlKey: true, shiftKey: true })).toBe('toggleLocked')
+    expect(key('KeyV', null, { ctrlKey: true, altKey: true })).toBe('pasteProperties')
+    expect(key('KeyK', null, ctrl)).toBe('palette')
+  })
+  it('no two commands share a chord', () => {
+    const seen = new Map<string, string>()
+    for (const c of COMMANDS)
+      for (const k of c.keys) {
+        expect(seen.get(k), `${k} is used by ${seen.get(k)} and ${c.id}`).toBeUndefined()
+        seen.set(k, c.id)
+      }
+  })
+})
+
+describe('hand tool (Excalidraw)', () => {
+  it('H again goes back to the tool used before the hand', () => {
+    useUi.getState().setTool('rect')
+    toggleHand()
+    expect(useUi.getState().tool).toBe('hand')
+    toggleHand()
+    expect(useUi.getState().tool).toBe('rect')
+    useUi.getState().setTool('select')
   })
 })

@@ -149,15 +149,25 @@ export function IconButton({
  */
 export function FieldsRow({
   columns = 2,
+  lane = true,
   children,
 }: {
   columns?: number
   /** @deprecated Every row has the trailing lane now. */
   trailing?: boolean
+  /**
+   * The 28px trailing lane panel rows keep for a row action. False inside a popover, where no row
+   * has one, so fields end on the same right edge as the controls above them (review 2g #9).
+   */
+  lane?: boolean
   children: ReactNode
 }) {
   return (
-    <div className={s.fields} style={{ '--cols': columns } as CSSProperties}>
+    <div
+      className={s.fields}
+      data-lane={lane ? undefined : 'none'}
+      style={{ '--cols': columns } as CSSProperties}
+    >
       {children}
     </div>
   )

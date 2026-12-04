@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { CanvasNode, FORMAT_VERSION, FormatError, migrate, Op, stableStringify } from './index.ts'
+import {
+  CanvasNode,
+  dropInvalidRuns,
+  FORMAT_VERSION,
+  FormatError,
+  FrameFile,
+  migrate,
+  Op,
+  stableStringify,
+} from './index.ts'
 
 describe('CanvasNode', () => {
   it('accepts a minimal node and rejects unknown or invalid fields', () => {
@@ -37,6 +46,93 @@ describe('migrate', () => {
     expect(() => migrate({ formatVersion: '1' })).toThrow(FormatError)
     expect(() => migrate([])).toThrow(FormatError)
     expect(() => migrate(null)).toThrow(FormatError)
+  })
+})
+
+describe('migrate v1 → v2 (text run styles)', () => {
+  const page = 'p1'
+  const frame = { id: 'f1', type: 'frame', name: 'F', parentId: page, children: ['t1'] }
+  const textNode = (runs: unknown[]) => ({
+    id: 't1',
+    type: 'text',
+    name: 'T',
+    parentId: 'f1',
+    children: [],
+    font: { size: 20 },
+    text: { characters: 'Bold italic red spaced', runs },
+  })
+  const v1 = (runs: unknown[]) => ({
+    formatVersion: 1,
+    frameId: 'f1',
+    nodes: [frame, textNode(runs)],
+  })
+
+  it('maps the pre-2g CSS-style keys to RunStyle and loads the frame intact', () => {
+    const file = FrameFile.parse(
+      migrate(
+        v1([
+          { start: 0, length: 4, style: { fontWeight: 700 } },
+          { start: 5, length: 6, style: { fontStyle: 'italic', fontFamily: 'Inter' } },
+          { start: 12, length: 3, style: { color: '#ff0000', textDecoration: 'line-through' } },
+          { start: 16, length: 6, style: { letterSpacing: '2px', fontSize: '24px' } },
+          { start: 0, length: 4, style: { fontWeight: 'bold', textDecoration: 'underline' } },
+        ]),
+      ),
+    )
+    expect(file.formatVersion).toBe(2)
+    expect(file.nodes).toHaveLength(2)
+    expect(file.nodes[1]?.text?.runs).toEqual([
+      { start: 0, length: 4, style: { weight: 700 } },
+      { start: 5, length: 6, style: { italic: true, family: 'Inter' } },
+      { start: 12, length: 3, style: { color: '#ff0000', decoration: 'strike' } },
+      // px letter spacing becomes em of the run's size
+      { start: 16, length: 6, style: { letterSpacing: 2 / 24, size: 24 } },
+      { start: 0, length: 4, style: { weight: 700, decoration: 'underline' } },
+    ])
+  })
+
+  it('drops unknown keys and invalid values, and runs left with no style', () => {
+    const file = FrameFile.parse(
+      migrate(
+        v1([
+          { start: 0, length: 4, style: { fontWeight: 700, lineHeight: 2, textCase: 'upper' } },
+          { start: 5, length: 6, style: { lineHeight: 1.5 } },
+          { start: 12, length: 3, style: { color: 'url(x)', fontWeight: 5000 } },
+          { start: 16, length: 6, style: { weight: 300 } },
+        ]),
+      ),
+    )
+    expect(file.nodes[1]?.text?.runs).toEqual([
+      { start: 0, length: 4, style: { weight: 700 } },
+      { start: 16, length: 6, style: { weight: 300 } },
+    ])
+  })
+
+  it('leaves canvas files (pages only) unchanged apart from the version', () => {
+    const pageNode = { id: 'p1', type: 'page', name: 'P', parentId: null, children: [] }
+    expect(migrate({ formatVersion: 1, pages: [pageNode] })).toEqual({
+      formatVersion: 2,
+      pages: [pageNode],
+    })
+  })
+
+  it('dropInvalidRuns removes only the bad run of a current-version file', () => {
+    const data = {
+      formatVersion: FORMAT_VERSION,
+      frameId: 'f1',
+      nodes: [
+        frame,
+        textNode([
+          { start: 0, length: 4, style: { weight: 700 } },
+          { start: 5, length: 6, style: { fontWeight: 700 } },
+        ]),
+      ],
+    }
+    const { data: repaired, dropped } = dropInvalidRuns(data)
+    expect(dropped).toEqual(['node t1: dropped text run 1 (invalid style)'])
+    expect(FrameFile.parse(repaired).nodes[1]?.text?.runs).toEqual([
+      { start: 0, length: 4, style: { weight: 700 } },
+    ])
   })
 })
 
@@ -258,6 +354,12 @@ describe('phase 2e props', () => {
     bad({ constraints: { h: 'left', v: 'top', z: 'x' } })
   })
 
+  it('flip H / V are booleans (open-pencil flipX / flipY)', () => {
+    ok({ flipX: true, flipY: false })
+    bad({ flipX: 1 })
+    bad({ flipY: 'yes' })
+  })
+
   it('font: case, decoration, max lines, trim', () => {
     ok({ font: { case: 'title', decoration: 'strike', maxLines: 3, trim: true } })
     bad({ font: { case: 'small-caps' } })
@@ -266,6 +368,27 @@ describe('phase 2e props', () => {
     bad({ font: { maxLines: 1.5 } })
     bad({ font: { maxLines: 1001 } })
     bad({ font: { trim: 'yes' } })
+  })
+
+  it('font: vertical align and paragraph spacing (Figma / open-pencil)', () => {
+    ok({ font: { verticalAlign: 'middle', paragraphSpacing: 12 } })
+    ok({ font: { verticalAlign: 'bottom', paragraphSpacing: 0 } })
+    bad({ font: { verticalAlign: 'center' } })
+    bad({ font: { paragraphSpacing: -1 } })
+    bad({ font: { paragraphSpacing: 1001 } })
+  })
+
+  it('text runs: a strict, CSS-safe style per range', () => {
+    const run = (style: object) => ({
+      text: { characters: 'abcd', runs: [{ start: 0, length: 2, style }] },
+    })
+    ok(run({ weight: 700, italic: true, size: 24, family: 'Inter', color: '#f00' }))
+    ok(run({ letterSpacing: 0.1, decoration: 'underline' }))
+    bad(run({ fontWeight: 700 }))
+    bad(run({ color: 'url(x)' }))
+    bad(run({ family: 'Inter; color: red' }))
+    bad(run({ italic: 'yes' }))
+    bad(run({ size: 0 }))
   })
 
   it('documents without any of the new props are still valid', () => {

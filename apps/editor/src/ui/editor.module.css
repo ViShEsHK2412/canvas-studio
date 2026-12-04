@@ -99,7 +99,8 @@
     min-height: 0;
     display: grid;
     place-items: center;
-    overflow: hidden;
+    /* clip: never a scroll container (a text caret in a frame would scroll it; canvas.module.css). */
+    overflow: clip;
     background: var(--bg-canvas);
   }
   .canvas > * {
