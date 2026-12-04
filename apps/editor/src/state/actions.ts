@@ -58,15 +58,22 @@ export function duplicateFrame(services: Services, id: string) {
   })
 }
 
-export function deleteNode(services: Services, id: string) {
-  if (!ensureOnline(services)) return
-  const name = services.store.get(id)?.name ?? 'layer'
+export function deleteNodes(services: Services, ids: readonly string[]) {
+  if (ids.length === 0 || !ensureOnline(services)) return
+  const name =
+    ids.length === 1
+      ? (services.store.get(ids[0] as string)?.name ?? 'layer')
+      : `${ids.length} layers`
   void exclusive('node.delete', async () => {
-    await services.connection.run('node.delete', { ids: [id] })
+    await services.connection.run('node.delete', { ids: [...ids] })
     const ui = useUi.getState()
-    if (ui.selectedId === id) ui.select(null)
-    ui.toast({ level: 'info', message: `Deleted “${name}”. Press Ctrl+Z to undo.` })
+    ui.setSelection(ui.selection.filter((id) => !ids.includes(id) && services.store.get(id)))
+    ui.toast({ level: 'info', message: `Deleted ${name}. Press Ctrl+Z to undo.` })
   })
+}
+
+export function deleteNode(services: Services, id: string) {
+  deleteNodes(services, [id])
 }
 
 export function undoRedo(services: Services, which: 'undo' | 'redo') {

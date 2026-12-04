@@ -1,4 +1,15 @@
-import type { Rect, Vec } from '@canvas/geometry'
+import type { GapGuide, Guide } from '@canvas/geometry'
+import {
+  type Box,
+  type Handle,
+  type Rect,
+  type SnapTarget,
+  toLocal,
+  type Vec,
+} from '@canvas/geometry'
+import type { Op } from '@canvas/schema'
+
+export type { Handle }
 
 /** FEEL.md §2: a press becomes a drag after 3 px. */
 export const DRAG_THRESHOLD = 3
@@ -6,10 +17,10 @@ export const DRAG_THRESHOLD = 3
 export const HANDLE_DRAWN = 8
 export const HANDLE_HIT = 14
 export const EDGE_HIT = 8
+/** An edge handle needs this much side length (FEEL.md §2). */
+export const EDGE_MIN = 40
 /** Frame names sit above the frame in a 20 px band (screen space). */
 export const TITLE_HEIGHT = 20
-
-export type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
 export const HANDLE_CURSOR: Record<Handle, string> = {
   nw: 'nwse-resize',
@@ -26,12 +37,13 @@ export const HANDLE_CURSOR: Record<Handle, string> = {
  * FEEL.md §2: which handles a selection shows at its on-screen size.
  *   < 8 px   none (the whole thing is the move target)
  *   < 24 px  corners only, grabbed from outside so the body stays movable
+ *   < 40 px  corners only (edge bands would cover too much of the body)
  *   else     corners + edges
  */
 export function handleVisibility(rect: Rect): 'none' | 'corners' | 'all' {
   const smallest = Math.min(rect.width, rect.height)
   if (smallest < 8) return 'none'
-  if (smallest < 24) return 'corners'
+  if (smallest < 40) return 'corners'
   return 'all'
 }
 
@@ -52,17 +64,20 @@ export function hitHandle(rect: Rect, p: Vec): Handle | null {
   for (const [handle, cx, cy] of corners) {
     if (!near(p.x, cx, corner) || !near(p.y, cy, corner)) continue
     // Small selections: corners only catch the pointer outside the shape.
-    if (show === 'corners' && !outside) continue
+    if (Math.min(w, h) < 24 && !outside) continue
     return handle
   }
-  if (show === 'corners') return null
+  // Edge bands per axis: the left/right bands need 40px of width, top/bottom 40px of height,
+  // so a one-line text keeps its left/right handles.
+  const ew = w >= EDGE_MIN
+  const ns = h >= EDGE_MIN
   const band = EDGE_HIT / 2
   const insideX = p.x > x + corner && p.x < x + w - corner
   const insideY = p.y > y + corner && p.y < y + h - corner
-  if (insideX && near(p.y, y, band)) return 'n'
-  if (insideX && near(p.y, y + h, band)) return 's'
-  if (insideY && near(p.x, x, band)) return 'w'
-  if (insideY && near(p.x, x + w, band)) return 'e'
+  if (ns && insideX && near(p.y, y, band)) return 'n'
+  if (ns && insideX && near(p.y, y + h, band)) return 's'
+  if (ew && insideY && near(p.x, x, band)) return 'w'
+  if (ew && insideY && near(p.x, x + w, band)) return 'e'
   return null
 }
 
@@ -90,30 +105,146 @@ export function resizeRect(start: Rect, handle: Handle, dx: number, dy: number):
 /** FEEL.md §4: positions are rounded to whole pixels by default (pixel grid snapping). */
 export const round = (v: number) => Math.round(v)
 
+/** FEEL.md §5: just outside a corner rotates (Figma). */
+export const ROTATE_HIT = 16
+
+/** What the pointer is over on a selection box (screen space; the box may be rotated). */
+export type BoxHit = { kind: 'handle'; handle: Handle } | { kind: 'rotate' } | null
+
+export function hitBox(box: Box, p: Vec, rotatable: boolean): BoxHit {
+  const rect = { x: 0, y: 0, width: box.width, height: box.height }
+  const local = toLocal(box, p)
+  const handle = hitHandle(rect, local)
+  if (handle) return { kind: 'handle', handle }
+  if (!rotatable || handleVisibility(rect) === 'none') return null
+  const outside = local.x < 0 || local.x > box.width || local.y < 0 || local.y > box.height
+  if (!outside) return null
+  const reach = HANDLE_HIT / 2 + ROTATE_HIT
+  for (const [cx, cy] of [
+    [0, 0],
+    [box.width, 0],
+    [box.width, box.height],
+    [0, box.height],
+  ] as const) {
+    if (Math.abs(local.x - cx) <= reach && Math.abs(local.y - cy) <= reach)
+      return { kind: 'rotate' }
+  }
+  return null
+}
+
+const HANDLE_ANGLE: Record<Handle, number> = {
+  e: 0,
+  se: 45,
+  s: 90,
+  sw: 135,
+  w: 180,
+  nw: 225,
+  n: 270,
+  ne: 315,
+}
+const CURSORS = ['ew-resize', 'nwse-resize', 'ns-resize', 'nesw-resize']
+
+/** Resize cursor for a handle on a box rotated by `angle` (radians). */
+export function handleCursor(handle: Handle, angle: number): string {
+  const deg = HANDLE_ANGLE[handle] + (angle * 180) / Math.PI
+  const step = ((Math.round(deg / 45) % 4) + 4) % 4
+  return CURSORS[step] as string
+}
+
+/** A curved-arrow rotate cursor (monochrome, readable on any design). */
+export const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M6 15a7 7 0 1 0 2-8" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/><path d="M6 15a7 7 0 1 0 2-8" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M4 4v5h5" fill="none" stroke="#000" stroke-width="4" stroke-linejoin="round"/><path d="M4 4v5h5" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>',
+)}") 12 12, crosshair`
+
+/** One node at the start of a gesture. Positions are in its parent's space; `world` is its bounds. */
+export interface NodeStart {
+  id: string
+  name: string
+  x: number
+  y: number
+  width: number
+  height: number
+  /** Own visual rotation relative to the parent (radians). */
+  angle: number
+  /** Sum of ancestor rotations (radians). */
+  parentAngle: number
+  world: Rect
+  box: Box
+  flow: boolean
+  text: boolean
+}
+
+/** What a press will do once it becomes a drag, or on release without dragging. */
+export type Press =
+  | { kind: 'handle'; handle: Handle }
+  | { kind: 'rotate' }
+  /** Drag moves the selection; a click without dragging selects `click`. */
+  | { kind: 'node'; click: readonly string[] }
+  /** Drag draws a marquee over the page (scope null) or inside a frame; a click selects `click`. */
+  | { kind: 'marquee'; scope: string | null; click: readonly string[] }
+
 /**
- * Canvas pointer state machine (frames only in Phase 1; element editing arrives in Phase 2).
+ * Canvas pointer state machine (PLAN 2a/2b).
  *
- *            down on handle / frame / empty          move ≥ 3px
- *   idle ─────────────────────────────────▶ pressed ─────────────▶ resizing | moving | (empty: none)
- *    ▲  space / middle button ─▶ panning      │ up (no drag): select / deselect
- *    └────────── up / Escape / lost capture ──┘
+ *            down: handle / corner / node / empty                    move ≥ 3px
+ *   idle ───────────────────────────────────────────▶ pressed ───────────────▶ resizing | rotating | moving | marquee
+ *    ▲   space / middle button ─▶ panning                │ up without dragging: click selection
+ *    └──────────── up (commit) / Escape / blur / lost capture (cancel) ───────┘
  */
 export type Drag =
   | { kind: 'idle' }
+  /** `start` is the screen press point (drag threshold); `origin` the same point in world space. */
   | {
       kind: 'pressed'
       pointerId: number
       start: Vec
-      frameId: string | null
-      handle: Handle | null
+      origin: Vec
+      press: Press
+      additive: boolean
     }
   | { kind: 'panning'; pointerId: number; last: Vec }
-  | { kind: 'moving'; pointerId: number; frameId: string; start: Vec; startRect: Rect }
+  | {
+      kind: 'moving'
+      pointerId: number
+      start: Vec
+      origin: Vec
+      nodes: NodeStart[]
+      union: Rect
+      targets: SnapTarget[]
+      centersOnly: boolean
+      ops: Op[]
+      guides: Guide[]
+      gaps: GapGuide[]
+    }
   | {
       kind: 'resizing'
       pointerId: number
-      frameId: string
-      handle: Handle
       start: Vec
-      startRect: Rect
+      origin: Vec
+      handle: Handle
+      nodes: NodeStart[]
+      union: Rect
+      targets: SnapTarget[]
+      ops: Op[]
+      guides: Guide[]
+    }
+  | {
+      kind: 'rotating'
+      pointerId: number
+      start: Vec
+      origin: Vec
+      node: NodeStart
+      center: Vec
+      ops: Op[]
+      degrees: number
+    }
+  | {
+      kind: 'marquee'
+      pointerId: number
+      start: Vec
+      origin: Vec
+      current: Vec
+      scope: string | null
+      base: readonly string[]
+      additive: boolean
     }

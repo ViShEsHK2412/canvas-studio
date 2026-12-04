@@ -13,7 +13,14 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 const server = spawn(
   process.execPath,
-  ['--watch-path=apps/server/src', '--watch-path=packages', 'apps/server/src/main.ts'],
+  [
+    // Only what the server imports, so editor-only edits (ui, geometry, codec) never restart it.
+    '--watch-path=apps/server/src',
+    '--watch-path=packages/schema/src',
+    '--watch-path=packages/ops/src',
+    '--watch-path=packages/commands/src',
+    'apps/server/src/main.ts',
+  ],
   {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],

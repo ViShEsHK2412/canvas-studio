@@ -1,3 +1,5 @@
 export * from './camera.ts'
 export * from './lod.ts'
+export * from './snap.ts'
+export * from './transform.ts'
 export * from './wheel.ts'

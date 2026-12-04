@@ -3,6 +3,8 @@ import type { ToastItem } from '@canvas/ui'
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { CameraStore } from '../canvas/cameraStore.ts'
+import { FrameRegistry } from '../canvas/measure.ts'
+import { Nudger } from '../canvas/nudge.ts'
 import type { ConnectionState } from './connection.machine.ts'
 import { CommandFailed, Connection, type Notice } from './connection.ts'
 import { DocStore } from './docStore.ts'
@@ -10,12 +12,16 @@ import { DocStore } from './docStore.ts'
 /** Editor-only UI state (not part of the document). */
 interface UiState {
   pageId: string | null
+  /** Selected node ids, in selection order. */
+  selection: readonly string[]
+  /** The primary selection (last selected), for single-node UI. */
   selectedId: string | null
   toasts: ToastItem[]
   /** Name of the create/delete action in flight; buttons show busy and ignore repeats. */
   busy: string | null
   setBusy: (name: string | null) => void
   select: (id: string | null) => void
+  setSelection: (ids: readonly string[]) => void
   setPage: (id: string | null) => void
   toast: (notice: Notice) => void
   dismiss: (id: string) => void
@@ -27,12 +33,19 @@ const MAX_TOASTS = 4
 
 export const useUi = create<UiState>((set, get) => ({
   pageId: null,
+  selection: [],
   selectedId: null,
   toasts: [],
   busy: null,
   setBusy: (busy) => set({ busy }),
-  select: (id) => set({ selectedId: id }),
-  setPage: (id) => set({ pageId: id, selectedId: null }),
+  select: (id) => set({ selection: id ? [id] : [], selectedId: id }),
+  setSelection: (ids) => {
+    const unique = [...new Set(ids)]
+    const current = get().selection
+    if (unique.length === current.length && unique.every((id, i) => id === current[i])) return
+    set({ selection: unique, selectedId: unique.at(-1) ?? null })
+  },
+  setPage: (id) => set({ pageId: id, selection: [], selectedId: null }),
   toast: (notice) => {
     const id = `t${++toastSeq}`
     // Identical messages replace each other instead of stacking.
@@ -50,12 +63,29 @@ export interface Services {
   camera: CameraStore
   /** The canvas viewport size in CSS px, kept current by the canvas. */
   viewport: { width: number; height: number }
+  /** Live frames' renderers, for hit-testing and measuring inside frames. */
+  frames: FrameRegistry
+  /** Arrow-key nudges (one undo step per run). */
+  nudge: Nudger
 }
 
 export function createServices(): Services {
   const store = new DocStore()
   const connection = new Connection(store, (notice) => useUi.getState().toast(notice))
-  return { store, connection, camera: new CameraStore(), viewport: { width: 0, height: 0 } }
+  return withNudger({
+    store,
+    connection,
+    camera: new CameraStore(),
+    viewport: { width: 0, height: 0 },
+    frames: new FrameRegistry(),
+    nudge: null as unknown as Nudger,
+  })
+}
+
+/** The nudger needs the finished services object. */
+export function withNudger(services: Services): Services {
+  services.nudge = new Nudger(services)
+  return services
 }
 
 /** Zoom as a whole percentage, for the zoom readout. */

@@ -220,17 +220,22 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 ### Phase 2 — Direct editing · L
 **Goal:** Figma-like hands-on editing. Built in order:
 
+**2a–2c ✅ done (2026-12-04).** Reviewed with better-interface (15 findings) and a break attack (14 findings); all HIGH/MEDIUM fixed with tests except where noted. Reports: [docs/reviews/phase-2abc-interface.md](docs/reviews/phase-2abc-interface.md), [docs/reviews/phase-2abc-break.md](docs/reviews/phase-2abc-break.md).
+
 **2a. Selection & overlay**
-- [ ] Overlay captures all pointer input; iframes get `pointer-events: none`.
-- [ ] Hit-test by calling into the frame directly (`contentDocument.elementsFromPoint`) + Figma selection rules over the tree (click = top-level in frame, double-click enters, Ctrl+click deep select, Shift multi; marquee = touch inside frames) *(rules from open-pencil `hitTestSelectable`, MIT)*.
-- [ ] Rects measured on demand, cached per frame revision; one ResizeObserver per frame root; Flatbush index per frame for marquee/snapping.
+- [x] Overlay captures all pointer input; iframes get `pointer-events: none`; one gesture at a time (other pointers ignored).
+- [x] Hit-test by calling into the frame (`contentDocument.elementFromPoint`, only for live frames) + Figma rules (`apps/editor/src/canvas/selection.ts`): click = topmost child, stays at the selection's depth, a selected top-level frame never captures its children, double-click enters, Ctrl+click deep, Shift toggles, locked/hidden (incl. ancestors) skipped. Marquee: page (frames with children must be enclosed) or inside an unselected frame's empty area (touch); Alt = enclose only.
+- [x] Hover = click, auto-layout parent at 25%; Enter / Shift+Enter / Esc (parent, then clear) / Tab, Shift+Tab (no wrap, so focus can leave) / Ctrl+A; selection announced in a status region; canvas in the Tab order with a focus ring.
+- [~] Rects are measured on demand from the frame DOM each overlay frame (pending patches flushed first). Per-revision cache, per-frame ResizeObserver and a Flatbush index are **deferred until needed** (2,000 children: hover ~1 ms, marquee 9–20 ms).
 
 **2b. Transform**
-- [ ] Move/resize/rotate with handles; Shift aspect / 15° rotation; Alt from center; multi-selection box. Resizing a Hug/Fill axis → Fixed; dragging a text side → fixed width + auto height; Ctrl ignores constraints when resizing a frame.
-- [ ] Rounding: floats rounded to 0.01 on commit; pixel-grid snapping on by default.
+- [x] Move / resize / rotate with handles, including rotated nodes and rotated parents (own axes); rotate from just outside the corners; Shift = aspect / 15° / axis lock; Alt = from centre; multi-selection union box (resize only when nothing involved is rotated). Dragged Hug/Fill axis → Fixed; text e/w drag → fixed width + auto height. Gestures follow the camera if you zoom mid-drag.
+- [x] Live values on the pixel grid, commits rounded to 0.01; size / position / angle chip; arrow nudges 1 / 10 as one undo step (300 ms or before any other command).
+- [ ] Deferred: Ctrl ignores constraints (no constraints yet), flipX/flipY on crossing (no flip props yet), Alt-drag duplicate, auto-layout children move by reordering (2d).
 
-**2c. Snapping & measurement** (`packages/geometry`)
-- [ ] 8 screen-px threshold; edges, centers, equal-spacing (tldraw-style); only visible siblings; Ctrl disables while moving; Alt-hover red measurement lines.
+**2c. Snapping & measurement** (`packages/geometry/src/snap.ts`)
+- [x] 6 screen-px threshold (FEEL §4); siblings + parent box + parent padding box (top tier) or other top-level frames, culled to the viewport + 1 screen, cap 300; edges, centres, equal gaps (tldraw's two kinds); resize snaps only the dragged edges; rotated boxes snap by centre; Ctrl disables. Guides and Alt-hover measurements drawn as two-line strokes so they read on light and dark designs.
+- [ ] Known gaps (Low): no snapping after a resize flips past the opposite edge; a change touching more than 5,000 layers is refused by the server's per-change op limit.
 
 **2d. Auto-layout drag & drop**
 - [ ] Live sibling reflow (FLIP-animated), insertion bar when moving between containers, wrap midpoint rules, Ctrl-drag = absolute ("ignore auto layout").
@@ -238,6 +243,7 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 **2e. Panels**
 - [ ] Layers panel: Headless Tree + virtualized rows, rename, drag reorder, hide/lock, selection sync; fast at 10k nodes.
 - [ ] Properties panel v1: auto-layout (direction, gap incl. auto, padding, 3×3 alignment, wrap, clip); sizing Fixed/Hug/Fill + min/max; X/Y, rotation, constraints; **appearance** (multiple fills incl. linear/radial/angular, multiple strokes with per-side width, inside/center/outside, dash); radius per corner; corner smoothing; opacity, blend; effects (drop/inner shadow, layer/background blur); text (local fonts via `queryLocalFonts`, weight, size, line height, letter spacing, align, case, decoration, resizing, max lines, vertical trim `text-box`); `tag` (semantic element).
+- [ ] Keyboard path for editing a multi-selection (resize/position several layers from the panel; interface review 2a–2c, H5).
 - [ ] Mixed values across multi-selection; scrub with pointer capture (pointer lock optional); math in inputs (`Mixed+10`); one undo step per scrub via gesture transactions.
 - [ ] Color: OKLCH picker (culori) + EyeDropper API.
 

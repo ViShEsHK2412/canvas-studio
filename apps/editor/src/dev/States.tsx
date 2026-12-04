@@ -1,7 +1,9 @@
 import { type CanvasNode, FORMAT_VERSION, type ServerMessage } from '@canvas/schema'
 import { useMemo, useSyncExternalStore } from 'react'
 import { CameraStore } from '../canvas/cameraStore.ts'
-import { type Services, ServicesContext, useUi } from '../state/app.ts'
+import { FrameRegistry } from '../canvas/measure.ts'
+import type { Nudger } from '../canvas/nudge.ts'
+import { type Services, ServicesContext, useUi, withNudger } from '../state/app.ts'
 import type { ConnectionState } from '../state/connection.machine.ts'
 import { Connection } from '../state/connection.ts'
 import { DocStore } from '../state/docStore.ts'
@@ -159,7 +161,14 @@ function buildServices(fixture: Fixture): Services {
   }
   const connection = new Connection(store, () => {})
   connection.state = fixture.connection
-  return { store, connection, camera: new CameraStore(), viewport: { width: 0, height: 0 } }
+  return withNudger({
+    store,
+    connection,
+    camera: new CameraStore(),
+    viewport: { width: 0, height: 0 },
+    frames: new FrameRegistry(),
+    nudge: null as unknown as Nudger,
+  })
 }
 
 const subscribeUrl = (l: () => void) => {
@@ -180,6 +189,7 @@ export default function States() {
     useUi.setState({
       pageId: fixture.pages?.length ? 'page0' : null,
       selectedId: fixture.selected === 'first-frame' ? 'p0f0' : null,
+      selection: fixture.selected === 'first-frame' ? ['p0f0'] : [],
       toasts: (fixture.toasts ?? []).map((t, i) => ({ id: `fx${i}`, ...t })),
     })
     return s

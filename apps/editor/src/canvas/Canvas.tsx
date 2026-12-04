@@ -1,5 +1,6 @@
-import { frameSize } from '@canvas/codec'
+import { frameSize, isAutoLayout } from '@canvas/codec'
 import {
+  type Box,
   type Camera,
   computeLod,
   createWheelSteps,
@@ -7,24 +8,57 @@ import {
   EMPTY_LOD,
   fitRect,
   type LodState,
+  measureBetween,
   pan,
+  type Rect,
   rasterScale,
   rectToScreen,
+  round2,
+  SNAP_THRESHOLD_PX,
   screenToWorld,
+  snapRect,
   tierOf,
   unionRects,
   type Vec,
+  visibleWorld,
+  worldToScreen,
   zoomAt,
 } from '@canvas/geometry'
-import type { CanvasNode } from '@canvas/schema'
+import type { CanvasNode, Op } from '@canvas/schema'
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { describeFailure, useNode, useServices, useUi } from '../state/app.ts'
 import { isShortcutSurface, isTypingTarget } from '../ui/shortcuts.ts'
+import { typeName } from '../ui/typeName.ts'
 import { cameraActions, FIT_PADDING, frameRect, pageFrames } from './cameraActions.ts'
 import s from './canvas.module.css'
 import { FRAME_SRCDOC, FrameRenderer } from './frameRenderer.ts'
-import { DRAG_THRESHOLD, type Drag, HANDLE_CURSOR, hitHandle, resizeRect } from './interaction.ts'
-import { drawOverlay, titleBand } from './overlay.ts'
+import {
+  boundsOf,
+  centerOf,
+  gestureLabel,
+  marqueeHits,
+  movable,
+  moveOps,
+  nodeStart,
+  resizeOps,
+  rotatable,
+  rotateOps,
+  selectionBox,
+  snapTargets,
+  topmost,
+} from './gestures.ts'
+import {
+  type BoxHit,
+  DRAG_THRESHOLD,
+  type Drag,
+  handleCursor,
+  hitBox,
+  type NodeStart,
+  ROTATE_CURSOR,
+} from './interaction.ts'
+import { deepestAt, isTopLevel, measureNode, parentAngle } from './measure.ts'
+import { boxToScreen, drawOverlay, EMPTY_OVERLAY, type OverlayState, titleBand } from './overlay.ts'
+import { lockedDeep, type PickMode, pathTo, pick, toggle } from './selection.ts'
 
 /** FEEL.md §2: hover comes back this long after the camera stops. */
 const HOVER_RESUME_MS = 64
@@ -32,14 +66,32 @@ const HOVER_RESUME_MS = 64
 const inside = (r: { x: number; y: number; width: number; height: number }, p: Vec) =>
   p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
 
+interface Mods {
+  shift: boolean
+  alt: boolean
+  ctrl: boolean
+}
+const modsOf = (e: {
+  shiftKey: boolean
+  altKey: boolean
+  ctrlKey: boolean
+  metaKey: boolean
+}): Mods => ({
+  shift: e.shiftKey,
+  alt: e.altKey,
+  ctrl: e.ctrlKey || e.metaKey,
+})
+
 /**
  * The infinite canvas: camera, frames (live iframes or placeholders), and a screen-space overlay
- * for frame names and selection. Camera moves style the world element directly; React only
- * re-renders when the set of frames or their detail level changes.
+ * for names, hover, selection, handles, snap guides and measurements. Camera moves style the world
+ * element directly; React only re-renders when the set of frames or their detail level changes.
+ * Every pointer event lands on the viewport (iframes ignore the pointer); hit-testing calls into
+ * the frames' documents (PLAN 2a).
  */
 export function Canvas({ pageId }: { pageId: string | null }) {
   const services = useServices()
-  const { camera } = services
+  const { camera, store } = services
   const page = useNode(pageId)
   const frameIds = page?.children ?? []
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -50,10 +102,13 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   lodRef.current = lod
   const hover = useRef<string | null>(null)
   const pointer = useRef<Vec | null>(null)
+  const mods = useRef<Mods>({ shift: false, alt: false, ctrl: false })
   const drag = useRef<Drag>({ kind: 'idle' })
+  const before = useRef(new Map<string, CanvasNode>())
   const space = useRef(false)
   const scheduleRef = useRef<() => void>(() => {})
   const cancelRef = useRef<() => void>(() => {})
+  const updateRef = useRef<() => void>(() => {})
 
   // ---- camera → DOM (no React) ----
   useEffect(() => {
@@ -104,26 +159,84 @@ export function Canvas({ pageId }: { pageId: string | null }) {
           : { x: size.width / 2, y: size.height / 2, zoom: 1 },
       )
     }
-    return () => camera.remember(pageId)
+    return () => {
+      services.nudge.flush()
+      camera.remember(pageId)
+    }
   }, [pageId, camera])
 
-  /** Topmost frame under a screen point: frame bodies first, then name bands (as wide as the name). */
-  const frameAt = (p: Vec): string | null => {
+  const world = (p: Vec) => screenToWorld(camera.camera, p)
+  const get = (id: string) => store.get(id)
+
+  /** Topmost frame under a screen point: bodies first, then name bands (as wide as the name). */
+  const frameAt = (p: Vec): { id: string; body: boolean } | null => {
     const frames = pageFrames(services, pageId)
     for (let i = frames.length - 1; i >= 0; i--) {
       const f = frames[i] as CanvasNode
-      if (inside(rectToScreen(camera.camera, frameRect(f)), p)) return f.id
+      if (inside(rectToScreen(camera.camera, frameRect(f)), p)) return { id: f.id, body: true }
     }
     for (let i = frames.length - 1; i >= 0; i--) {
       const f = frames[i] as CanvasNode
       const band = titleBand(rectToScreen(camera.camera, frameRect(f)), f.name)
-      if (band && inside(band, p)) return f.id
+      if (band && inside(band, p)) return { id: f.id, body: false }
     }
     return null
   }
 
+  /** What a click at `p` would select (FEEL.md §3: hover equals click). */
+  const candidateAt = (
+    p: Vec,
+    mode: PickMode,
+  ): { id: string | null; frameId: string | null; emptyFrameArea: boolean } => {
+    const hit = frameAt(p)
+    if (!hit) return { id: null, frameId: null, emptyFrameArea: false }
+    const frame = get(hit.id)
+    // Name band, or a frame showing only its placeholder (parked / far away): the frame itself.
+    if (!hit.body || !lodRef.current.live.has(hit.id))
+      return { id: frame && !frame.locked ? hit.id : null, frameId: hit.id, emptyFrameArea: false }
+    services.frames.flushAll()
+    const deepest = deepestAt(store, services.frames, hit.id, world(p))
+    const path = pathTo(get, hit.id, deepest)
+    const selection = useUi.getState().selection
+    const id = pick(get, path.length ? path : [hit.id], selection, mode)
+    return { id, frameId: hit.id, emptyFrameArea: path.length <= 1 }
+  }
+
+  /** Can the current selection be resized / rotated by hand? */
+  const selectionTools = (ids: readonly string[]) => {
+    if (ids.length === 0) return { resize: false, rotate: false }
+    if (ids.length === 1) {
+      const node = get(ids[0] as string)
+      return {
+        resize: !!node && !lockedDeep(get, node.id),
+        rotate: rotatable(services, ids[0] as string),
+      }
+    }
+    const resize = ids.every((id) => {
+      const m = measureNode(store, services.frames, id)
+      const node = get(id)
+      return (
+        movable(services, id) &&
+        !!m &&
+        m.box.angle === 0 &&
+        !!node &&
+        parentAngle(store, node) === 0
+      )
+    })
+    return { resize, rotate: false }
+  }
+
+  /** The selection box in screen space and what's under the pointer on it. */
+  const selectionHit = (p: Vec): BoxHit => {
+    const ids = useUi.getState().selection
+    const tools = selectionTools(ids)
+    if (!tools.resize) return null
+    const box = selectionBox(services, ids)
+    return box ? hitBox(boxToScreen(camera.camera, box), p, tools.rotate) : null
+  }
+
   // ---- level of detail + overlay, recomputed after camera / document / selection changes ----
-  // frameAt reads only refs and stable services; it is recreated each render on purpose.
+  // The helpers above read only refs and stable services; they are recreated each render on purpose.
   // biome-ignore lint/correctness/useExhaustiveDependencies: see above
   useEffect(() => {
     let raf = 0
@@ -145,17 +258,12 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         lodRef.current = next
         setLod(next)
       }
-      const d = drag.current
       drawOverlay(
         overlay,
         size,
         camera.camera,
         frames.map((f) => ({ id: f.id, name: f.name, rect: frameRect(f) })),
-        {
-          selectedId: useUi.getState().selectedId,
-          hoverId: d.kind === 'idle' && !camera.moving ? hover.current : null,
-          showHandles: d.kind !== 'moving' && d.kind !== 'panning',
-        },
+        overlayState(),
       )
     }
     const schedule = () => {
@@ -164,18 +272,29 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     // Hover is stale while the camera moves; recompute it shortly after the camera stops.
     const onCamera = () => {
       schedule()
+      // A camera move mid-gesture moves the world under a still pointer: re-run the gesture.
+      const kind = drag.current.kind
+      if (kind === 'moving' || kind === 'resizing' || kind === 'rotating' || kind === 'marquee')
+        updateRef.current()
       if (hoverTimer) clearTimeout(hoverTimer)
       hoverTimer = setTimeout(() => {
         hoverTimer = null
         if (pointer.current && drag.current.kind === 'idle')
-          hover.current = frameAt(pointer.current)
+          hover.current = candidateAt(pointer.current, mods.current.ctrl ? 'deep' : 'click').id
         schedule()
       }, HOVER_RESUME_MS)
     }
     scheduleRef.current = schedule
     schedule()
     const offCamera = camera.subscribe(onCamera)
-    const offDoc = services.store.subscribe(schedule)
+    const offDoc = store.subscribe(() => {
+      // Layers deleted elsewhere leave the selection.
+      const ids = useUi.getState().selection
+      if (ids.some((id) => !store.get(id)))
+        useUi.getState().setSelection(ids.filter((id) => store.get(id)))
+      if (hover.current && !store.get(hover.current)) hover.current = null
+      schedule()
+    })
     const offUi = useUi.subscribe(schedule)
     return () => {
       if (raf) cancelAnimationFrame(raf)
@@ -185,6 +304,79 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       offUi()
     }
   }, [camera, services, pageId])
+
+  /** Everything the overlay draws this frame. */
+  const overlayState = (): OverlayState => {
+    services.frames.flushAll()
+    const d = drag.current
+    const ids = useUi.getState().selection
+    const measured = ids
+      .map((id) => measureNode(store, services.frames, id))
+      .filter((m) => m !== null)
+    const box = selectionBox(services, ids)
+    const tools = selectionTools(ids)
+    const state: OverlayState = {
+      ...EMPTY_OVERLAY,
+      selectedFrames: new Set(ids.filter((id) => isTopLevel(store, get(id)))),
+      selected: measured.map((m) => m.box),
+      handles: box,
+      showHandles:
+        tools.resize && (d.kind === 'idle' || d.kind === 'pressed' || d.kind === 'resizing'),
+    }
+    if (box) state.chip = chipText(d, box)
+    if (d.kind === 'moving' || d.kind === 'resizing') {
+      state.guides = d.guides
+      if (d.kind === 'moving') state.gaps = d.gaps
+    }
+    if (d.kind === 'marquee') {
+      const s0 = worldToScreen(camera.camera, d.origin)
+      state.marquee = {
+        x: Math.min(s0.x, d.current.x),
+        y: Math.min(s0.y, d.current.y),
+        width: Math.abs(d.current.x - s0.x),
+        height: Math.abs(d.current.y - s0.y),
+      }
+    }
+    const idle = d.kind === 'idle' && !camera.moving
+    const hoverId = idle && hover.current && !ids.includes(hover.current) ? hover.current : null
+    if (hoverId) {
+      const hm = measureNode(store, services.frames, hoverId)
+      if (hm) {
+        state.hover = hm.box
+        const parent = get(get(hoverId)?.parentId ?? '')
+        if (parent && parent.type !== 'page' && isAutoLayout(parent))
+          state.hoverParent = measureNode(store, services.frames, parent.id)?.box ?? null
+      }
+    }
+    // Alt: distances from the selection to the hovered node, or to its parent (FEEL.md §4).
+    if (idle && mods.current.alt && ids.length > 0) {
+      const sel = boundsOf(services, ids)
+      const primary = get(ids.at(-1) as string)
+      const targetId =
+        hoverId ??
+        (primary?.parentId && get(primary.parentId)?.type !== 'page' ? primary.parentId : null)
+      const target = targetId ? measureNode(store, services.frames, targetId)?.bounds : null
+      if (sel && target) {
+        state.measures = measureBetween(sel, target)
+        state.hover = hoverId
+          ? state.hover
+          : (measureNode(store, services.frames, targetId as string)?.box ?? null)
+        state.hoverParent = null
+      }
+    }
+    return state
+  }
+
+  const chipText = (d: Drag, box: Box): string => {
+    if (d.kind === 'moving' && d.nodes.length > 0) {
+      const n = get((d.nodes[0] as NodeStart).id)
+      return d.nodes.length === 1
+        ? `${fmt(n?.x ?? 0)}, ${fmt(n?.y ?? 0)}`
+        : `${fmt(box.origin.x)}, ${fmt(box.origin.y)}`
+    }
+    if (d.kind === 'rotating') return `${fmt(d.degrees)}°`
+    return `${fmt(box.width)} × ${fmt(box.height)}`
+  }
 
   // ---- wheel: pan / zoom (FEEL.md §1, wheel model from open-pencil) ----
   useEffect(() => {
@@ -297,56 +489,208 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     return { x: e.clientX - box.left, y: e.clientY - box.top }
   }
 
-  const selectedHandleAt = (p: Vec) => {
-    const id = useUi.getState().selectedId
-    const node = id ? services.store.get(id) : undefined
-    if (node?.type !== 'frame' || node.parentId !== pageId) return null
-    const handle = hitHandle(rectToScreen(camera.camera, frameRect(node)), p)
-    return handle ? { id: node.id, handle } : null
+  const online = () => services.connection.state.kind === 'open'
+  const ui = () => useUi.getState()
+
+  /** Start a gesture on the nodes once the press has become a drag. Returns false if nothing can move. */
+  const startGesture = (d: Extract<Drag, { kind: 'pressed' }>): boolean => {
+    const ids = ui().selection
+    const view = visibleWorld(camera.camera, {
+      width: services.viewport.width,
+      height: services.viewport.height,
+    })
+    const snapshot = (list: readonly string[]) => {
+      before.current = new Map(
+        list.flatMap((id) => {
+          const n = get(id)
+          return n ? [[id, n] as const] : []
+        }),
+      )
+      return list.map((id) => nodeStart(services, id)).filter((n): n is NodeStart => n !== null)
+    }
+    if (d.press.kind === 'marquee') {
+      drag.current = {
+        kind: 'marquee',
+        pointerId: d.pointerId,
+        start: d.start,
+        origin: d.origin,
+        current: d.start,
+        scope: d.press.scope,
+        base: d.additive ? ids : [],
+        additive: d.additive,
+      }
+      return true
+    }
+    if (!online()) return false
+    if (d.press.kind === 'rotate') {
+      const [node] = snapshot(ids.slice(0, 1))
+      if (!node) return false
+      drag.current = {
+        kind: 'rotating',
+        pointerId: d.pointerId,
+        start: d.start,
+        origin: d.origin,
+        node,
+        center: centerOf(node),
+        ops: [],
+        degrees: -(node.angle * 180) / Math.PI,
+      }
+      return true
+    }
+    if (d.press.kind === 'handle') {
+      const list = topmost(services, ids).filter((id) => !get(id)?.locked)
+      const nodes = snapshot(list)
+      const union = unionRects(nodes.map((n) => n.world))
+      if (nodes.length === 0 || !union) return false
+      drag.current = {
+        kind: 'resizing',
+        pointerId: d.pointerId,
+        start: d.start,
+        origin: d.origin,
+        handle: d.press.handle,
+        nodes,
+        union,
+        targets: snapTargets(services, list, pageId, view),
+        ops: [],
+        guides: [],
+      }
+      return true
+    }
+    const list = topmost(services, ids).filter((id) => movable(services, id))
+    const nodes = snapshot(list)
+    const union = unionRects(nodes.map((n) => n.world))
+    if (nodes.length === 0 || !union) return false
+    drag.current = {
+      kind: 'moving',
+      pointerId: d.pointerId,
+      start: d.start,
+      origin: d.origin,
+      nodes,
+      union,
+      targets: snapTargets(services, list, pageId, view),
+      centersOnly: nodes.some((n) => n.parentAngle + n.angle !== 0),
+      ops: [],
+      guides: [],
+      gaps: [],
+    }
+    return true
   }
 
-  const online = () => services.connection.state.kind === 'open'
-
-  const finishGesture = (commit: boolean) => {
+  /** Recompute the gesture for the current pointer and modifiers (also when only a modifier changed). */
+  const updateGesture = () => {
     const d = drag.current
-    drag.current = { kind: 'idle' }
-    delete viewportRef.current?.dataset.panning
-    if (d.kind !== 'moving' && d.kind !== 'resizing') {
+    const p = pointer.current
+    if (!p) return
+    const m = mods.current
+    if (d.kind === 'marquee') {
+      d.current = p
+      const a = d.origin
+      const b = world(p)
+      const rect: Rect = {
+        x: Math.min(a.x, b.x),
+        y: Math.min(a.y, b.y),
+        width: Math.abs(b.x - a.x),
+        height: Math.abs(b.y - a.y),
+      }
+      const scope = d.scope ?? pageId
+      const hits = scope ? marqueeHits(services, scope, rect, m.alt) : []
+      ui().setSelection(
+        d.additive ? [...d.base, ...hits.filter((id) => !d.base.includes(id))] : hits,
+      )
       scheduleRef.current()
       return
     }
-    const node = services.store.get(d.frameId)
-    if (!commit || !node) {
-      services.store.clearPreview()
+    if (d.kind !== 'moving' && d.kind !== 'resizing' && d.kind !== 'rotating') return
+    if ([...before.current.keys()].some((id) => !get(id) && !store.hasPreview)) {
+      finishGesture(false) // deleted elsewhere mid-drag
       return
     }
-    const size = frameSize(node)
-    const set: Record<string, unknown> = { x: node.x ?? 0, y: node.y ?? 0 }
-    if (d.kind === 'resizing') {
-      set.width = { ...(node.width ?? {}), mode: 'fixed', value: size.width }
-      set.height = { ...(node.height ?? {}), mode: 'fixed', value: size.height }
+    const a = d.origin
+    const b = world(p)
+    const delta = { x: b.x - a.x, y: b.y - a.y }
+    const threshold = SNAP_THRESHOLD_PX / camera.camera.zoom
+    if (d.kind === 'moving') {
+      d.guides = []
+      d.gaps = []
+      const snap = m.ctrl
+        ? null
+        : (moving: Rect, lines: Parameters<typeof snapRect>[3]) => {
+            const res = snapRect(moving, d.targets, threshold, lines)
+            d.guides = res.guides
+            d.gaps = res.gaps
+            return { x: res.dx, y: res.dy }
+          }
+      d.ops = moveOps(d.nodes, d.union, delta, {
+        axisLock: m.shift,
+        snap,
+        centersOnly: d.centersOnly,
+      }).ops
+    } else if (d.kind === 'resizing') {
+      d.guides = []
+      const snap = m.ctrl
+        ? null
+        : (moving: Rect, lines: Parameters<typeof snapRect>[3]) => {
+            const res = snapRect(moving, d.targets, threshold, lines)
+            d.guides = res.guides
+            return { x: res.dx, y: res.dy }
+          }
+      d.ops = resizeOps(services, d.nodes, d.union, d.handle, delta, {
+        aspect: m.shift,
+        fromCenter: m.alt,
+        snap,
+      })
+    } else {
+      const r = rotateOps(d.node, d.center, a, b, m.shift)
+      d.ops = r.ops
+      d.degrees = r.degrees
     }
-    const unchanged =
-      set.x === d.startRect.x &&
-      set.y === d.startRect.y &&
-      (d.kind === 'moving' ||
-        (size.width === d.startRect.width && size.height === d.startRect.height))
-    if (unchanged) {
-      services.store.clearPreview()
+    if (!store.setPreview(d.ops)) finishGesture(false)
+    scheduleRef.current()
+  }
+  updateRef.current = updateGesture
+
+  /** Back to idle; arrow-key nudges are allowed again. */
+  const toIdle = () => {
+    drag.current = { kind: 'idle' }
+    services.nudge.pointerActive = false
+  }
+
+  const finishGesture = (commit: boolean) => {
+    const d = drag.current
+    toIdle()
+    delete viewportRef.current?.dataset.panning
+    if (d.kind !== 'moving' && d.kind !== 'resizing' && d.kind !== 'rotating') {
+      scheduleRef.current()
       return
     }
-    services.store.commitPending()
+    const ops = d.ops.map(rounded)
+    const changed = ops.some(
+      (op) =>
+        op.op === 'update' &&
+        Object.entries(op.set).some(
+          ([key, value]) =>
+            JSON.stringify(
+              (before.current.get(op.id) as Record<string, unknown> | undefined)?.[key],
+            ) !== JSON.stringify(value),
+        ),
+    )
+    if (!commit || !changed) {
+      store.clearPreview()
+      scheduleRef.current()
+      return
+    }
+    const verb = d.kind === 'moving' ? 'Move' : d.kind === 'resizing' ? 'Resize' : 'Rotate'
+    const names = d.kind === 'rotating' ? [d.node.name] : d.nodes.map((n) => n.name)
+    const label = gestureLabel(verb, names)
+    store.commitPending()
     services.connection
-      .run('node.update', {
-        id: d.frameId,
-        set,
-        label: d.kind === 'moving' ? `Move ${node.name}` : `Resize ${node.name}`,
-      })
-      .then(() => services.store.settlePending())
+      .run('document.apply', { ops, label })
+      .then(() => store.settlePending())
       .catch((error: unknown) => {
-        services.store.clearPreview()
-        useUi.getState().toast({ level: 'error', message: describeFailure(error) })
+        store.clearPreview()
+        ui().toast({ level: 'error', message: describeFailure(error) })
       })
+    scheduleRef.current()
   }
   cancelRef.current = () => {
     if (drag.current.kind !== 'idle') finishGesture(false)
@@ -359,37 +703,106 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   }
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    // One gesture at a time: a second pointer (finger, pen) is ignored until the first lets go.
+    if (drag.current.kind !== 'idle') {
+      e.preventDefault()
+      return
+    }
     const p = screenPoint(e)
     pointer.current = p
+    mods.current = modsOf(e)
     viewportRef.current?.focus({ preventScroll: true })
+    services.nudge.flush()
     if (e.button === 1 || (e.button === 0 && space.current)) {
       e.preventDefault()
       capture(e.currentTarget, e.pointerId)
       drag.current = { kind: 'panning', pointerId: e.pointerId, last: p }
+      e.currentTarget.style.cursor = '' // the grabbing cursor wins over handle cursors
       e.currentTarget.dataset.panning = 'true'
       return
     }
     if (e.button !== 0) return
     capture(e.currentTarget, e.pointerId)
-    const handle = selectedHandleAt(p)
-    drag.current = {
-      kind: 'pressed',
+    services.nudge.pointerActive = true
+    const m = mods.current
+    const base = {
+      kind: 'pressed' as const,
       pointerId: e.pointerId,
       start: p,
-      frameId: handle?.id ?? frameAt(p),
-      handle: handle?.handle ?? null,
+      origin: world(p),
+      additive: m.shift,
+    }
+    const selection = ui().selection
+    // 1. Handles and rotation corners of the current selection.
+    // Shift on a handle keeps the ratio (or snaps rotation); it never skips the handles.
+    const boxHit = selectionHit(p)
+    if (boxHit) {
+      drag.current = {
+        ...base,
+        press:
+          boxHit.kind === 'handle' ? { kind: 'handle', handle: boxHit.handle } : { kind: 'rotate' },
+      }
+      return
+    }
+    // 2. A node (Figma rules), or empty canvas.
+    const c = candidateAt(p, m.ctrl ? 'deep' : 'click')
+    if (!c.id) {
+      drag.current = {
+        ...base,
+        press: { kind: 'marquee', scope: null, click: m.shift ? selection : [] },
+      }
+      return
+    }
+    const frame = c.frameId ? get(c.frameId) : undefined
+    // The empty area of an unselected frame that has children starts a marquee inside it.
+    if (
+      !m.shift &&
+      c.id === c.frameId &&
+      c.emptyFrameArea &&
+      (frame?.children.length ?? 0) > 0 &&
+      !selection.includes(c.id)
+    ) {
+      drag.current = { ...base, press: { kind: 'marquee', scope: c.id, click: [c.id] } }
+      return
+    }
+    if (m.shift) {
+      // Shift: a click toggles; a drag adds it and moves everything selected.
+      const toggled = toggle(selection, c.id)
+      if (!selection.includes(c.id)) ui().setSelection([...selection, c.id])
+      drag.current = { ...base, press: { kind: 'node', click: toggled } }
+      return
+    }
+    if (selection.includes(c.id)) {
+      drag.current = { ...base, press: { kind: 'node', click: [c.id] } }
+      return
+    }
+    // Figma selects on press, so a drag moves what you pressed.
+    ui().setSelection([c.id])
+    drag.current = { ...base, press: { kind: 'node', click: [c.id] } }
+  }
+
+  const setCursor = (el: HTMLElement, p: Vec) => {
+    if (space.current) {
+      el.style.cursor = ''
+      return
+    }
+    const hit = selectionHit(p)
+    if (!hit) el.style.cursor = ''
+    else if (hit.kind === 'rotate') el.style.cursor = ROTATE_CURSOR
+    else {
+      const box = selectionBox(services, ui().selection)
+      el.style.cursor = handleCursor(hit.handle, box?.angle ?? 0)
     }
   }
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const p = screenPoint(e)
     pointer.current = p
+    mods.current = modsOf(e)
     const d = drag.current
     if (d.kind === 'idle') {
-      // The hand tool's cursor wins over handle cursors.
-      const handle = space.current ? null : selectedHandleAt(p)
-      e.currentTarget.style.cursor = handle ? HANDLE_CURSOR[handle.handle] : ''
-      const over = camera.moving ? null : frameAt(p)
+      setCursor(e.currentTarget, p)
+      const over = camera.moving ? null : candidateAt(p, mods.current.ctrl ? 'deep' : 'click').id
       if (over !== hover.current) {
         hover.current = over
         scheduleRef.current()
@@ -403,92 +816,67 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       return
     }
     if (d.kind === 'pressed') {
-      if (Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD || !d.frameId) return
-      const node = services.store.get(d.frameId)
-      if (!node || !online() || node.locked) return
-      useUi.getState().select(d.frameId)
-      drag.current = d.handle
-        ? {
-            kind: 'resizing',
-            pointerId: d.pointerId,
-            frameId: d.frameId,
-            handle: d.handle,
-            start: d.start,
-            startRect: frameRect(node),
-          }
-        : {
-            kind: 'moving',
-            pointerId: d.pointerId,
-            frameId: d.frameId,
-            start: d.start,
-            startRect: frameRect(node),
-          }
+      if (Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD) return
+      hover.current = null
+      // The object follows the full delta from the press point (no jump at the threshold).
+      if (!startGesture(d)) {
+        toIdle()
+        return
+      }
     }
-    const g = drag.current
-    if (g.kind !== 'moving' && g.kind !== 'resizing') return
-    // The object follows the full delta from the press point (FEEL.md: no jump at the threshold).
-    const startWorld = screenToWorld(camera.camera, g.start)
-    const nowWorld = screenToWorld(camera.camera, p)
-    const dx = nowWorld.x - startWorld.x
-    const dy = nowWorld.y - startWorld.y
-    const node = services.store.get(g.frameId)
-    if (!node) {
-      // Deleted elsewhere mid-drag.
-      finishGesture(false)
-      return
-    }
-    if (g.kind === 'moving') {
-      services.store.setPreview([
-        {
-          op: 'update',
-          id: g.frameId,
-          set: { x: Math.round(g.startRect.x + dx), y: Math.round(g.startRect.y + dy) },
-        },
-      ])
-    } else {
-      const r = resizeRect(g.startRect, g.handle, dx, dy)
-      services.store.setPreview([
-        {
-          op: 'update',
-          id: g.frameId,
-          set: {
-            x: r.x,
-            y: r.y,
-            width: { ...(node.width ?? {}), mode: 'fixed', value: r.width },
-            height: { ...(node.height ?? {}), mode: 'fixed', value: r.height },
-          },
-        },
-      ])
-    }
+    updateGesture()
   }
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const d = drag.current
     if (d.kind === 'idle' || d.pointerId !== e.pointerId) return
     if (d.kind === 'pressed') {
-      drag.current = { kind: 'idle' }
-      useUi.getState().select(d.frameId)
+      toIdle()
+      if (d.press.kind === 'node' || d.press.kind === 'marquee') ui().setSelection(d.press.click)
+      scheduleRef.current()
       return
     }
-    if (d.kind === 'panning') {
-      finishGesture(false)
-      return
-    }
-    finishGesture(true)
+    finishGesture(!!(d.kind !== 'panning' && d.kind !== 'marquee'))
   }
 
-  // Escape cancels any gesture in progress (FEEL.md §2).
+  // Double-click goes one level deeper (FEEL.md §3).
+  const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || space.current) return
+    const c = candidateAt(screenPoint(e), 'descend')
+    if (c.id) ui().setSelection([c.id])
+  }
+
+  // Escape cancels a gesture; modifier keys re-run it (Shift / Alt / Ctrl change the result live);
+  // Alt shows measurements while hovering.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const kind = drag.current.kind
-      if (e.key === 'Escape' && kind !== 'idle') {
+      if (e.type === 'keydown' && e.key === 'Escape' && kind !== 'idle') {
         e.preventDefault()
         e.stopImmediatePropagation()
         cancelRef.current()
+        return
       }
+      if (e.key !== 'Shift' && e.key !== 'Alt' && e.key !== 'Control' && e.key !== 'Meta') return
+      mods.current = modsOf(e)
+      // Alt alone would focus the browser menu on Windows.
+      if (e.key === 'Alt' && isShortcutSurface(e.target) && !isTypingTarget(e.target))
+        e.preventDefault()
+      if (kind !== 'idle' && kind !== 'pressed' && kind !== 'panning') updateRef.current()
+      scheduleRef.current()
+    }
+    const onBlur = () => {
+      mods.current = { shift: false, alt: false, ctrl: false }
+      scheduleRef.current()
     }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keyup', onKey, true)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keyup', onKey, true)
+      window.removeEventListener('blur', onBlur)
+    }
   }, [])
 
   return (
@@ -497,12 +885,15 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       className={s.viewport}
       role="application"
       aria-roledescription="canvas"
-      aria-label="Canvas. Scroll or drag with space to pan; Ctrl+scroll or pinch to zoom."
+      aria-label="Design canvas"
+      aria-describedby="canvas-help"
       data-shortcut-scope
-      tabIndex={-1}
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: role="application" is the interactive canvas widget; it must be in the Tab order.
+      tabIndex={0}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onDoubleClick={onDoubleClick}
       onPointerCancel={() => cancelRef.current()}
       onLostPointerCapture={() => cancelRef.current()}
       // Middle-click must pan, never start the browser's autoscroll.
@@ -523,7 +914,48 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         ))}
       </div>
       <canvas ref={overlayRef} className={s.overlay} aria-hidden />
+      <p id="canvas-help" className={s.srOnly}>
+        Enter selects the first layer inside, Shift+Enter or Escape goes up a level, Tab and
+        Shift+Tab move between layers at the same level, Ctrl+A selects all of them, arrow keys
+        nudge by 1 pixel (Shift for 10), Delete removes. Escape clears the selection so Tab leaves
+        the canvas. Scroll or hold Space and drag to pan; Ctrl+scroll to zoom.
+      </p>
+      <SelectionStatus />
     </div>
+  )
+}
+
+const fmt = (v: number) => String(Math.round(v * 100) / 100)
+
+/** Commit rounding: 0.01 (FEEL.md §4). */
+function rounded(op: Op): Op {
+  if (op.op !== 'update') return op
+  const set: Record<string, unknown> = { ...op.set }
+  for (const key of ['x', 'y', 'rotation'] as const)
+    if (typeof set[key] === 'number') set[key] = round2(set[key] as number)
+  for (const key of ['width', 'height'] as const) {
+    const v = set[key] as { value?: number } | undefined
+    if (v && typeof v.value === 'number') set[key] = { ...v, value: round2(v.value) }
+  }
+  return { ...op, set } as Op
+}
+
+/** Announces the selection to screen readers (the overlay itself is a picture). */
+function SelectionStatus() {
+  const ids = useUi((u) => u.selection)
+  const primary = useNode(ids.at(-1) ?? null)
+  const { store } = useServices()
+  let text = ''
+  if (ids.length > 1) text = `${ids.length} layers selected`
+  else if (primary) {
+    const frameId = store.doc.frameOf(primary.id)
+    const frame = frameId && frameId !== primary.id ? store.get(frameId) : undefined
+    text = `${primary.name}, ${typeName(primary.type).toLowerCase()}${frame ? `, in ${frame.name}` : ''}`
+  }
+  return (
+    <p className={s.srOnly} role="status">
+      {text}
+    </p>
   )
 }
 
@@ -565,7 +997,7 @@ const FrameHost = memo(function FrameHost({
 
 /** Owns the iframe and its renderer; patches it on every document change touching this frame. */
 function LiveFrame({ id }: { id: string }) {
-  const { store } = useServices()
+  const { store, frames } = useServices()
   const ref = useRef<HTMLIFrameElement>(null)
   useEffect(() => {
     const iframe = ref.current
@@ -579,6 +1011,7 @@ function LiveFrame({ id }: { id: string }) {
       renderer.update(pending === 'all' ? null : pending)
       pending = null
     }
+    let unregister = () => {}
     const offTouched = store.subscribeTouched((touched) => {
       if (touched === null) pending = 'all'
       else if (pending !== 'all') {
@@ -593,16 +1026,19 @@ function LiveFrame({ id }: { id: string }) {
       if (doc?.URL !== 'about:srcdoc') return
       renderer = new FrameRenderer(store, id, doc)
       renderer.mount()
+      unregister()
+      unregister = frames.register(id, renderer, flush)
     }
     iframe.addEventListener('load', onLoad)
     if (iframe.contentDocument?.readyState === 'complete' && iframe.contentDocument.body) onLoad()
     return () => {
+      unregister()
       offTouched()
       iframe.removeEventListener('load', onLoad)
       if (raf) cancelAnimationFrame(raf)
       renderer?.dispose()
     }
-  }, [store, id])
+  }, [store, frames, id])
   return (
     <iframe
       ref={ref}

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { createFrame, deleteNode, duplicateFrame, undoRedo } from '../state/actions.ts'
+import { firstChild, lockedDeep, parentOf, sibling } from '../canvas/selection.ts'
+import { createFrame, deleteNodes, duplicateFrame, undoRedo } from '../state/actions.ts'
 import { useServices, useUi } from '../state/app.ts'
 
 const NON_TEXT_INPUTS = new Set([
@@ -41,7 +42,35 @@ export function isShortcutSurface(target: EventTarget | null): boolean {
   return !!el.closest?.('[data-shortcut-scope]')
 }
 
-export type ShortcutAction = 'undo' | 'redo' | 'newFrame' | 'delete' | 'deselect' | 'duplicate'
+/** Focus is on the canvas viewport (not the page body or a panel). */
+function inCanvas(target: EventTarget | null): boolean {
+  const el = target as TargetLike
+  return !!el?.closest?.('[aria-roledescription="canvas"]')
+}
+
+export type ShortcutAction =
+  | 'undo'
+  | 'redo'
+  | 'newFrame'
+  | 'delete'
+  | 'deselect'
+  | 'duplicate'
+  | 'selectAll'
+  | 'enter'
+  | 'exit'
+  | 'next'
+  | 'previous'
+  | { nudge: { dx: number; dy: number } }
+
+/** FEEL.md §4: Arrow 1, Shift+Arrow 10 (design px). */
+export const NUDGE_SMALL = 1
+export const NUDGE_BIG = 10
+const ARROWS: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+}
 
 /** Layout-independent (event.code) matching. Typing in a field never triggers shortcuts. */
 export function matchShortcut(
@@ -55,9 +84,19 @@ export function matchShortcut(
   if (mod && !e.altKey && e.code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo'
   if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyY') return 'redo'
   if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyD') return 'duplicate'
+  if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyA' && isShortcutSurface(e.target))
+    return 'selectAll'
   if (mod || e.altKey) return null
   if (e.code === 'Escape') return 'deselect'
   if (!isShortcutSurface(e.target)) return null
+  if (e.code === 'Enter' || e.code === 'NumpadEnter') return e.shiftKey ? 'exit' : 'enter'
+  // Tab walks siblings only while the canvas itself has focus; elsewhere it moves focus as usual.
+  if (e.code === 'Tab') return inCanvas(e.target) ? (e.shiftKey ? 'previous' : 'next') : null
+  const arrow = ARROWS[e.code]
+  if (arrow) {
+    const step = e.shiftKey ? NUDGE_BIG : NUDGE_SMALL
+    return { nudge: { dx: arrow[0] * step, dy: arrow[1] * step } }
+  }
   if (e.code === 'KeyF' && !e.shiftKey && !e.repeat) return 'newFrame'
   if ((e.code === 'Delete' || e.code === 'Backspace') && !e.repeat) return 'delete'
   return null
@@ -69,38 +108,89 @@ export function useShortcuts(pageId: string | null) {
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e)
       if (!action) return
+      const ui = useUi.getState()
+      const get = (id: string) => services.store.get(id)
+      if (typeof action === 'object') {
+        // Nudges keep previewing as one run; everything else commits the run first.
+        if (ui.selection.length === 0) return
+        e.preventDefault()
+        if (!services.store.gestureActive || services.nudge.active)
+          services.nudge.nudge(ui.selection, action.nudge.dx, action.nudge.dy)
+        return
+      }
+      const flushed = services.nudge.flush()
       // Mid-drag, history and structure must not change under the gesture (Escape cancels it).
       if (action !== 'deselect' && services.store.gestureActive) {
         e.preventDefault()
         return
       }
-      const ui = useUi.getState()
+      const primary = ui.selectedId
       switch (action) {
         case 'undo':
         case 'redo':
           e.preventDefault()
-          undoRedo(services, action)
+          // A nudge still being saved must land first, so undo takes back the right step.
+          void flushed.then(() => undoRedo(services, action))
           return
         case 'newFrame':
           e.preventDefault()
           createFrame(services, pageId)
           return
         case 'delete': {
-          const id = ui.selectedId
-          const node = id ? services.store.get(id) : undefined
-          if (!id || !node || node.type === 'page') return
+          const ids = ui.selection.filter((id) => {
+            const node = get(id)
+            return node && node.type !== 'page' && !lockedDeep(get, id)
+          })
+          if (ids.length === 0) return
           e.preventDefault()
-          deleteNode(services, id)
+          deleteNodes(services, ids)
           return
         }
         case 'duplicate': {
           e.preventDefault()
-          const id = ui.selectedId
-          if (id) duplicateFrame(services, id)
+          if (primary) duplicateFrame(services, primary)
           return
         }
-        case 'deselect':
-          if (ui.selectedId) ui.select(null)
+        case 'selectAll': {
+          // Ctrl+A selects the selection's siblings, or every frame on the page (Figma).
+          e.preventDefault()
+          const parentId = primary ? get(primary)?.parentId : pageId
+          const parent = parentId ? get(parentId) : undefined
+          if (!parent) return
+          ui.setSelection(
+            parent.children.filter((id) => {
+              const node = get(id)
+              return node && !node.hidden && !node.locked
+            }),
+          )
+          return
+        }
+        case 'enter': {
+          if (!primary) return
+          e.preventDefault()
+          const child = firstChild(get, primary)
+          if (child) ui.setSelection([child])
+          return
+        }
+        case 'exit':
+        case 'deselect': {
+          // FEEL.md §3: up to the parent, then clear.
+          if (!primary) return
+          e.preventDefault()
+          const parent = parentOf(get, primary)
+          ui.setSelection(parent ? [parent] : [])
+          return
+        }
+        case 'next':
+        case 'previous': {
+          // Tab moves between siblings only while something is selected; otherwise focus moves on.
+          if (!primary) return
+          const next = sibling(get, primary, action === 'next' ? 1 : -1)
+          if (!next) return // past the last layer: Tab moves focus out of the canvas
+          e.preventDefault()
+          ui.setSelection([next])
+          return
+        }
       }
     }
     window.addEventListener('keydown', onKey)

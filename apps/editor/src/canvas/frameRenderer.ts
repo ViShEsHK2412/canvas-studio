@@ -32,6 +32,15 @@ export class FrameRenderer {
     this.document = document
   }
 
+  /** The element showing node `id`, if it is in this frame. */
+  element(id: string): HTMLElement | null {
+    return this.elements.get(id) ?? null
+  }
+
+  get frameDocument(): Document {
+    return this.document
+  }
+
   /** Build the whole frame. */
   mount(): void {
     const body = this.document.body

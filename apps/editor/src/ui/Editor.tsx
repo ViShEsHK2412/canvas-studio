@@ -15,7 +15,7 @@ import { ChevronDown, File, Frame, Plus, Redo2, RotateCw, Trash2, Undo2 } from '
 import { type ReactNode, useEffect } from 'react'
 import { Canvas } from '../canvas/Canvas.tsx'
 import { cameraActions } from '../canvas/cameraActions.ts'
-import { createFrame, createPage, deleteNode, undoRedo } from '../state/actions.ts'
+import { createFrame, createPage, deleteNode, deleteNodes, undoRedo } from '../state/actions.ts'
 import {
   useCommit,
   useConnectionState,
@@ -31,6 +31,7 @@ import {
 import type { ConnectionState } from '../state/connection.machine.ts'
 import s from './editor.module.css'
 import { useShortcuts } from './shortcuts.ts'
+import { typeName } from './typeName.ts'
 
 /** Short status for the header; the full reason is shown in the canvas area. */
 export function connectionStatus(state: ConnectionState): { kind: StatusKind; label: string } {
@@ -315,10 +316,34 @@ function CanvasPlaceholder({
 
 function Inspector({ pageId, onlyPage }: { pageId: string | null; onlyPage: boolean }) {
   const selectedId = useUi((u) => u.selectedId)
+  const count = useUi((u) => u.selection.length)
   const selected = useNode(selectedId)
+  if (count > 1) return <MultiInspector count={count} />
   if (selected && selected.type !== 'page') return <FrameInspector node={selected} />
   if (pageId) return <PageInspector pageId={pageId} onlyPage={onlyPage} />
   return <p className={s.hint}>Select a page or frame to edit it.</p>
+}
+
+/** Several layers: only what applies to all of them (mixed-value editing arrives with the panels in 2e). */
+function MultiInspector({ count }: { count: number }) {
+  const services = useServices()
+  const online = useConnectionState().kind === 'open'
+  const busy = useUi((u) => u.busy)
+  return (
+    <Section title={`${count} layers selected`}>
+      <p className={s.hint}>
+        Drag to move them together, or use a handle to resize them as a group.
+      </p>
+      <div className={s.actions}>
+        <Button
+          disabled={!online || busy !== null}
+          onClick={() => deleteNodes(services, useUi.getState().selection)}
+        >
+          <Trash2 size={14} aria-hidden /> Delete {count} layers
+        </Button>
+      </div>
+    </Section>
+  )
 }
 
 function PageInspector({ pageId, onlyPage }: { pageId: string; onlyPage: boolean }) {
@@ -365,9 +390,9 @@ function FrameInspector({ node }: { node: CanvasNode }) {
   const height = node.height?.value ?? null
   return (
     <>
-      <Section title="Frame">
+      <Section title={typeName(node.type)}>
         <TextField
-          label="Frame name"
+          label={`${typeName(node.type)} name`}
           value={node.name}
           disabled={!online}
           onCommit={(name) => commit('node.update', { id: node.id, set: { name } })}
@@ -456,7 +481,7 @@ function FrameInspector({ node }: { node: CanvasNode }) {
         />
         <div className={s.actions}>
           <Button disabled={!online || busy !== null} onClick={() => deleteNode(services, node.id)}>
-            <Trash2 size={14} aria-hidden /> Delete frame
+            <Trash2 size={14} aria-hidden /> Delete {typeName(node.type).toLowerCase()}
           </Button>
         </div>
       </Section>
