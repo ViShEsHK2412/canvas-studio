@@ -155,6 +155,26 @@ export class DocStore {
     return () => this.listeners.delete(listener)
   }
 
+  /**
+   * Like `subscribe`, but at most once per animation frame (FEEL.md §7: panels update in a later
+   * task than the canvas, so a drag never waits for a panel render).
+   */
+  subscribeFrame = (listener: () => void): (() => void) => {
+    let raf = 0
+    const off = this.subscribe(() => {
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          raf = 0
+          listener()
+        })
+      }
+    })
+    return () => {
+      off()
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }
+
   subscribeNode(id: string, listener: () => void): () => void {
     let set = this.nodeListeners.get(id)
     if (!set) {

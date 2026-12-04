@@ -1,7 +1,7 @@
 import { rotate } from '@canvas/geometry'
 import type { Op } from '@canvas/schema'
 import { describeFailure, type Services, useUi } from '../state/app.ts'
-import { gestureLabel, movable } from './gestures.ts'
+import { gestureLabel, placeable } from './gestures.ts'
 import { parentAngle } from './measure.ts'
 
 /** FEEL.md §4: a run of nudges becomes one undo step after this pause (open-pencil NUDGE_COMMIT_DELAY). */
@@ -35,7 +35,7 @@ export class Nudger {
   nudge(ids: readonly string[], dx: number, dy: number): boolean {
     const { store } = this.services
     if (this.pointerActive) return false
-    const selection = ids.filter((id) => movable(this.services, id))
+    const selection = ids.filter((id) => placeable(this.services, id))
     if (selection.length === 0) return false
     const same =
       this.run &&

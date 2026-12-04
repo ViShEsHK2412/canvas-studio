@@ -1,7 +1,15 @@
 import { useEffect } from 'react'
-import { firstChild, lockedDeep, parentOf, sibling } from '../canvas/selection.ts'
-import { createFrame, deleteNodes, duplicateFrame, undoRedo } from '../state/actions.ts'
+import { reorderOps } from '../canvas/dropTarget.ts'
+import { editLocked, firstChild, parentOf, sibling } from '../canvas/selection.ts'
+import {
+  createFrame,
+  deleteNodes,
+  duplicateFrame,
+  reorderLayers,
+  undoRedo,
+} from '../state/actions.ts'
 import { useServices, useUi } from '../state/app.ts'
+import { announce } from './announce.tsx'
 
 const NON_TEXT_INPUTS = new Set([
   'checkbox',
@@ -105,6 +113,7 @@ export function matchShortcut(
 export function useShortcuts(pageId: string | null) {
   const services = useServices()
   useEffect(() => {
+    let reorders: Promise<void> = Promise.resolve()
     const onKey = (e: KeyboardEvent) => {
       const action = matchShortcut(e)
       if (!action) return
@@ -114,6 +123,23 @@ export function useShortcuts(pageId: string | null) {
         // Nudges keep previewing as one run; everything else commits the run first.
         if (ui.selection.length === 0) return
         e.preventDefault()
+        // Auto-layout children move one slot along the layout instead (2d keyboard path).
+        const reorder = reorderOps(get, ui.selection, action.nudge.dx, action.nudge.dy)
+        if (reorder) {
+          const free = ui.selection.every((id) => !editLocked(get, id))
+          if (!free || services.store.gestureActive) return
+          // One press at a time: each reads the order the previous one left (held keys repeat).
+          const { selection } = ui
+          const { dx, dy } = action.nudge
+          reorders = reorders.then(async () => {
+            const ops = reorderOps(get, selection, dx, dy)
+            if (!ops) return
+            if (ops.length > 0) return reorderLayers(services, ops)
+            const parent = get(get(selection[0] as string)?.parentId ?? '')
+            announce(`Already ${dx + dy < 0 ? 'first' : 'last'} in “${parent?.name}”`)
+          })
+          return
+        }
         if (!services.store.gestureActive || services.nudge.active)
           services.nudge.nudge(ui.selection, action.nudge.dx, action.nudge.dy)
         return
@@ -139,7 +165,7 @@ export function useShortcuts(pageId: string | null) {
         case 'delete': {
           const ids = ui.selection.filter((id) => {
             const node = get(id)
-            return node && node.type !== 'page' && !lockedDeep(get, id)
+            return node && node.type !== 'page' && !editLocked(get, id)
           })
           if (ids.length === 0) return
           e.preventDefault()

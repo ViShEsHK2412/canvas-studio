@@ -166,6 +166,8 @@
     min-width: 0;
   }
   .fieldError {
+    /* In a grid of fields: a row of its own, under them (rows fill densely, so the rest stay put). */
+    grid-column: 1 / -1;
     display: flex;
     align-items: flex-start;
     gap: 6px;
@@ -233,6 +235,7 @@
   .fields {
     display: grid;
     grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+    grid-auto-flow: row dense;
     gap: var(--row-gap);
   }
   .fields[data-trailing] {
@@ -268,8 +271,9 @@
   }
   .segment {
     position: relative;
+    /* Equal widths while they fit; a longer label takes the room it needs, never overflows. */
     flex: 1 1 0;
-    min-width: 0;
+    min-width: max-content;
     display: grid;
     place-items: center;
     padding: 0 6px;
@@ -445,5 +449,62 @@
   }
   .dot[data-kind="stopped"] {
     background: var(--fg-subtle);
+  }
+}
+
+/* ---------- Anchor grid (§9.9) ---------- */
+@layer components {
+  .anchor {
+    display: inline-grid;
+    grid-template-columns: repeat(3, 24px);
+    grid-auto-rows: 24px;
+    padding: 2px;
+    border-radius: var(--radius-6);
+    background: var(--fill-control);
+  }
+  .anchorCell {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    outline: 0;
+  }
+  .anchorCell::before {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: var(--radius-inner);
+  }
+  .anchorCell span {
+    position: relative;
+    width: 4px;
+    height: 4px;
+    border-radius: 1px;
+    /* --fg-subtle: 3.4:1 on the box, the minimum for a graphic that shows a choice (WCAG 1.4.11). */
+    background: var(--fg-subtle);
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .anchorCell[aria-checked="true"]::before {
+    background: var(--fill-selected);
+  }
+  .anchorCell[aria-checked="true"] span {
+    background: var(--fg);
+  }
+  .anchorCell:focus-visible span {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .anchorCell:disabled {
+    cursor: not-allowed;
+  }
+  .anchor[aria-disabled="true"] {
+    opacity: 0.5;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .anchorCell:hover:not(:disabled, [aria-checked="true"]) span {
+      background: var(--fg-muted);
+    }
   }
 }

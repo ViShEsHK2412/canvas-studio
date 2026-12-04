@@ -1,0 +1,146 @@
+/* Color field + picker (DESIGN §9.8). Only the swatch, plane and tracks show color. */
+@layer components {
+  .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 64px;
+    grid-auto-flow: row dense;
+    gap: var(--row-gap);
+    align-items: center;
+  }
+  .row:has(> button) {
+    grid-template-columns: minmax(0, 1fr) 64px 28px;
+  }
+
+  /* Neutral checkerboard shows through anything translucent. */
+  .swatch,
+  .alpha {
+    background: repeating-conic-gradient(#8f8f8f 0 25%, #d4d4d4 0 50%) 0 0 / 8px 8px;
+  }
+  .swatch {
+    flex: none;
+    position: relative;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-inner);
+    overflow: hidden;
+    box-shadow: 0 0 0 1px var(--line);
+    outline: 0;
+  }
+  .swatch:not(:has(span)) {
+    background: var(--fill-active);
+  }
+  .swatch span {
+    position: absolute;
+    inset: 0;
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .swatch:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .swatch[aria-expanded="true"] {
+    box-shadow: 0 0 0 1px var(--line-strong);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .swatch:hover {
+      box-shadow: 0 0 0 1px var(--line-strong);
+    }
+  }
+  .hex {
+    text-transform: none;
+    font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+  }
+
+  .picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--row-gap);
+    width: 240px;
+    padding: 8px;
+  }
+
+  .plane,
+  .track {
+    position: relative;
+    flex: none;
+    touch-action: none;
+    outline: 0;
+  }
+  .plane:focus-visible,
+  .track:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .plane {
+    height: 160px;
+    border-radius: var(--radius-6);
+    background:
+      linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue));
+    cursor: crosshair;
+  }
+  .marker {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    margin: -6px 0 0 -6px;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    box-shadow:
+      0 0 0 1px #000,
+      inset 0 0 0 1px #000;
+    pointer-events: none;
+  }
+
+  .track {
+    height: 12px;
+    margin: 4px 0;
+    border-radius: var(--radius-inner);
+  }
+  .hue {
+    background: linear-gradient(
+      to right,
+      #f00 0%,
+      #ff0 16.67%,
+      #0f0 33.33%,
+      #0ff 50%,
+      #00f 66.67%,
+      #f0f 83.33%,
+      #f00 100%
+    );
+  }
+  .alpha {
+    background:
+      linear-gradient(to right, transparent, var(--solid)),
+      repeating-conic-gradient(#8f8f8f 0 25%, #d4d4d4 0 50%) 0 0 / 8px 8px;
+  }
+  .thumb {
+    position: absolute;
+    top: -2px;
+    width: 12px;
+    height: 16px;
+    margin-left: -6px;
+    border: 2px solid #fff;
+    border-radius: 3px;
+    box-shadow:
+      0 0 0 1px #000,
+      inset 0 0 0 1px #000;
+    pointer-events: none;
+  }
+
+  .channels {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: row dense;
+    gap: var(--row-gap);
+  }
+
+  .note {
+    padding: 0 2px;
+    color: var(--fg-muted);
+    font-size: var(--text-12);
+    line-height: 1.4;
+  }
+}

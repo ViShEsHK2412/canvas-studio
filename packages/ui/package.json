@@ -10,6 +10,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "culori": "4.0.2",
     "lucide-react": "1.85.0"
   },
   "peerDependencies": {
@@ -17,6 +18,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@types/culori": "4.0.1",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "react": "19.3.1",

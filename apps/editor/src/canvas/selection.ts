@@ -35,6 +35,21 @@ export function lockedDeep(get: Lookup, id: string): boolean {
   return false
 }
 
+/**
+ * Locked, itself or through an ancestor (hidden doesn't count). Decides whether a layer can be
+ * edited, moved or deleted once it is selected; `lockedDeep` decides whether the canvas picks it.
+ */
+export function editLocked(get: Lookup, id: string): boolean {
+  let node = get(id)
+  let guard = 0
+  while (node && node.type !== 'page') {
+    if (node.locked) return true
+    node = node.parentId ? get(node.parentId) : undefined
+    if (++guard > 10_000) break
+  }
+  return false
+}
+
 const selectable = (get: Lookup, node: CanvasNode | undefined) =>
   !!node && !lockedDeep(get, node.id)
 

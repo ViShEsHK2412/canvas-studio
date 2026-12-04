@@ -1,21 +1,17 @@
-import type { CanvasNode } from '@canvas/schema'
 import {
   Button,
-  FieldsRow,
   IconButton,
-  NumberField,
   Section,
   StatusDot,
   type StatusKind,
-  Switch,
   TextField,
   Toasts,
 } from '@canvas/ui'
-import { ChevronDown, File, Frame, Plus, Redo2, RotateCw, Trash2, Undo2 } from 'lucide-react'
+import { ChevronDown, File, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import { Canvas } from '../canvas/Canvas.tsx'
 import { cameraActions } from '../canvas/cameraActions.ts'
-import { createFrame, createPage, deleteNode, deleteNodes, undoRedo } from '../state/actions.ts'
+import { createFrame, createPage, deleteNode, undoRedo } from '../state/actions.ts'
 import {
   useCommit,
   useConnectionState,
@@ -29,9 +25,11 @@ import {
   useZoomPercent,
 } from '../state/app.ts'
 import type { ConnectionState } from '../state/connection.machine.ts'
+import { Announcer } from './announce.tsx'
 import s from './editor.module.css'
+import { SelectionInspector } from './inspector/Inspector.tsx'
+import { LayersPanel, NavigatorColumn } from './layers/index.ts'
 import { useShortcuts } from './shortcuts.ts'
-import { typeName } from './typeName.ts'
 
 /** Short status for the header; the full reason is shown in the canvas area. */
 export function connectionStatus(state: ConnectionState): { kind: StatusKind; label: string } {
@@ -71,7 +69,7 @@ export function Editor() {
   return (
     <div className={s.shell}>
       <TopBar connection={connection} />
-      <aside className={`${s.panel} ${s.left}`} aria-label="Pages and frames">
+      <aside className={`${s.panel} ${s.left}`} aria-label="Pages and layers">
         {ready ? (
           <Navigator rootIds={rootIds} pageId={currentPageId} />
         ) : (
@@ -85,6 +83,7 @@ export function Editor() {
         {ready ? <Inspector pageId={currentPageId} onlyPage={rootIds.length <= 1} /> : null}
       </aside>
       <Toasts items={toasts} onDismiss={dismiss} />
+      <Announcer />
     </div>
   )
 }
@@ -168,16 +167,12 @@ function ZoomMenu() {
 
 function Navigator({ rootIds, pageId }: { rootIds: readonly string[]; pageId: string | null }) {
   const services = useServices()
-  const selectedId = useUi((u) => u.selectedId)
   const busy = useUi((u) => u.busy)
-  const select = useUi((u) => u.select)
   const setPage = useUi((u) => u.setPage)
   const online = useConnectionState().kind === 'open'
-  const page = useNode(pageId)
-  const frameIds = page?.children ?? []
 
   return (
-    <>
+    <NavigatorColumn>
       <Section
         title="Pages"
         actions={
@@ -204,38 +199,8 @@ function Navigator({ rootIds, pageId }: { rootIds: readonly string[]; pageId: st
           ))}
         </ul>
       </Section>
-      <Section
-        title="Frames"
-        actions={
-          <IconButton
-            label="New frame"
-            shortcut="F"
-            size="small"
-            disabled={!online || !pageId || busy !== null}
-            aria-busy={busy === 'frame.create' || undefined}
-            onClick={() => createFrame(services, pageId)}
-          >
-            <Plus size={14} aria-hidden />
-          </IconButton>
-        }
-      >
-        {frameIds.length === 0 ? (
-          <p className={s.hint}>No frames on this page.</p>
-        ) : (
-          <ul className={s.list}>
-            {frameIds.map((id) => (
-              <ListItem
-                key={id}
-                id={id}
-                icon={<Frame size={16} aria-hidden />}
-                current={id === selectedId}
-                onSelect={() => select(id)}
-              />
-            ))}
-          </ul>
-        )}
-      </Section>
-    </>
+      <LayersPanel pageId={pageId} />
+    </NavigatorColumn>
   )
 }
 
@@ -318,32 +283,9 @@ function Inspector({ pageId, onlyPage }: { pageId: string | null; onlyPage: bool
   const selectedId = useUi((u) => u.selectedId)
   const count = useUi((u) => u.selection.length)
   const selected = useNode(selectedId)
-  if (count > 1) return <MultiInspector count={count} />
-  if (selected && selected.type !== 'page') return <FrameInspector node={selected} />
+  if (count > 0 && selected?.type !== 'page') return <SelectionInspector />
   if (pageId) return <PageInspector pageId={pageId} onlyPage={onlyPage} />
   return <p className={s.hint}>Select a page or frame to edit it.</p>
-}
-
-/** Several layers: only what applies to all of them (mixed-value editing arrives with the panels in 2e). */
-function MultiInspector({ count }: { count: number }) {
-  const services = useServices()
-  const online = useConnectionState().kind === 'open'
-  const busy = useUi((u) => u.busy)
-  return (
-    <Section title={`${count} layers selected`}>
-      <p className={s.hint}>
-        Drag to move them together, or use a handle to resize them as a group.
-      </p>
-      <div className={s.actions}>
-        <Button
-          disabled={!online || busy !== null}
-          onClick={() => deleteNodes(services, useUi.getState().selection)}
-        >
-          <Trash2 size={14} aria-hidden /> Delete {count} layers
-        </Button>
-      </div>
-    </Section>
-  )
 }
 
 function PageInspector({ pageId, onlyPage }: { pageId: string; onlyPage: boolean }) {
@@ -371,120 +313,5 @@ function PageInspector({ pageId, onlyPage }: { pageId: string; onlyPage: boolean
       </div>
       {onlyPage ? <p className={s.note}>A project needs at least one page.</p> : null}
     </Section>
-  )
-}
-
-function FrameInspector({ node }: { node: CanvasNode }) {
-  const services = useServices()
-  const online = useConnectionState().kind === 'open'
-  const busy = useUi((u) => u.busy)
-  const toast = useUi((u) => u.toast)
-  const commit = useCommit()
-  const set = (props: Record<string, unknown>) =>
-    commit('node.update', { id: node.id, set: props }).catch((error: Error) => {
-      toast({ level: 'error', message: error.message })
-      throw error
-    })
-  const onInvalid = (message: string) => toast({ level: 'info', message })
-  const width = node.width?.value ?? null
-  const height = node.height?.value ?? null
-  return (
-    <>
-      <Section title={typeName(node.type)}>
-        <TextField
-          label={`${typeName(node.type)} name`}
-          value={node.name}
-          disabled={!online}
-          onCommit={(name) => commit('node.update', { id: node.id, set: { name } })}
-        />
-      </Section>
-      <Section title="Position">
-        <FieldsRow>
-          <NumberField
-            handle="X"
-            label="X position"
-            value={node.x ?? 0}
-            min={-1_000_000}
-            max={1_000_000}
-            disabled={!online}
-            onInvalid={onInvalid}
-            onCommit={(x) => set({ x })}
-          />
-          <NumberField
-            handle="Y"
-            label="Y position"
-            value={node.y ?? 0}
-            min={-1_000_000}
-            max={1_000_000}
-            disabled={!online}
-            onInvalid={onInvalid}
-            onCommit={(y) => set({ y })}
-          />
-        </FieldsRow>
-        <FieldsRow>
-          <NumberField
-            handle={<RotateCw size={14} aria-hidden />}
-            label="Rotation"
-            unit="°"
-            value={node.rotation ?? 0}
-            min={-360}
-            max={360}
-            disabled={!online}
-            onInvalid={onInvalid}
-            onCommit={(rotation) => set({ rotation })}
-          />
-        </FieldsRow>
-      </Section>
-      <Section title="Size">
-        <FieldsRow>
-          <NumberField
-            handle="W"
-            label="Width"
-            value={width}
-            min={1}
-            max={100_000}
-            disabled={!online}
-            onInvalid={onInvalid}
-            onCommit={(value) => set({ width: { ...(node.width ?? {}), mode: 'fixed', value } })}
-          />
-          <NumberField
-            handle="H"
-            label="Height"
-            value={height}
-            min={1}
-            max={100_000}
-            disabled={!online}
-            onInvalid={onInvalid}
-            onCommit={(value) => set({ height: { ...(node.height ?? {}), mode: 'fixed', value } })}
-          />
-        </FieldsRow>
-      </Section>
-      <Section title="Layer">
-        <FieldsRow>
-          <NumberField
-            handle="%"
-            label="Opacity percent"
-            value={Math.round((node.opacity ?? 1) * 100)}
-            min={0}
-            max={100}
-            precision={0}
-            disabled={!online}
-            onInvalid={onInvalid}
-            onCommit={(v) => set({ opacity: v / 100 })}
-          />
-        </FieldsRow>
-        <Switch
-          label="Hidden"
-          checked={node.hidden ?? false}
-          disabled={!online}
-          onChange={(hidden) => void set({ hidden }).catch(() => {})}
-        />
-        <div className={s.actions}>
-          <Button disabled={!online || busy !== null} onClick={() => deleteNode(services, node.id)}>
-            <Trash2 size={14} aria-hidden /> Delete {typeName(node.type).toLowerCase()}
-          </Button>
-        </div>
-      </Section>
-    </>
   )
 }

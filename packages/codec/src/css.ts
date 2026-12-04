@@ -1,4 +1,13 @@
-import type { CanvasNode, Effect, Layout, Paint, Sizing, Stroke } from '@canvas/schema'
+import type {
+  CanvasNode,
+  Effect,
+  Font,
+  GradientPaint,
+  Layout,
+  Paint,
+  Sizing,
+  Stroke,
+} from '@canvas/schema'
 
 /**
  * THE node → CSS mapping (PLAN §2). Rendering on the canvas, HTML export and React export all use
@@ -106,70 +115,186 @@ function layoutCss(layout: Layout | undefined, css: Css) {
   if (layout.wrap && layout.align) css['align-content'] = ALIGN[layout.align]
 }
 
-/** Fills are bottom → top in the array; CSS background layers are top → bottom. */
-function fillsCss(fills: readonly Paint[] | undefined, isText: boolean, css: Css) {
-  const shown = visible(fills)
-  if (shown.length === 0) return
-  if (isText) {
-    const top = shown.at(-1) as Paint
-    css.color = colorWithOpacity(top.color, top.opacity ?? 1)
-    return
-  }
-  if (shown.length === 1) {
-    const only = shown[0] as Paint
-    css['background-color'] = colorWithOpacity(only.color, only.opacity ?? 1)
-    return
-  }
-  css['background-image'] = [...shown]
-    .reverse()
-    .map((f) => {
-      const c = colorWithOpacity(f.color, f.opacity ?? 1)
-      return `linear-gradient(${c}, ${c})`
-    })
+const pct = (v: number) => `${round(v * 100)}%`
+/** Any angle in degrees, normalised to 0–360. */
+const deg = (a: number) => `${round(((a % 360) + 360) % 360)}deg`
+const CENTER = { x: 0.5, y: 0.5 }
+
+/** Stops sorted by position; each stop's opacity is multiplied by the paint's. */
+function stopsCss(paint: GradientPaint): string {
+  const opacity = paint.opacity ?? 1
+  return [...paint.stops]
+    .sort((a, b) => a.position - b.position)
+    .map((s) => `${colorWithOpacity(s.color, (s.opacity ?? 1) * opacity)} ${pct(s.position)}`)
     .join(', ')
 }
 
-/** Strokes never change layout (like Figma's default): drawn with box-shadow / outline. */
 /**
- * Strokes never change layout (Figma's default). Outside strokes are a box-shadow on the element;
- * inside and center strokes go on a separate top layer (strokeOverlayCss) so the node's own
- * children can never paint over them.
+ * One paint as a CSS <image>, so paints can stack as background layers. A solid becomes a flat
+ * gradient. Linear uses CSS angles (180 = top → bottom); radial is an ellipse reaching the
+ * farthest corner from its centre; angular is a conic gradient (0 = up, clockwise).
+ */
+export function paintImage(paint: Paint): string {
+  switch (paint.type) {
+    case 'solid': {
+      const c = colorWithOpacity(paint.color, paint.opacity ?? 1)
+      return `linear-gradient(${c}, ${c})`
+    }
+    case 'linear':
+      return `linear-gradient(${deg(paint.angle ?? 180)}, ${stopsCss(paint)})`
+    case 'radial': {
+      const c = paint.center ?? CENTER
+      return `radial-gradient(ellipse farthest-corner at ${pct(c.x)} ${pct(c.y)}, ${stopsCss(paint)})`
+    }
+    case 'angular': {
+      const c = paint.center ?? CENTER
+      return `conic-gradient(from ${deg(paint.angle ?? 0)} at ${pct(c.x)} ${pct(c.y)}, ${stopsCss(paint)})`
+    }
+  }
+}
+
+/** One paint as a CSS `background` value: a plain color for solids. For swatches and previews. */
+export function paintBackground(paint: Paint): string {
+  return paint.type === 'solid'
+    ? colorWithOpacity(paint.color, paint.opacity ?? 1)
+    : paintImage(paint)
+}
+
+/** Fills are bottom → top in the array; CSS background layers are top → bottom. */
+const paintLayers = (paints: readonly Paint[]) => [...paints].reverse().map(paintImage).join(', ')
+
+function fillsCss(fills: readonly Paint[] | undefined, isText: boolean, css: Css) {
+  const shown = visible(fills)
+  const top = shown.at(-1)
+  if (!top) return
+  if (isText) {
+    if (top.type === 'solid') {
+      css.color = colorWithOpacity(top.color, top.opacity ?? 1)
+      return
+    }
+    // Gradient text: paint the fills behind the text and clip them to the glyphs.
+    css['background-image'] = paintLayers(shown)
+    css['-webkit-background-clip'] = 'text'
+    css['background-clip'] = 'text'
+    css.color = 'transparent'
+    return
+  }
+  if (shown.length === 1 && top.type === 'solid') {
+    css['background-color'] = colorWithOpacity(top.color, top.opacity ?? 1)
+    return
+  }
+  css['background-image'] = paintLayers(shown)
+}
+
+/** Figma corner smoothing → `corner-shape` (Chrome 139+), or undefined when not needed. */
+function cornerShape(node: CanvasNode): string | undefined {
+  const s = node.cornerSmoothing ?? 0
+  if (s <= 0 || !node.radius?.some((r) => r > 0)) return undefined
+  // superellipse(k): k = 1 is a plain round corner, k = 2 is the CSS `squircle` keyword.
+  // Linear in k: 0 → omitted (round), 0.6 (iOS) → 1.6, 1 → 2 (squircle). An approximation: CSS
+  // superellipse stays inside the radius box while Figma's curve extends past it (research 05 §3.2).
+  return `superellipse(${round(1 + Math.min(1, s))})`
+}
+
+/**
+ * The width of a stroke drawn the cheap way (box-shadow): a solid stroke with the same width on
+ * every side. Null when the stroke needs a border overlay (dashed, or per-side widths).
+ */
+function uniformWidth(s: Stroke): number | null {
+  if (s.dash) return null
+  if (!s.sides) return s.width
+  const [t, r, b, l] = s.sides
+  return t === r && r === b && b === l ? t : null
+}
+
+/**
+ * Strokes never change layout (Figma's default). Simple outside strokes are a box-shadow on the
+ * element; everything else goes on overlay layers (strokeOverlayCss) above the node's children.
+ * Strokes, like fills, are bottom → top in the array; box-shadow lists are top → bottom.
  */
 function outsideStrokeShadows(strokes: readonly Stroke[] | undefined): string[] {
   const shadows: string[] = []
   for (const s of visible(strokes)) {
-    if (s.width <= 0 || s.align !== 'outside') continue
-    shadows.push(`0 0 0 ${px(s.width)} ${colorWithOpacity(s.color, s.opacity ?? 1)}`)
+    const w = uniformWidth(s)
+    if (w === null || w <= 0 || s.align !== 'outside') continue
+    shadows.unshift(`0 0 0 ${px(w)} ${colorWithOpacity(s.color, s.opacity ?? 1)}`)
   }
   return shadows
 }
 
-/**
- * The stroke layer drawn above a node's content: an absolutely positioned box filling the node
- * (rendered as a child element on the canvas, a ::after rule on export). Null when not needed.
- */
-export function strokeOverlayCss(node: CanvasNode): Css | null {
-  if (node.type === 'text') return null
-  const shadows: string[] = []
-  for (const s of visible(node.strokes)) {
-    if (s.width <= 0 || s.align === 'outside') continue
-    const c = colorWithOpacity(s.color, s.opacity ?? 1)
-    if (s.align === 'center') {
-      // Half inside, half outside the edge.
-      shadows.push(`inset 0 0 0 ${px(s.width / 2)} ${c}`, `0 0 0 ${px(s.width / 2)} ${c}`)
-    } else {
-      shadows.push(`inset 0 0 0 ${px(s.width)} ${c}`)
-    }
-  }
-  if (shadows.length === 0) return null
-  const css: Css = {
-    position: 'absolute',
-    inset: '0',
-    'pointer-events': 'none',
-    'box-shadow': shadows.join(', '),
-  }
+const overlayBase = (): Css => ({ position: 'absolute', inset: '0', 'pointer-events': 'none' })
+
+function shadowLayer(node: CanvasNode, shadows: string[]): Css {
+  const css = overlayBase()
+  css['box-shadow'] = shadows.join(', ')
   if (node.radius?.some((r) => r > 0)) css['border-radius'] = node.radius.map(px).join(' ')
+  const shape = cornerShape(node)
+  if (shape) css['corner-shape'] = shape
   return css
+}
+
+/**
+ * A dashed and/or per-side stroke: a box with a real border, pushed out by 0 (inside), half the
+ * width (center) or the full width (outside) on each side, with its radius grown to match.
+ * `dash` maps to `border-style: dashed`; CSS has no dash length, so it is approximate.
+ */
+function borderLayer(node: CanvasNode, s: Stroke): Css {
+  const [t, r, b, l] = s.sides ?? [s.width, s.width, s.width, s.width]
+  const k = s.align === 'inside' ? 0 : s.align === 'center' ? 0.5 : 1
+  const css = overlayBase()
+  if (k) css.inset = [t, r, b, l].map((w) => px(-w * k)).join(' ')
+  css['box-sizing'] = 'border-box'
+  css['border-style'] = s.dash ? 'dashed' : 'solid'
+  css['border-width'] = [t, r, b, l].map(px).join(' ')
+  css['border-color'] = colorWithOpacity(s.color, s.opacity ?? 1)
+  if (node.radius?.some((v) => v > 0)) {
+    const [tl, tr, br, bl] = node.radius
+    // Sharp corners stay sharp; rounded ones grow by the offset on each axis (elliptical when the
+    // two sides meeting at a corner differ).
+    const grow = (rad: number, d: number) => (rad > 0 ? Math.max(0, rad + d * k) : 0)
+    const h = [grow(tl, l), grow(tr, r), grow(br, r), grow(bl, l)].map(px).join(' ')
+    const v = [grow(tl, t), grow(tr, t), grow(br, b), grow(bl, b)].map(px).join(' ')
+    css['border-radius'] = h === v ? h : `${h} / ${v}`
+  }
+  const shape = cornerShape(node)
+  if (shape) css['corner-shape'] = shape
+  return css
+}
+
+/**
+ * The stroke layers drawn above a node's content, bottom → top: absolutely positioned boxes over
+ * the node (child elements on the canvas, ::after-style rules on export). Runs of simple
+ * inside/center strokes share one box-shadow layer; each dashed or per-side stroke gets its own
+ * border layer. Empty when not needed (and always for text).
+ */
+export function strokeOverlayCss(node: CanvasNode): Css[] {
+  if (node.type === 'text') return []
+  const layers: Css[] = []
+  let shadows: string[] = []
+  const flush = () => {
+    if (shadows.length) layers.push(shadowLayer(node, shadows))
+    shadows = []
+  }
+  for (const s of visible(node.strokes)) {
+    const w = uniformWidth(s)
+    if (w === null) {
+      const [t, r, b, l] = s.sides ?? [s.width, s.width, s.width, s.width]
+      if (t <= 0 && r <= 0 && b <= 0 && l <= 0) continue
+      flush()
+      layers.push(borderLayer(node, s))
+      continue
+    }
+    if (w <= 0 || s.align === 'outside') continue
+    const c = colorWithOpacity(s.color, s.opacity ?? 1)
+    // Later strokes paint on top, and box-shadow lists start with the top one.
+    shadows.unshift(
+      ...(s.align === 'center'
+        ? [`inset 0 0 0 ${px(w / 2)} ${c}`, `0 0 0 ${px(w / 2)} ${c}`]
+        : [`inset 0 0 0 ${px(w)} ${c}`]),
+    )
+  }
+  flush()
+  return layers
 }
 
 function effectsCss(effects: readonly Effect[] | undefined, css: Css, shadows: string[]) {
@@ -202,6 +327,24 @@ function fontCss(node: CanvasNode, css: Css) {
   if (f.letterSpacing !== undefined) css['letter-spacing'] = `${round(f.letterSpacing)}em`
   if (f.align) css['text-align'] = f.align
   if (f.italic) css['font-style'] = 'italic'
+  if (f.case && f.case !== 'none') css['text-transform'] = CASE[f.case]
+  if (f.decoration && f.decoration !== 'none')
+    css['text-decoration-line'] = f.decoration === 'strike' ? 'line-through' : 'underline'
+  // Vertical trim (Chrome 133+, Safari 18.2+): cut the line box to cap height and baseline.
+  if (f.trim) css['text-box'] = 'trim-both cap alphabetic'
+  if (f.maxLines !== undefined) {
+    // Truncate with an ellipsis. Set before `hidden` in cssFor, which still wins with display:none.
+    css.display = '-webkit-box'
+    css['-webkit-box-orient'] = 'vertical'
+    css['-webkit-line-clamp'] = String(f.maxLines)
+    css.overflow = 'hidden'
+  }
+}
+
+const CASE: Record<Exclude<NonNullable<Font['case']>, 'none'>, string> = {
+  upper: 'uppercase',
+  lower: 'lowercase',
+  title: 'capitalize',
 }
 
 /**
@@ -234,6 +377,9 @@ export function cssFor(node: CanvasNode, parent: CanvasNode | undefined, isRoot 
   if (shadows.length) css['box-shadow'] = shadows.join(', ')
   const radius = node.radius
   if (radius?.some((r) => r > 0)) css['border-radius'] = radius.map(px).join(' ')
+  const shape = cornerShape(node)
+  if (shape) css['corner-shape'] = shape
+  if (node.blend && node.blend !== 'normal') css['mix-blend-mode'] = node.blend
   if (node.opacity !== undefined && node.opacity < 1) css.opacity = String(round(node.opacity))
   if (node.rotation && !isRoot) {
     // Figma: positive = counter-clockwise around the node's top-left.

@@ -58,14 +58,93 @@ export const Color = z
   )
   .or(z.string().refine((v) => NAMED_COLORS.has(v.toLowerCase()), 'not a supported CSS color'))
 
+const unit = z.number().min(0).max(1)
+/** Degrees. Bounded only to keep values sane; CSS output is normalised to 0–360. */
+const angle = finite.min(-3600).max(3600)
+
 export const SolidPaint = z.strictObject({
   type: z.literal('solid'),
   color: Color,
-  opacity: z.number().min(0).max(1).default(1),
+  opacity: unit.default(1),
   visible: z.boolean().default(true),
 })
-export const Paint = z.discriminatedUnion('type', [SolidPaint])
+
+export const GradientStop = z.strictObject({
+  /** 0..1 along the gradient. Stops may be stored in any order; CSS output sorts them. */
+  position: unit,
+  color: Color,
+  opacity: unit.default(1),
+})
+export type GradientStop = z.infer<typeof GradientStop>
+const Stops = z.array(GradientStop).min(2, 'gradients need at least 2 stops').max(16)
+
+/** A point in the node's box, 0..1 on each axis. */
+export const UnitPoint = z.strictObject({ x: unit, y: unit })
+export type UnitPoint = z.infer<typeof UnitPoint>
+
+export const LinearPaint = z.strictObject({
+  type: z.literal('linear'),
+  stops: Stops,
+  /** CSS convention: 180 = top → bottom, 90 = left → right. */
+  angle: angle.default(180),
+  opacity: unit.default(1),
+  visible: z.boolean().default(true),
+})
+export const RadialPaint = z.strictObject({
+  type: z.literal('radial'),
+  stops: Stops,
+  center: UnitPoint.default({ x: 0.5, y: 0.5 }),
+  opacity: unit.default(1),
+  visible: z.boolean().default(true),
+})
+export const AngularPaint = z.strictObject({
+  type: z.literal('angular'),
+  stops: Stops,
+  /** Start angle, CSS conic convention: 0 = up, clockwise. */
+  angle: angle.default(0),
+  center: UnitPoint.default({ x: 0.5, y: 0.5 }),
+  opacity: unit.default(1),
+  visible: z.boolean().default(true),
+})
+export const Paint = z.discriminatedUnion('type', [
+  SolidPaint,
+  LinearPaint,
+  RadialPaint,
+  AngularPaint,
+])
 export type Paint = z.infer<typeof Paint>
+export type SolidPaint = z.infer<typeof SolidPaint>
+export type LinearPaint = z.infer<typeof LinearPaint>
+export type RadialPaint = z.infer<typeof RadialPaint>
+export type AngularPaint = z.infer<typeof AngularPaint>
+export type GradientPaint = LinearPaint | RadialPaint | AngularPaint
+
+export const BlendMode = z.enum([
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+])
+export type BlendMode = z.infer<typeof BlendMode>
+
+/** Figma constraints: how a child follows its parent when the parent is resized. */
+export const Constraints = z.strictObject({
+  h: z.enum(['left', 'right', 'leftRight', 'center', 'scale']),
+  v: z.enum(['top', 'bottom', 'topBottom', 'center', 'scale']),
+})
+export type Constraints = z.infer<typeof Constraints>
 
 export const LayoutMode = z.enum(['none', 'row', 'column', 'grid'])
 export type LayoutMode = z.infer<typeof LayoutMode>
@@ -94,6 +173,20 @@ export const Stroke = z.strictObject({
   width: finite.min(0).max(1000),
   align: z.enum(['inside', 'center', 'outside']).default('inside'),
   visible: z.boolean().default(true),
+  /** Per-side widths [top, right, bottom, left]; when present it replaces `width` on each side. */
+  sides: z
+    .tuple([
+      finite.min(0).max(1000),
+      finite.min(0).max(1000),
+      finite.min(0).max(1000),
+      finite.min(0).max(1000),
+    ])
+    .optional(),
+  /**
+   * [dash, gap] in px. Rendered as `border-style: dashed`, so the browser picks the actual dash
+   * length: approximate, not exact.
+   */
+  dash: z.tuple([finite.gt(0).max(1000), finite.gt(0).max(1000)]).optional(),
 })
 export type Stroke = z.infer<typeof Stroke>
 
@@ -125,7 +218,8 @@ export type Effect = z.infer<typeof Effect>
 export const Font = z.strictObject({
   family: z
     .string()
-    .regex(/^[\w\s,'"-]{1,120}$/)
+    // Letters and digits in any script (CSS identifiers allow them); no brackets, colons or ;.
+    .regex(/^[\p{L}\p{M}\p{N}_\s,'"-]{1,120}$/u)
     .optional(),
   size: finite.min(1).max(1000).optional(),
   weight: z.number().int().min(1).max(1000).optional(),
@@ -135,6 +229,12 @@ export const Font = z.strictObject({
   letterSpacing: finite.min(-1).max(5).optional(),
   align: z.enum(['left', 'center', 'right', 'justify']).optional(),
   italic: z.boolean().optional(),
+  case: z.enum(['none', 'upper', 'lower', 'title']).optional(),
+  decoration: z.enum(['none', 'underline', 'strike']).optional(),
+  /** Truncate after this many lines (with an ellipsis). */
+  maxLines: z.number().int().min(1).max(1000).optional(),
+  /** Vertical trim: cut the box to cap height / baseline (`text-box`). */
+  trim: z.boolean().optional(),
 })
 export type Font = z.infer<typeof Font>
 
@@ -168,6 +268,11 @@ export const NodeProps = z.strictObject({
   effects: z.array(Effect).max(16),
   font: Font,
   radius: z.tuple([finite.min(0), finite.min(0), finite.min(0), finite.min(0)]),
+  /** Figma corner smoothing, 0..1 (0.6 = iOS). Approximated with `corner-shape: superellipse()`. */
+  cornerSmoothing: unit,
+  blend: BlendMode,
+  /** Used by the editor when a parent is resized (geometry applyConstraints); not CSS. */
+  constraints: Constraints,
   opacity: z.number().min(0).max(1),
   hidden: z.boolean(),
   locked: z.boolean(),

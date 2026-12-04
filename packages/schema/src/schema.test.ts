@@ -165,3 +165,124 @@ describe('break report (phase 1) hardening', () => {
     ).toBe(true)
   })
 })
+
+describe('phase 2e props', () => {
+  const base = { id: 'a1', type: 'frame', name: 'A', parentId: 'p', children: [] }
+  const ok = (over: object) => {
+    const r = CanvasNode.safeParse({ ...base, ...over })
+    expect(r.success, JSON.stringify(r.error?.issues)).toBe(true)
+    return r.data
+  }
+  const bad = (over: object) =>
+    expect(CanvasNode.safeParse({ ...base, ...over }).success).toBe(false)
+  const stops = [
+    { position: 1, color: 'blue' },
+    { position: 0, color: '#f00', opacity: 0.5 },
+  ]
+
+  it('gradient paints parse with defaults', () => {
+    const node = ok({
+      fills: [
+        { type: 'linear', stops },
+        { type: 'radial', stops },
+        { type: 'angular', stops, angle: 30, center: { x: 0, y: 1 } },
+        { type: 'solid', color: 'red' },
+      ],
+    })
+    expect(node?.fills?.[0]).toEqual({
+      type: 'linear',
+      stops: [
+        { position: 1, color: 'blue', opacity: 1 },
+        { position: 0, color: '#f00', opacity: 0.5 },
+      ],
+      angle: 180,
+      opacity: 1,
+      visible: true,
+    })
+    expect(node?.fills?.[1]).toMatchObject({ center: { x: 0.5, y: 0.5 }, opacity: 1 })
+    expect(node?.fills?.[2]).toMatchObject({ angle: 30, center: { x: 0, y: 1 } })
+  })
+
+  it('gradient paints reject bad stops, colors, centers and unknown types', () => {
+    bad({ fills: [{ type: 'linear', stops: [{ position: 0, color: 'red' }] }] })
+    bad({ fills: [{ type: 'linear', stops: [] }] })
+    bad({
+      fills: [
+        {
+          type: 'linear',
+          stops: Array.from({ length: 17 }, (_, i) => ({ position: i / 16, color: 'red' })),
+        },
+      ],
+    })
+    bad({ fills: [{ type: 'linear', stops: [stops[0], { position: 1.5, color: 'red' }] }] })
+    bad({ fills: [{ type: 'linear', stops: [stops[0], { position: 0, color: 'url(x)' }] }] })
+    bad({ fills: [{ type: 'linear', stops: [stops[0], { position: 0, color: 'var(--x)' }] }] })
+    bad({
+      fills: [{ type: 'linear', stops: [stops[0], { position: 0, color: 'red', opacity: 2 }] }],
+    })
+    bad({ fills: [{ type: 'linear', stops, angle: Number.NaN }] })
+    bad({ fills: [{ type: 'linear', stops, angle: 1e9 }] })
+    bad({ fills: [{ type: 'linear', stops, center: { x: 0.5, y: 0.5 } }] })
+    bad({ fills: [{ type: 'radial', stops, center: { x: 2, y: 0 } }] })
+    bad({ fills: [{ type: 'radial', stops, angle: 10 }] })
+    bad({ fills: [{ type: 'diamond', stops }] })
+    bad({ fills: [{ type: 'solid', color: 'red', stops }] })
+  })
+
+  it('strokes: per-side widths and dashes', () => {
+    ok({ strokes: [{ color: '#000', width: 1, sides: [1, 0, 2, 0], dash: [4, 2] }] })
+    bad({ strokes: [{ color: '#000', width: 1, sides: [1, 0, 2] }] })
+    bad({ strokes: [{ color: '#000', width: 1, sides: [1, -1, 2, 0] }] })
+    bad({ strokes: [{ color: '#000', width: 1, dash: [0, 2] }] })
+    bad({ strokes: [{ color: '#000', width: 1, dash: [4, -2] }] })
+    bad({ strokes: [{ color: '#000', width: 1, dash: [4] }] })
+  })
+
+  it('corner smoothing, blend, constraints', () => {
+    ok({ cornerSmoothing: 0.6, blend: 'color-dodge', constraints: { h: 'leftRight', v: 'center' } })
+    bad({ cornerSmoothing: 1.2 })
+    bad({ cornerSmoothing: -0.1 })
+    bad({ blend: 'plus-darker' })
+    bad({ blend: 'multiply; color: red' })
+    bad({ constraints: { h: 'top', v: 'top' } })
+    bad({ constraints: { h: 'left' } })
+    bad({ constraints: { h: 'left', v: 'top', z: 'x' } })
+  })
+
+  it('font: case, decoration, max lines, trim', () => {
+    ok({ font: { case: 'title', decoration: 'strike', maxLines: 3, trim: true } })
+    bad({ font: { case: 'small-caps' } })
+    bad({ font: { decoration: 'overline' } })
+    bad({ font: { maxLines: 0 } })
+    bad({ font: { maxLines: 1.5 } })
+    bad({ font: { maxLines: 1001 } })
+    bad({ font: { trim: 'yes' } })
+  })
+
+  it('documents without any of the new props are still valid', () => {
+    ok({
+      fills: [{ type: 'solid', color: '#fff', opacity: 1, visible: true }],
+      strokes: [{ color: '#000', opacity: 1, width: 1, align: 'inside', visible: true }],
+      font: { size: 12 },
+    })
+  })
+})
+
+describe('font family', () => {
+  const text = { id: 't1', type: 'text', name: 'T', parentId: 'p', children: [] }
+  const ok = (family: string) => CanvasNode.safeParse({ ...text, font: { family } }).success
+  it('takes names in any script', () => {
+    for (const family of [
+      'Inter, sans-serif',
+      '"Noto Sans"',
+      '游ゴシック',
+      'नोटो सैन्स',
+      'Ubuntu_Mono-2',
+    ])
+      expect(ok(family), family).toBe(true)
+  })
+  it('refuses characters that would break out of a CSS value', () => {
+    for (const family of ['Inter; color: red', 'a{}', 'Ubuntu Mono (Nerd Font)', 'a/b', ''])
+      expect(ok(family), family).toBe(false)
+  })
+})

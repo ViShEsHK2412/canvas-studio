@@ -231,21 +231,25 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 **2b. Transform**
 - [x] Move / resize / rotate with handles, including rotated nodes and rotated parents (own axes); rotate from just outside the corners; Shift = aspect / 15° / axis lock; Alt = from centre; multi-selection union box (resize only when nothing involved is rotated). Dragged Hug/Fill axis → Fixed; text e/w drag → fixed width + auto height. Gestures follow the camera if you zoom mid-drag.
 - [x] Live values on the pixel grid, commits rounded to 0.01; size / position / angle chip; arrow nudges 1 / 10 as one undo step (300 ms or before any other command).
-- [ ] Deferred: Ctrl ignores constraints (no constraints yet), flipX/flipY on crossing (no flip props yet), Alt-drag duplicate, auto-layout children move by reordering (2d).
+- [x] Ctrl ignores constraints (2e); auto-layout children move by reordering (2d).
+- [ ] Deferred: flipX/flipY on crossing (no flip props yet), Alt-drag duplicate.
 
 **2c. Snapping & measurement** (`packages/geometry/src/snap.ts`)
 - [x] 6 screen-px threshold (FEEL §4); siblings + parent box + parent padding box (top tier) or other top-level frames, culled to the viewport + 1 screen, cap 300; edges, centres, equal gaps (tldraw's two kinds); resize snaps only the dragged edges; rotated boxes snap by centre; Ctrl disables. Guides and Alt-hover measurements drawn as two-line strokes so they read on light and dark designs.
 - [ ] Known gaps (Low): no snapping after a resize flips past the opposite edge; a change touching more than 5,000 layers is refused by the server's per-change op limit.
 
 **2d. Auto-layout drag & drop**
-- [ ] Live sibling reflow (FLIP-animated), insertion bar when moving between containers, wrap midpoint rules, Ctrl-drag = absolute ("ignore auto layout").
+- [x] Target follows the pointer (topmost container under it, skipping the dragged layers, locked and hidden ones; 8 px / 25% edge band drops beside a container in its parent's flow; a new target waits a frame and 2 px). Own auto layout: live reflow, siblings slide 100 ms (none with reduced motion, never on drop), the lifted layer follows the pointer as a translate. Another auto layout: insertion bar + target outline; midpoint rule after choosing the wrap line (`apps/editor/src/canvas/dropTarget.ts`). Plain frame or Ctrl: leaves the flow and drops where it is. Esc puts it back. Parents stop clipping while a layer is dragged out of them.
+- [x] Keyboard path: arrow keys along the layout move a flow child one slot (one undo step each).
+- [x] Reparenting keeps the visual position (`apps/editor/src/canvas/reparent.ts`: x/y and rotation converted into the new parent, Fill → Fixed outside a flow; break report phase 1, L4).
+- [ ] Deferred: top-level frames never nest by dragging; a nested layer dragged onto empty canvas stays in its frame (rects/text can't sit on a page); Figma's "deeply nest" modifier.
 
 **2e. Panels**
-- [ ] Layers panel: Headless Tree + virtualized rows, rename, drag reorder, hide/lock, selection sync; fast at 10k nodes.
-- [ ] Properties panel v1: auto-layout (direction, gap incl. auto, padding, 3×3 alignment, wrap, clip); sizing Fixed/Hug/Fill + min/max; X/Y, rotation, constraints; **appearance** (multiple fills incl. linear/radial/angular, multiple strokes with per-side width, inside/center/outside, dash); radius per corner; corner smoothing; opacity, blend; effects (drop/inner shadow, layer/background blur); text (local fonts via `queryLocalFonts`, weight, size, line height, letter spacing, align, case, decoration, resizing, max lines, vertical trim `text-box`); `tag` (semantic element).
-- [ ] Keyboard path for editing a multi-selection (resize/position several layers from the panel; interface review 2a–2c, H5).
-- [ ] Mixed values across multi-selection; scrub with pointer capture (pointer lock optional); math in inputs (`Mixed+10`); one undo step per scrub via gesture transactions.
-- [ ] Color: OKLCH picker (culori) + EyeDropper API.
+- [x] Layers panel (`apps/editor/src/ui/layers/`): own virtualized tree instead of Headless Tree (fixed 28 px rows make windowing ~20 lines); rename, drag reorder/reparent (insertion line), hide/lock, selection sync with auto-expand and scroll-into-view, full tree keyboard model. 10k layers: flatten ~2 ms, first render 30–55 ms, scroll 0.2–0.7 ms.
+- [x] Properties panel v1 (`apps/editor/src/ui/inspector/`, schema/codec additions for gradients, per-side and dashed strokes, blend, corner smoothing, text case/decoration/max lines/trim, constraints). Constraints apply when a frame is resized by handle or panel; Ctrl while dragging a handle ignores them. Was: auto-layout (direction, gap incl. auto, padding, 3×3 alignment, wrap, clip); sizing Fixed/Hug/Fill + min/max; X/Y, rotation, constraints; **appearance** (multiple fills incl. linear/radial/angular, multiple strokes with per-side width, inside/center/outside, dash); radius per corner; corner smoothing; opacity, blend; effects (drop/inner shadow, layer/background blur); text (local fonts via `queryLocalFonts`, weight, size, line height, letter spacing, align, case, decoration, resizing, max lines, vertical trim `text-box`); `tag` (semantic element).
+- [x] Keyboard path for editing a multi-selection (resize/position several layers from the panel; interface review 2a–2c, H5).
+- [x] Mixed values across multi-selection; scrub with pointer capture + lock; math in inputs (`Mixed+10`, `*2` per layer); one undo step per scrub (local preview, one commit).
+- [x] Color: OKLCH picker (culori) + EyeDropper API (packages/ui `ColorField` / `ColorPicker`).
 
 **2f. Text, tools, clipboard, shortcuts**
 - [ ] Inline text: Lexical 0.53 mounted inside the frame only while editing; runs ⇄ Lexical nodes; IME-safe; paste sanitized; one undo step per edit session; agent writes to that node blocked while you type.
@@ -253,7 +257,6 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 - [ ] Clipboard: copy writes HTML with our JSON embedded (Figma's trick) + `web application/x-canvas-studio+json`; paste routes internal JSON → images → SVG → plain text. (Paste arbitrary HTML as nodes arrives in Phase 3 with the codec parser.)
 - [ ] Shortcuts via the command registry (tinykeys, `event.code`); cheat-sheet dialog. Note: Ctrl+W/T/N/Tab can't be captured in a browser tab.
 
-- [ ] Reparenting keeps the node's visual position (convert x/y between parents; break report phase 1, L4).
 
 **Deferred from Phase 2:** Smart Selection, Tidy up, Scale tool, grid track spans.
 

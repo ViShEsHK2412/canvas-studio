@@ -1,4 +1,4 @@
-import { frameSize, isAutoLayout } from '@canvas/codec'
+import { frameSize, isAutoLayout, paintBackground } from '@canvas/codec'
 import {
   type Box,
   type Camera,
@@ -13,6 +13,7 @@ import {
   type Rect,
   rasterScale,
   rectToScreen,
+  rotate,
   round2,
   SNAP_THRESHOLD_PX,
   screenToWorld,
@@ -31,6 +32,15 @@ import { isShortcutSurface, isTypingTarget } from '../ui/shortcuts.ts'
 import { typeName } from '../ui/typeName.ts'
 import { cameraActions, FIT_PADDING, frameRect, pageFrames } from './cameraActions.ts'
 import s from './canvas.module.css'
+import { constrainedChildren, constraintOps } from './constraints.ts'
+import {
+  containerUnder,
+  edgeRedirect,
+  liftOps,
+  type Structure,
+  sameOrder,
+  slotIn,
+} from './dropTarget.ts'
 import { FRAME_SRCDOC, FrameRenderer } from './frameRenderer.ts'
 import {
   boundsOf,
@@ -40,6 +50,7 @@ import {
   movable,
   moveOps,
   nodeStart,
+  placeable,
   resizeOps,
   rotatable,
   rotateOps,
@@ -58,7 +69,11 @@ import {
 } from './interaction.ts'
 import { deepestAt, isTopLevel, measureNode, parentAngle } from './measure.ts'
 import { boxToScreen, drawOverlay, EMPTY_OVERLAY, type OverlayState, titleBand } from './overlay.ts'
-import { lockedDeep, type PickMode, pathTo, pick, toggle } from './selection.ts'
+import { reparentOps } from './reparent.ts'
+import { editLocked, type PickMode, pathTo, pick, toggle } from './selection.ts'
+
+/** Above this many siblings the reflow jumps instead of sliding (FEEL.md §7 frame budget). */
+const MAX_SLIDING = 200
 
 /** FEEL.md §2: hover comes back this long after the camera stops. */
 const HOVER_RESUME_MS = 64
@@ -208,7 +223,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     if (ids.length === 1) {
       const node = get(ids[0] as string)
       return {
-        resize: !!node && !lockedDeep(get, node.id),
+        resize: !!node && !editLocked(get, node.id),
         rotate: rotatable(services, ids[0] as string),
       }
     }
@@ -216,7 +231,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       const m = measureNode(store, services.frames, id)
       const node = get(id)
       return (
-        movable(services, id) &&
+        placeable(services, id) &&
         !!m &&
         m.box.angle === 0 &&
         !!node &&
@@ -326,7 +341,11 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     if (box) state.chip = chipText(d, box)
     if (d.kind === 'moving' || d.kind === 'resizing') {
       state.guides = d.guides
-      if (d.kind === 'moving') state.gaps = d.gaps
+      if (d.kind === 'moving') {
+        state.gaps = d.gaps
+        state.dropBar = d.structure?.bar ?? null
+        state.dropTarget = d.structure?.outline ?? null
+      }
     }
     if (d.kind === 'marquee') {
       const s0 = worldToScreen(camera.camera, d.origin)
@@ -553,6 +572,9 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         targets: snapTargets(services, list, pageId, view),
         ops: [],
         guides: [],
+        constrained: new Map(
+          nodes.map((n) => [n.id, constrainedChildren(store, services.frames, n.id)]),
+        ),
       }
       return true
     }
@@ -572,8 +594,211 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       ops: [],
       guides: [],
       gaps: [],
+      structure: structureFor(nodes),
     }
+    if (!drag.current.structure && nodes.some((n) => n.flow))
+      ui().toast({
+        level: 'info',
+        message: 'Layers from different parents move only where they have their own position.',
+      })
     return true
+  }
+
+  /** Nested layers sharing one parent can be reordered or reparented by the drag (2d). */
+  const structureFor = (nodes: NodeStart[]): Structure | null => {
+    const parents = new Set(nodes.map((n) => get(n.id)?.parentId ?? null))
+    const parentId = parents.size === 1 ? [...parents][0] : null
+    const parent = parentId ? get(parentId) : undefined
+    if (!parentId || !parent || parent.type === 'page') return null
+    // Drag in layer order, so a reorder keeps the dragged layers' relative order.
+    nodes.sort((a, b) => parent.children.indexOf(a.id) - parent.children.indexOf(b.id))
+    return {
+      parentId,
+      parentBox: measureNode(store, services.frames, parentId)?.box ?? null,
+      siblings: [...parent.children],
+      flow: nodes.every((n) => n.flow),
+      target: parentId,
+      candidate: null,
+      drop: null,
+      bar: null,
+      outline: null,
+      slot: null,
+      lifted: [],
+      unclipped: [],
+      slides: [],
+      blocked: false,
+    }
+  }
+
+  type Moving = Extract<Drag, { kind: 'moving' }>
+
+  /** The sibling after the dragged layers in their parent when the drag started. */
+  const nextSibling = (s: Structure, ids: readonly string[]) => {
+    const last = Math.max(...ids.map((id) => s.siblings.indexOf(id)))
+    return s.siblings.slice(last + 1).find((id) => !ids.includes(id)) ?? null
+  }
+
+  /**
+   * One frame of a drag that can change the tree (FEEL.md §6). The target container follows the
+   * pointer; inside its own auto layout the layers reflow live, into another one an insertion bar
+   * shows the slot, and anywhere else (or with Ctrl) they leave the flow and drop where they are.
+   */
+  const updateStructure = (d: Moving, delta: Vec, ctrl: boolean, p: Vec, plain: () => Op[]) => {
+    const s = d.structure as Structure
+    const ids = d.nodes.map((n) => n.id)
+    const dragged = new Set(ids)
+    const w = world(p)
+    let under: string | null = null
+    const hit = frameAt(p)
+    if (hit?.body && lodRef.current.live.has(hit.id)) {
+      services.frames.flushAll()
+      under = containerUnder(services, hit.id, w, dragged)
+      if (under) under = edgeRedirect(services, under, w, camera.camera.zoom)
+    }
+    // A new target is accepted once the pointer stays on it for another frame and moves 2px.
+    if (under !== s.target) {
+      if (s.candidate?.id === under) {
+        if (Math.hypot(p.x - s.candidate.at.x, p.y - s.candidate.at.y) > 2) {
+          s.target = under
+          s.candidate = null
+        }
+      } else s.candidate = { id: under, at: p }
+    } else s.candidate = null
+    // The target was deleted elsewhere mid-drag: fall back to the source parent.
+    if (s.target && !get(s.target)) s.target = s.parentId
+    s.bar = null
+    s.outline = null
+    s.blocked = false
+    // No frame under the pointer means the page (break report 2d/2e H1): frames can land there;
+    // other layers can't, and the drop is refused like Escape.
+    if (s.target === null) {
+      if (!pageId || !d.nodes.every((n) => get(n.id)?.type === 'frame')) {
+        s.drop = null
+        s.blocked = true
+      } else s.drop = { parentId: pageId, beforeId: null, absolute: true }
+      return liftOps(d.nodes, s.parentBox, delta)
+    }
+    const targetId = s.target
+    const flowTarget = isAutoLayout(get(targetId)) && !ctrl
+    if (targetId === s.parentId && !(flowTarget && s.flow)) {
+      if (!s.flow) {
+        s.drop = null
+        return plain()
+      }
+      // Ctrl inside its own auto layout: the layer leaves the flow where it is dropped.
+      s.drop = { parentId: s.parentId, beforeId: nextSibling(s, ids), absolute: true }
+      return liftOps(d.nodes, s.parentBox, delta)
+    }
+    if (flowTarget) {
+      const slot = slotIn(services, targetId, w, dragged)
+      s.drop = { parentId: targetId, beforeId: slot.beforeId, absolute: false }
+      // Live reflow in its own auto layout: the real layers move to the slot.
+      if (targetId === s.parentId)
+        return ids.map(
+          (id) => ({ op: 'move', id, parentId: targetId, beforeId: slot.beforeId }) as Op,
+        )
+      s.bar = slot.bar
+    } else {
+      s.drop = { parentId: targetId, beforeId: null, absolute: true }
+    }
+    s.outline = measureNode(store, services.frames, targetId)?.box ?? null
+    return liftOps(d.nodes, s.parentBox, delta)
+  }
+
+  const frameRendererOf = (id: string) => {
+    const frameId = store.doc.frameOf(id)
+    return frameId ? services.frames.renderer(frameId) : null
+  }
+
+  /** Put back what the drag changed on the frame's elements (translate / z-index). */
+  const clearLifted = (s: Structure) => {
+    for (const el of s.lifted) {
+      el.style.translate = ''
+      el.style.zIndex = ''
+    }
+    s.lifted = []
+    for (const [el, overflow] of s.unclipped) el.style.overflow = overflow
+    s.unclipped = []
+    for (const a of s.slides) a.cancel()
+    s.slides = []
+  }
+
+  /**
+   * A layer dragged out of its parent stays visible: the frames between it and its top-level frame
+   * stop clipping until the drag ends (the iframe itself still clips at the frame's edge).
+   */
+  const unclip = (s: Structure) => {
+    if (s.unclipped.length > 0) return
+    const renderer = frameRendererOf(s.parentId)
+    for (let id: string | null = s.parentId; id; id = get(id)?.parentId ?? null) {
+      if (isTopLevel(store, get(id))) break
+      const el = renderer?.element(id)
+      if (el) s.unclipped.push([el, el.style.overflow])
+    }
+    for (const [el] of s.unclipped) el.style.overflow = 'visible'
+  }
+
+  /** The reflowed layers sit in their new slot; a translate keeps them under the pointer. */
+  const placeLifted = (d: Moving, delta: Vec) => {
+    const s = d.structure as Structure
+    // Clear all, then measure all, then write all: one layout per frame, not one per layer.
+    const els = d.nodes.map((n) => frameRendererOf(n.id)?.element(n.id) ?? null)
+    for (const el of els) if (el) el.style.translate = ''
+    const boxes = d.nodes.map((n) => measureNode(store, services.frames, n.id))
+    d.nodes.forEach((n, i) => {
+      const el = els[i]
+      const m = boxes[i]
+      if (!el || !m) return
+      const v = rotate(
+        {
+          x: n.box.origin.x + delta.x - m.box.origin.x,
+          y: n.box.origin.y + delta.y - m.box.origin.y,
+        },
+        -n.parentAngle,
+      )
+      el.style.translate = `${round2(v.x)}px ${round2(v.y)}px`
+      el.style.zIndex = '1'
+      if (!s.lifted.includes(el)) s.lifted.push(el)
+    })
+  }
+
+  /** Where the siblings are on screen now (the start of their slide). */
+  const siblingRects = (d: Moving) => {
+    const s = d.structure as Structure
+    const renderer = frameRendererOf(s.parentId)
+    const rects = new Map<HTMLElement, DOMRect>()
+    for (const id of get(s.parentId)?.children ?? []) {
+      const el = renderer?.element(id)
+      if (el && !d.nodes.some((n) => n.id === id)) rects.set(el, el.getBoundingClientRect())
+    }
+    return rects
+  }
+
+  /**
+   * FEEL.md §6, the one canvas animation: siblings slide 100 ms to their new place, so a jump under
+   * the pointer can be followed. Interruptible (starts from where they are); none with reduced motion.
+   */
+  const slideSiblings = (d: Moving, before: Map<HTMLElement, DOMRect>) => {
+    const s = d.structure as Structure
+    for (const a of s.slides) a.cancel()
+    s.slides = []
+    // FEEL.md §7: big flows skip the slide rather than miss the frame budget.
+    const reduce =
+      before.size > MAX_SLIDING || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const angle = (d.structure as Structure).parentBox?.angle ?? 0
+    for (const [el, from] of before) {
+      for (const a of el.getAnimations()) a.cancel()
+      if (reduce) continue
+      const to = el.getBoundingClientRect()
+      const v = rotate({ x: from.left - to.left, y: from.top - to.top }, -angle)
+      if (Math.abs(v.x) < 0.5 && Math.abs(v.y) < 0.5) continue
+      s.slides.push(
+        el.animate([{ translate: `${v.x}px ${v.y}px` }, { translate: '0px 0px' }], {
+          duration: 100,
+          easing: 'ease-out',
+        }),
+      )
+    }
   }
 
   /** Recompute the gesture for the current pointer and modifiers (also when only a modifier changed). */
@@ -612,19 +837,44 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     if (d.kind === 'moving') {
       d.guides = []
       d.gaps = []
-      const snap = m.ctrl
-        ? null
-        : (moving: Rect, lines: Parameters<typeof snapRect>[3]) => {
-            const res = snapRect(moving, d.targets, threshold, lines)
-            d.guides = res.guides
-            d.gaps = res.gaps
-            return { x: res.dx, y: res.dy }
-          }
-      d.ops = moveOps(d.nodes, d.union, delta, {
-        axisLock: m.shift,
-        snap,
-        centersOnly: d.centersOnly,
-      }).ops
+      const plain = () => {
+        const snap = m.ctrl
+          ? null
+          : (moving: Rect, lines: Parameters<typeof snapRect>[3]) => {
+              const res = snapRect(moving, d.targets, threshold, lines)
+              d.guides = res.guides
+              d.gaps = res.gaps
+              return { x: res.dx, y: res.dy }
+            }
+        return moveOps(d.nodes, d.union, delta, {
+          axisLock: m.shift,
+          snap,
+          centersOnly: d.centersOnly,
+        }).ops
+      }
+      const s = d.structure
+      if (s) {
+        d.ops = updateStructure(d, delta, m.ctrl, p, plain)
+        if (viewportRef.current) viewportRef.current.style.cursor = s.blocked ? 'not-allowed' : ''
+        const drop = s.drop
+        const reflow = !!drop && !drop.absolute && drop.parentId === s.parentId
+        if (!reflow) clearLifted(s)
+        const slot = reflow ? String(drop.beforeId) : null
+        const slide = reflow && slot !== s.slot ? siblingRects(d) : null
+        s.slot = slot
+        if (!store.setPreview(d.ops)) {
+          finishGesture(false)
+          return
+        }
+        services.frames.flushAll()
+        if (reflow) {
+          if (slide) slideSiblings(d, slide)
+          placeLifted(d, delta)
+        } else if (drop) unclip(s)
+        scheduleRef.current()
+        return
+      }
+      d.ops = plain()
     } else if (d.kind === 'resizing') {
       d.guides = []
       const snap = m.ctrl
@@ -639,6 +889,21 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         fromCenter: m.alt,
         snap,
       })
+      // Children follow their constraints; Ctrl resizes the frame alone (FEEL.md §5).
+      if (!m.ctrl) {
+        const extra: Op[] = []
+        for (const op of d.ops) {
+          const children = op.op === 'update' ? d.constrained.get(op.id) : undefined
+          const start = op.op === 'update' ? d.nodes.find((n) => n.id === op.id) : undefined
+          if (!children?.length || !start || op.op !== 'update') continue
+          const to = {
+            width: (op.set.width as { value?: number } | undefined)?.value ?? start.width,
+            height: (op.set.height as { value?: number } | undefined)?.value ?? start.height,
+          }
+          extra.push(...constraintOps(children, start, to))
+        }
+        d.ops = [...d.ops, ...extra]
+      }
     } else {
       const r = rotateOps(d.node, d.center, a, b, m.shift)
       d.ops = r.ops
@@ -663,6 +928,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       scheduleRef.current()
       return
     }
+    if (d.kind === 'moving' && d.structure && finishStructure(d, commit)) return
     const ops = d.ops.map(rounded)
     const changed = ops.some(
       (op) =>
@@ -692,6 +958,60 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       })
     scheduleRef.current()
   }
+  /** Drop a tree-changing drag (2d). Returns false when it was a plain move (the usual commit). */
+  const finishStructure = (d: Moving, commit: boolean): boolean => {
+    const s = d.structure as Structure
+    clearLifted(s)
+    if (commit && s.blocked) {
+      store.clearPreview()
+      ui().toast({
+        level: 'info',
+        message: 'Only frames can sit directly on the canvas. Drop the layer inside a frame.',
+      })
+      scheduleRef.current()
+      return true
+    }
+    if (!commit || !s.drop) return false
+    const ids = d.nodes.map((n) => n.id)
+    const drop = s.drop
+    if (
+      !drop.absolute &&
+      drop.parentId === s.parentId &&
+      sameOrder(s.siblings, ids, drop.beforeId)
+    ) {
+      store.clearPreview()
+      scheduleRef.current()
+      return true
+    }
+    // Measured as shown now (the drop position); converted using the layers' saved props.
+    services.frames.flushAll()
+    const ops = reparentOps(services, ids, drop.parentId, drop.beforeId, {
+      absolute: drop.absolute,
+      original: before.current,
+    }).map(rounded)
+    if (ops.length === 0 || !store.setPreview(ops)) {
+      store.clearPreview()
+      scheduleRef.current()
+      return true
+    }
+    store.commitPending()
+    services.connection
+      .run('document.apply', {
+        ops,
+        label: gestureLabel(
+          'Move',
+          d.nodes.map((n) => n.name),
+        ),
+      })
+      .then(() => store.settlePending())
+      .catch((error: unknown) => {
+        store.clearPreview()
+        ui().toast({ level: 'error', message: describeFailure(error) })
+      })
+    scheduleRef.current()
+    return true
+  }
+
   cancelRef.current = () => {
     if (drag.current.kind !== 'idle') finishGesture(false)
   }
@@ -917,8 +1237,9 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       <p id="canvas-help" className={s.srOnly}>
         Enter selects the first layer inside, Shift+Enter or Escape goes up a level, Tab and
         Shift+Tab move between layers at the same level, Ctrl+A selects all of them, arrow keys
-        nudge by 1 pixel (Shift for 10), Delete removes. Escape clears the selection so Tab leaves
-        the canvas. Scroll or hold Space and drag to pan; Ctrl+scroll to zoom.
+        nudge by 1 pixel (Shift for 10). In an auto layout, arrow keys along its direction change
+        the order instead. Delete removes. Escape clears the selection so Tab leaves the canvas.
+        Scroll or hold Space and drag to pan; Ctrl+scroll to zoom.
       </p>
       <SelectionStatus />
     </div>
@@ -987,7 +1308,7 @@ const FrameHost = memo(function FrameHost({
       {tier !== 'live' ? (
         <div
           className={s.placeholder}
-          style={{ background: fill?.color ?? '#ffffff', opacity: fill?.opacity ?? 1 }}
+          style={{ background: fill ? paintBackground(fill) : '#ffffff' }}
         />
       ) : null}
       {tier !== 'placeholder' ? <LiveFrame id={id} /> : null}

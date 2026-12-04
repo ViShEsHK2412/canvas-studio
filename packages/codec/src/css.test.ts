@@ -1,6 +1,14 @@
 import type { CanvasNode } from '@canvas/schema'
 import { describe, expect, it } from 'vitest'
-import { colorWithOpacity, cssFor, cssText, frameSize, strokeOverlayCss } from './css.ts'
+import {
+  colorWithOpacity,
+  cssFor,
+  cssText,
+  frameSize,
+  paintBackground,
+  paintImage,
+  strokeOverlayCss,
+} from './css.ts'
 
 const frame = (over: Partial<CanvasNode> = {}): CanvasNode => ({
   id: 'f',
@@ -154,21 +162,23 @@ describe('node → CSS', () => {
       align,
       visible: true,
     })
-    expect(strokeOverlayCss(frame({ strokes: [stroke('inside')], radius: [8, 8, 8, 8] }))).toEqual({
-      position: 'absolute',
-      inset: '0',
-      'pointer-events': 'none',
-      'box-shadow': 'inset 0 0 0 4px #000',
-      'border-radius': '8px 8px 8px 8px',
-    })
-    expect(strokeOverlayCss(frame({ strokes: [stroke('center')] }))?.['box-shadow']).toBe(
+    expect(strokeOverlayCss(frame({ strokes: [stroke('inside')], radius: [8, 8, 8, 8] }))).toEqual([
+      {
+        position: 'absolute',
+        inset: '0',
+        'pointer-events': 'none',
+        'box-shadow': 'inset 0 0 0 4px #000',
+        'border-radius': '8px 8px 8px 8px',
+      },
+    ])
+    expect(strokeOverlayCss(frame({ strokes: [stroke('center')] }))[0]?.['box-shadow']).toBe(
       'inset 0 0 0 2px #000, 0 0 0 2px #000',
     )
-    expect(strokeOverlayCss(frame({ strokes: [stroke('outside')] }))).toBeNull()
+    expect(strokeOverlayCss(frame({ strokes: [stroke('outside')] }))).toEqual([])
     expect(cssFor(frame({ strokes: [stroke('outside')] }), frame())['box-shadow']).toBe(
       '0 0 0 4px #000',
     )
-    expect(strokeOverlayCss(frame())).toBeNull()
+    expect(strokeOverlayCss(frame())).toEqual([])
   })
 
   it('a hidden top-level frame still renders; hidden children do not', () => {
@@ -233,5 +243,258 @@ describe('node → CSS', () => {
       ),
     ).toEqual({ width: 1440, height: 1 })
     expect(cssText({ a: '1', b: '2px' })).toBe('a: 1; b: 2px')
+  })
+})
+
+describe('phase 2e appearance', () => {
+  const text = (over: Partial<CanvasNode>): CanvasNode => ({
+    id: 't',
+    type: 'text',
+    name: 'T',
+    parentId: 'f',
+    children: [],
+    ...over,
+  })
+  const stop = (position: number, color: string, opacity = 1) => ({ position, color, opacity })
+  const linear = (angle = 180, opacity = 1) => ({
+    type: 'linear' as const,
+    stops: [stop(0, 'red'), stop(1, 'blue')],
+    angle,
+    opacity,
+    visible: true,
+  })
+  const solid = (color: string, opacity = 1) => ({
+    type: 'solid' as const,
+    color,
+    opacity,
+    visible: true,
+  })
+
+  it('gradients: sorted stops, paint opacity multiplies stop opacity, normalised angles', () => {
+    expect(
+      paintImage({
+        type: 'linear',
+        stops: [stop(1, 'blue'), stop(0, 'red', 0.5)],
+        angle: 90,
+        opacity: 0.5,
+        visible: true,
+      }),
+    ).toBe(
+      'linear-gradient(90deg, color-mix(in srgb, red 25%, transparent) 0%, color-mix(in srgb, blue 50%, transparent) 100%)',
+    )
+    expect(paintImage(linear(-90))).toBe('linear-gradient(270deg, red 0%, blue 100%)')
+    expect(paintImage(linear(540))).toBe('linear-gradient(180deg, red 0%, blue 100%)')
+    expect(
+      paintImage({
+        type: 'radial',
+        stops: [stop(0, 'red'), stop(0.5, 'lime'), stop(1, 'blue')],
+        center: { x: 0.25, y: 0.75 },
+        opacity: 1,
+        visible: true,
+      }),
+    ).toBe('radial-gradient(ellipse farthest-corner at 25% 75%, red 0%, lime 50%, blue 100%)')
+    expect(
+      paintImage({
+        type: 'angular',
+        stops: [stop(0, 'red'), stop(1, 'blue')],
+        angle: 45,
+        center: { x: 0.5, y: 0.5 },
+        opacity: 1,
+        visible: true,
+      }),
+    ).toBe('conic-gradient(from 45deg at 50% 50%, red 0%, blue 100%)')
+    expect(paintBackground(solid('#fff', 0.5))).toBe('color-mix(in srgb, #fff 50%, transparent)')
+    expect(paintBackground(linear())).toBe('linear-gradient(180deg, red 0%, blue 100%)')
+  })
+
+  it('fills: gradients stack as background layers, top first; a lone gradient has no color', () => {
+    const one = cssFor(frame({ fills: [linear()] }), frame())
+    expect(one['background-image']).toBe('linear-gradient(180deg, red 0%, blue 100%)')
+    expect(one['background-color']).toBeUndefined()
+    expect(
+      cssFor(
+        frame({ fills: [solid('red'), linear(), { ...solid('lime'), visible: false }] }),
+        frame(),
+      )['background-image'],
+    ).toBe('linear-gradient(180deg, red 0%, blue 100%), linear-gradient(red, red)')
+  })
+
+  it('text: a gradient on top clips to the glyphs; a solid on top stays a color', () => {
+    const css = cssFor(text({ fills: [solid('#111'), linear()] }), frame())
+    expect(css).toMatchObject({
+      'background-image': 'linear-gradient(180deg, red 0%, blue 100%), linear-gradient(#111, #111)',
+      'background-clip': 'text',
+      '-webkit-background-clip': 'text',
+      color: 'transparent',
+    })
+    const top = cssFor(text({ fills: [linear(), solid('#111')] }), frame())
+    expect(top.color).toBe('#111')
+    expect(top['background-image']).toBeUndefined()
+  })
+
+  it('strokes: dashed and per-side strokes use border overlays, offset per alignment', () => {
+    const base = { color: '#000', opacity: 1, visible: true }
+    expect(
+      strokeOverlayCss(
+        frame({
+          radius: [8, 8, 8, 8],
+          strokes: [{ ...base, width: 2, align: 'inside', dash: [4, 2] }],
+        }),
+      ),
+    ).toEqual([
+      {
+        position: 'absolute',
+        inset: '0',
+        'pointer-events': 'none',
+        'box-sizing': 'border-box',
+        'border-style': 'dashed',
+        'border-width': '2px 2px 2px 2px',
+        'border-color': '#000',
+        'border-radius': '8px 8px 8px 8px',
+      },
+    ])
+    const center = strokeOverlayCss(
+      frame({
+        radius: [8, 0, 0, 8],
+        strokes: [{ ...base, width: 1, align: 'center', sides: [2, 0, 4, 0] }],
+      }),
+    )[0]
+    expect(center).toMatchObject({
+      inset: '-1px 0px -2px 0px',
+      'border-style': 'solid',
+      'border-width': '2px 0px 4px 0px',
+      'border-radius': '8px 0px 0px 8px / 9px 0px 0px 10px',
+    })
+    const outside = strokeOverlayCss(
+      frame({
+        radius: [6, 6, 6, 6],
+        strokes: [{ ...base, opacity: 0.5, width: 4, align: 'outside', dash: [8, 8] }],
+      }),
+    )[0]
+    expect(outside).toMatchObject({
+      inset: '-4px -4px -4px -4px',
+      'border-radius': '10px 10px 10px 10px',
+      'border-color': 'color-mix(in srgb, #000 50%, transparent)',
+    })
+    // A non-simple outside stroke is not also drawn as a box-shadow on the element.
+    expect(
+      cssFor(frame({ strokes: [{ ...base, width: 4, align: 'outside', dash: [8, 8] }] }), frame())[
+        'box-shadow'
+      ],
+    ).toBeUndefined()
+  })
+
+  it('strokes: equal sides stay on the cheap box-shadow path; zero widths draw nothing', () => {
+    const base = { color: '#000', opacity: 1, visible: true }
+    expect(
+      strokeOverlayCss(
+        frame({ strokes: [{ ...base, width: 1, align: 'inside', sides: [3, 3, 3, 3] }] }),
+      )[0]?.['box-shadow'],
+    ).toBe('inset 0 0 0 3px #000')
+    expect(
+      strokeOverlayCss(frame({ strokes: [{ ...base, width: 0, align: 'inside', dash: [1, 1] }] })),
+    ).toEqual([])
+    expect(
+      strokeOverlayCss(
+        frame({ strokes: [{ ...base, width: 1, align: 'inside', sides: [0, 0, 0, 0] }] }),
+      ),
+    ).toEqual([])
+    expect(strokeOverlayCss(text({ strokes: [{ ...base, width: 2, align: 'inside' }] }))).toEqual(
+      [],
+    )
+  })
+
+  it('strokes: several layers keep array order (last = top), simple runs share a layer', () => {
+    const s = (color: string, width: number, align: 'inside' | 'center' | 'outside') => ({
+      color,
+      opacity: 1,
+      width,
+      align,
+      visible: true,
+    })
+    const layers = strokeOverlayCss(
+      frame({
+        strokes: [
+          s('red', 1, 'inside'),
+          { ...s('blue', 2, 'inside'), dash: [4, 4] as [number, number] },
+          s('green', 3, 'inside'),
+          s('black', 2, 'center'),
+        ],
+      }),
+    )
+    expect(layers.map((l) => l['box-shadow'] ?? l['border-color'])).toEqual([
+      'inset 0 0 0 1px red',
+      'blue',
+      'inset 0 0 0 1px black, 0 0 0 1px black, inset 0 0 0 3px green',
+    ])
+    expect(
+      cssFor(frame({ strokes: [s('red', 1, 'outside'), s('blue', 2, 'outside')] }), frame())[
+        'box-shadow'
+      ],
+    ).toBe('0 0 0 2px blue, 0 0 0 1px red')
+  })
+
+  it('corner smoothing → corner-shape superellipse, also on stroke layers', () => {
+    const smooth = (cornerSmoothing: number, radius: [number, number, number, number]) =>
+      frame({ cornerSmoothing, radius })
+    expect(cssFor(smooth(0.6, [8, 8, 8, 8]), frame())['corner-shape']).toBe('superellipse(1.6)')
+    expect(cssFor(smooth(1, [8, 8, 8, 8]), frame())['corner-shape']).toBe('superellipse(2)')
+    expect(cssFor(smooth(0, [8, 8, 8, 8]), frame())['corner-shape']).toBeUndefined()
+    expect(cssFor(smooth(1, [0, 0, 0, 0]), frame())['corner-shape']).toBeUndefined()
+    const base = { color: '#000', opacity: 1, visible: true }
+    const layers = strokeOverlayCss(
+      frame({
+        cornerSmoothing: 0.5,
+        radius: [8, 8, 8, 8],
+        strokes: [
+          { ...base, width: 1, align: 'inside' },
+          { ...base, width: 1, align: 'inside', dash: [2, 2] },
+        ],
+      }),
+    )
+    expect(layers.map((l) => l['corner-shape'])).toEqual(['superellipse(1.5)', 'superellipse(1.5)'])
+  })
+
+  it('blend → mix-blend-mode, omitted for normal; constraints never change CSS', () => {
+    expect(cssFor(frame({ blend: 'color-dodge' }), frame())['mix-blend-mode']).toBe('color-dodge')
+    expect(cssFor(frame({ blend: 'normal' }), frame())['mix-blend-mode']).toBeUndefined()
+    const node = frame({ x: 10, y: 20, width: { mode: 'fixed', value: 50 } })
+    expect(cssFor({ ...node, constraints: { h: 'scale', v: 'bottom' } }, frame())).toEqual(
+      cssFor(node, frame()),
+    )
+  })
+
+  it('text: case, decoration, vertical trim', () => {
+    expect(
+      cssFor(text({ font: { case: 'title', decoration: 'strike', trim: true } }), frame()),
+    ).toMatchObject({
+      'text-transform': 'capitalize',
+      'text-decoration-line': 'line-through',
+      'text-box': 'trim-both cap alphabetic',
+    })
+    expect(
+      cssFor(text({ font: { case: 'upper', decoration: 'underline' } }), frame()),
+    ).toMatchObject({ 'text-transform': 'uppercase', 'text-decoration-line': 'underline' })
+    expect(cssFor(text({ font: { case: 'lower' } }), frame())['text-transform']).toBe('lowercase')
+    const none = cssFor(text({ font: { case: 'none', decoration: 'none', trim: false } }), frame())
+    expect(none['text-transform']).toBeUndefined()
+    expect(none['text-decoration-line']).toBeUndefined()
+    expect(none['text-box']).toBeUndefined()
+  })
+
+  it('text: max lines clamps without breaking position or hidden', () => {
+    const clamped = cssFor(text({ x: 5, y: 6, font: { maxLines: 3 } }), frame())
+    expect(clamped).toMatchObject({
+      position: 'absolute',
+      left: '5px',
+      top: '6px',
+      display: '-webkit-box',
+      '-webkit-box-orient': 'vertical',
+      '-webkit-line-clamp': '3',
+      overflow: 'hidden',
+    })
+    expect(cssFor(text({ hidden: true, font: { maxLines: 3 } }), frame()).display).toBe('none')
+    const flow = frame({ layout: { mode: 'column' } })
+    expect(cssFor(text({ font: { maxLines: 1 } }), flow).position).toBe('relative')
   })
 })

@@ -211,6 +211,10 @@ describe('break report (2a–2c) regressions', () => {
     expect(label.length).toBeLessThanOrEqual(LABEL_MAX)
     expect(label.startsWith('Resize N')).toBe(true)
     expect(gestureLabel('Move', ['a', 'b'])).toBe('Move 2 layers')
+    // 2d/2e L7: never cut an emoji in half.
+    const emoji = gestureLabel('Move', ['😀'.repeat(200)])
+    expect(emoji.length).toBeLessThanOrEqual(LABEL_MAX)
+    expect(emoji.endsWith('😀…')).toBe(true)
   })
   it('L5: a one-line text keeps its left/right handles; top/bottom need 40px of height', () => {
     const text = { x: 0, y: 0, width: 200, height: 24 }

@@ -125,35 +125,34 @@ export class FrameRenderer {
     this.applyStrokeLayer(el, node)
   }
 
-  /** Inside/center strokes: a child layer kept above the node's content (always the last child). */
+  /**
+   * Stroke layers (strokeOverlayCss): child elements marked data-stroke (never data-id), kept as
+   * the last children, in order, above the node's content. Existing layers are reused in place;
+   * extras are removed and missing ones appended.
+   */
   private applyStrokeLayer(el: HTMLElement, node: CanvasNode): void {
-    const css = strokeOverlayCss(node)
-    let layer = el.lastElementChild as HTMLElement | null
-    if (layer && !layer.hasAttribute('data-stroke')) layer = null
-    if (!css) {
-      layer?.remove()
-      return
-    }
-    if (!layer) {
-      layer = this.document.createElement('div')
-      layer.setAttribute('data-stroke', '')
-      layer.setAttribute('aria-hidden', 'true')
-      el.append(layer)
-    }
-    layer.removeAttribute('style')
-    for (const [key, value] of Object.entries(css)) layer.style.setProperty(key, value)
+    const styles = strokeOverlayCss(node)
+    const layers = strokeLayers(el)
+    for (const extra of layers.splice(styles.length)) extra.remove()
+    styles.forEach((css, i) => {
+      let layer = layers[i]
+      if (!layer) {
+        layer = this.document.createElement('div')
+        layer.setAttribute('data-stroke', '')
+        layer.setAttribute('aria-hidden', 'true')
+        el.append(layer)
+      }
+      layer.removeAttribute('style')
+      for (const [key, value] of Object.entries(css)) layer.style.setProperty(key, value)
+    })
   }
 
   /** Make the element's children match node.children, in order, moving or removing as needed. */
   private syncChildren(el: HTMLElement, node: CanvasNode): void {
     if (node.type === 'text') return
     const wanted = new Set(node.children)
-    let layer: HTMLElement | null = null
     for (const child of [...el.children] as HTMLElement[]) {
-      if (child.hasAttribute('data-stroke')) {
-        layer = child
-        continue
-      }
+      if (child.hasAttribute('data-stroke')) continue
       const childId = child.dataset.id
       if (!childId || !wanted.has(childId)) child.remove()
     }
@@ -162,12 +161,19 @@ export class FrameRenderer {
       if (!child) return
       if (el.children[index] !== child) el.insertBefore(child, el.children[index] ?? null)
     })
-    // The stroke layer always stays on top.
-    if (layer && el.lastElementChild !== layer) el.append(layer)
+    // Stroke layers always stay on top, in their own order (moved only when out of place).
+    const layers = strokeLayers(el)
+    const tail = [...el.children].slice(el.children.length - layers.length)
+    if (layers.some((layer, i) => tail[i] !== layer)) for (const layer of layers) el.append(layer)
   }
 
   dispose(): void {
     this.elements.clear()
     this.root = null
   }
+}
+
+/** The element's own stroke layers (direct children only), in DOM order. */
+function strokeLayers(el: HTMLElement): HTMLElement[] {
+  return ([...el.children] as HTMLElement[]).filter((c) => c.hasAttribute('data-stroke'))
 }

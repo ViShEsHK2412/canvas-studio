@@ -8,6 +8,8 @@ import {
   type Vec,
 } from '@canvas/geometry'
 import type { Op } from '@canvas/schema'
+import type { ConstrainedChild } from './constraints.ts'
+import type { Structure } from './dropTarget.ts'
 
 export type { Handle }
 
@@ -215,6 +217,8 @@ export type Drag =
       ops: Op[]
       guides: Guide[]
       gaps: GapGuide[]
+      /** Nested layers can change parent or flow position (2d); null for top-level frames. */
+      structure: Structure | null
     }
   | {
       kind: 'resizing'
@@ -227,6 +231,8 @@ export type Drag =
       targets: SnapTarget[]
       ops: Op[]
       guides: Guide[]
+      /** Children of resized frames that follow constraints (Ctrl ignores them). */
+      constrained: Map<string, ConstrainedChild[]>
     }
   | {
       kind: 'rotating'

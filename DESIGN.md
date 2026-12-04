@@ -288,7 +288,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 - **Keyboard:** ↑/↓ opens, typeahead, Home/End, Escape returns focus to the trigger (Base UI Select).
 
 ### 9.7 Text input
-`--row-h`, radius 6, `--fill-control`, `padding: 0 8px`, 12/500 `--fg-2`, placeholder `--fg-subtle`. Hover/focus `--fill-hover`; keyboard focus ring.
+`--row-h`, radius 6, `--fill-control`, `padding: 0 8px`, 12/500 `--fg-2`, placeholder `--fg-muted` (`--fg-subtle` is 3.4:1 on the fill, below §3.3). Hover/focus `--fill-hover`; keyboard focus ring.
 
 ### 9.8 Color field + picker
 - **Row:** swatch 16×16 radius 4 (1px `--line` ring, checkerboard under alpha) · hex field (upper-case, selects all on click) · opacity % field (scrub on `%`) · optional 28×28 eyedropper button (Chrome EyeDropper API).
@@ -299,7 +299,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 - Only swatches, plane and tracks show color; all chrome stays neutral. Swatch hover = `--line-strong` ring (no scale).
 
 ### 9.9 Anchor / alignment grid (auto-layout alignment, constraints)
-3×3 grid in a `--fill-control` box, `padding: 2px`, radius 6, cells 20 high. Dot 4×4: `--fg-faint` rest, `--fg-muted` hover, `--fg` selected; selected cell gets `--fill-selected` (`inset: 2px`, radius `--radius-inner`). Keyboard: `radiogroup` with 2D arrows; focus ring on the dot.
+3×3 grid in a `--fill-control` box, `padding: 2px`, radius 6, cells 24×24 (WCAG 2.5.8; the box is 76 square). Dot 4×4: `--fg-subtle` rest, `--fg-muted` hover, `--fg` selected; selected cell gets `--fill-selected` (`inset: 2px`, radius `--radius-inner`). Keyboard: `radiogroup` with 2D arrows; focus ring on the dot.
 
 ### 9.10 Buttons
 | Variant | Spec |
@@ -364,7 +364,7 @@ Designs on the canvas can be any color, so overlays must read on white and black
 | Measurement labels | inverse chip: `#ffffff` bg, `#0a0a0a` text, 11/500, radius 4, `padding: 2px 4px` |
 | Frame titles | 12px `--fg-muted` above the frame, `--fg` when selected |
 | Agent presence | 1px dashed dual stroke + inverse chip "Claude · writing" |
-| Auto-layout drop indicator | 2px line, difference blend |
+| Auto-layout drop indicator | 2px white line on a 4px black line, round caps (reads on light and dark designs) |
 | Marquee | 1px `rgb(255 255 255 / 60%)` stroke, `rgb(255 255 255 / 4%)` fill |
 
 ---

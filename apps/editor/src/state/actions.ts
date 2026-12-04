@@ -1,3 +1,7 @@
+import type { Op } from '@canvas/schema'
+import { gestureLabel } from '../canvas/gestures.ts'
+import { editLocked } from '../canvas/selection.ts'
+import { announce } from '../ui/announce.tsx'
 import { describeFailure, type Services, useUi } from './app.ts'
 import { CommandFailed } from './connection.ts'
 
@@ -58,8 +62,16 @@ export function duplicateFrame(services: Services, id: string) {
   })
 }
 
-export function deleteNodes(services: Services, ids: readonly string[]) {
-  if (ids.length === 0 || !ensureOnline(services)) return
+/** Deletes the given pages and layers, except locked layers (canvas, tree and panel alike). */
+export function deleteNodes(services: Services, requested: readonly string[]) {
+  const get = (id: string) => services.store.get(id)
+  const ids = requested.filter((id) => get(id) && !editLocked(get, id))
+  if (ids.length === 0) {
+    if (requested.length > 0)
+      useUi.getState().toast({ level: 'info', message: 'Unlock the layer to delete it.' })
+    return
+  }
+  if (!ensureOnline(services)) return
   const name =
     ids.length === 1
       ? (services.store.get(ids[0] as string)?.name ?? 'layer')
@@ -74,6 +86,41 @@ export function deleteNodes(services: Services, ids: readonly string[]) {
 
 export function deleteNode(services: Services, id: string) {
   deleteNodes(services, [id])
+}
+
+/** “Card”, or “2 layers”: how an announcement names the layers it moved. */
+export function layerNames(names: readonly string[]): string {
+  return names.length === 1 ? `“${names[0]}”` : `${names.length} layers`
+}
+
+/** A keyboard move as one undo step; once applied, `describe` says where the layers went. */
+export async function moveLayers(
+  services: Services,
+  ops: Op[],
+  label: string,
+  describe: () => string,
+): Promise<void> {
+  if (ops.length === 0 || !ensureOnline(services)) return
+  await services.nudge.flush()
+  try {
+    await services.connection.run('document.apply', { ops, label })
+    announce(describe())
+  } catch (error) {
+    report(error)
+  }
+}
+
+/** Move layers one slot in their auto layout (keyboard path for 2d). One undo step per press. */
+export function reorderLayers(services: Services, ops: Op[]): Promise<void> {
+  const { store } = services
+  const ids = ops.flatMap((op) => (op.op === 'move' ? [op.id] : []))
+  const names = ids.map((id) => store.get(id)?.name ?? 'layer')
+  return moveLayers(services, ops, gestureLabel('Reorder', names), () => {
+    const parent = store.get(store.get(ids[0] as string)?.parentId ?? '')
+    const flow = (parent?.children ?? []).filter((id) => store.get(id)?.position !== 'absolute')
+    const at = flow.indexOf(ids[0] as string) + 1
+    return `Moved ${layerNames(names)} to position ${at} of ${flow.length} in “${parent?.name}”`
+  })
 }
 
 export function undoRedo(services: Services, which: 'undo' | 'redo') {

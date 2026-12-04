@@ -22,7 +22,7 @@ import type { CanvasNode, Op } from '@canvas/schema'
 import type { Services } from '../state/app.ts'
 import type { NodeStart } from './interaction.ts'
 import { inFlowOf, isTopLevel, measureNode, parentAngle, visualAngle } from './measure.ts'
-import { lockedDeep } from './selection.ts'
+import { editLocked } from './selection.ts'
 
 /**
  * Gesture maths for the canvas (PLAN 2b/2c, FEEL.md §4–5). Positions are written in each node's
@@ -343,16 +343,23 @@ export function boundsOf(services: Services, ids: readonly string[]): Rect | nul
 }
 
 /** Is this node movable by dragging (not a page, not locked, not placed by auto layout)? */
+/** Can this layer be dragged (unlocked; auto-layout children drag to a new slot, 2d)? */
 export function movable(services: Services, id: string): boolean {
   const node = services.store.get(id)
-  if (!node || node.type === 'page' || lockedDeep((i) => services.store.get(i), id)) return false
+  return !!node && node.type !== 'page' && !editLocked((i) => services.store.get(i), id)
+}
+
+/** Does this layer have its own x/y (movable and not placed by an auto layout)? Nudges and group resize. */
+export function placeable(services: Services, id: string): boolean {
+  const node = services.store.get(id)
+  if (!node || !movable(services, id)) return false
   return isTopLevel(services.store, node) || !inFlowOf(services.store, node)
 }
 
 /** Can this node be rotated by hand (nested, absolute, unlocked)? Top-level frames don't rotate. */
 export function rotatable(services: Services, id: string): boolean {
   const node = services.store.get(id)
-  if (!node || lockedDeep((i) => services.store.get(i), id) || isTopLevel(services.store, node))
+  if (!node || editLocked((i) => services.store.get(i), id) || isTopLevel(services.store, node))
     return false
   return !inFlowOf(services.store, node)
 }
@@ -373,8 +380,16 @@ export const LABEL_MAX = 120
 export function gestureLabel(verb: string, names: readonly string[]): string {
   if (names.length !== 1) return `${verb} ${names.length} layers`
   const room = LABEL_MAX - verb.length - 1
-  const name = names[0] as string
-  return `${verb} ${name.length > room ? `${name.slice(0, room - 1)}…` : name}`
+  // Cut by code point, so an emoji is never split in half (break report 2d/2e L7).
+  // The limit counts UTF-16 units (string length), so whole code points are added until it's full.
+  const full = names[0] as string
+  if (full.length <= room) return `${verb} ${full}`
+  let name = ''
+  for (const ch of full) {
+    if (name.length + ch.length > room - 1) break
+    name += ch
+  }
+  return `${verb} ${name}…`
 }
 
 export { parentAngle }

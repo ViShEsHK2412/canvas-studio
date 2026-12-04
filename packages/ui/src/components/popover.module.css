@@ -1,0 +1,24 @@
+/* Popover (DESIGN §7, §9.8, §9.11): solid surface, hairline, radius 8, opacity-only fade in. */
+@layer components {
+  .popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-8);
+    background: var(--surface-1);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+    color: var(--fg);
+    overflow: visible;
+  }
+  .popover:popover-open {
+    opacity: 1;
+    transition: opacity var(--dur-fade) var(--ease);
+  }
+  @starting-style {
+    .popover:popover-open {
+      opacity: 0;
+    }
+  }
+}

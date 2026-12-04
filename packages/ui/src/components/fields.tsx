@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { evaluate } from '../math.ts'
 import {
   clampRound,
   type NumberFieldConfig,
@@ -25,6 +26,9 @@ export function formatNumber(value: number, precision: number): string {
   return String(Math.round(value * factor) / factor)
 }
 
+/** A relative entry for mixed values: mentions "Mixed" or starts with + * / (a leading - is a number). */
+const RELATIVE = /mixed|^\s*[+*/]/i
+
 /** Repeated arrow presses within this window become one commit (one undo step). */
 const ARROW_COMMIT_DELAY_MS = 500
 
@@ -37,10 +41,13 @@ export interface NumberFieldProps {
   value: number | 'mixed' | null
   /** May return a promise; if it rejects, the field shows the document value again. */
   onCommit: (value: number) => unknown
+  /**
+   * Mixed selections: a relative entry ("Mixed+10", "+10", "*2", "/2") is applied to each value on
+   * its own. Receives the per-value function (already clamped and rounded).
+   */
+  onCommitEach?: (apply: (current: number) => number) => unknown
   onPreview?: (value: number) => void
   onCancel?: () => void
-  /** Called with a short message when typed text is not a number. */
-  onInvalid?: (message: string) => void
   step?: number
   min?: number
   max?: number
@@ -59,9 +66,9 @@ export function NumberField({
   label,
   value,
   onCommit,
+  onCommitEach,
   onPreview,
   onCancel,
-  onInvalid,
   step = 1,
   min = Number.NEGATIVE_INFINITY,
   max = Number.POSITIVE_INFINITY,
@@ -78,13 +85,20 @@ export function NumberField({
   const inputRef = useRef<HTMLInputElement>(null)
   const handleRef = useRef<HTMLSpanElement>(null)
   const arrowTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const latest = useRef({ onCommit, onPreview, onCancel, onInvalid, config })
-  latest.current = { onCommit, onPreview, onCancel, onInvalid, config }
+  const latest = useRef({ onCommit, onCommitEach, onPreview, onCancel, config, value })
+  latest.current = { onCommit, onCommitEach, onPreview, onCancel, config, value }
+  const errorId = `${id}-error`
 
   // The committed value stands in until the document catches up, so the field never flickers back.
+  // A new value also drops an invalid entry left behind in a field that no longer has focus.
   // biome-ignore lint/correctness/useExhaustiveDependencies: clearing on every new `value` is the point.
   useEffect(() => {
     setPending(null)
+    if (stateRef.current.kind === 'editing' && document.activeElement !== inputRef.current) {
+      stateRef.current = { kind: 'idle' }
+      setState(stateRef.current)
+      setInvalid(false)
+    }
   }, [value])
 
   useEffect(
@@ -96,14 +110,11 @@ export function NumberField({
 
   const commit = useCallback((next: number) => {
     setPending(next)
-    const result = latest.current.onCommit(next)
-    if (result && typeof (result as Promise<unknown>).catch === 'function') {
-      ;(result as Promise<unknown>).catch(() => setPending(null))
-    }
+    whenRejected(latest.current.onCommit(next), () => setPending(null))
   }, [])
 
   const run = useCallback(
-    (effect: NumberFieldEffect | null, draft: string) => {
+    (effect: NumberFieldEffect | null) => {
       if (!effect) return
       if (effect.type === 'preview') latest.current.onPreview?.(effect.value)
       else if (effect.type === 'commit') {
@@ -112,10 +123,7 @@ export function NumberField({
       } else if (effect.type === 'cancel') {
         setInvalid(false)
         latest.current.onCancel?.()
-      } else {
-        setInvalid(true)
-        latest.current.onInvalid?.(`“${draft.trim().slice(0, 40)}” is not a number`)
-      }
+      } else setInvalid(true)
     },
     [commit],
   )
@@ -123,10 +131,33 @@ export function NumberField({
   const send = useCallback(
     (event: NumberFieldEvent) => {
       const before = stateRef.current
+      const each = latest.current.onCommitEach
+      if (
+        event.type === 'COMMIT' &&
+        each &&
+        latest.current.value === 'mixed' &&
+        before.kind === 'editing' &&
+        RELATIVE.test(before.draft)
+      ) {
+        const draft = before.draft
+        const apply = (current: number) => {
+          const text = draft.replace(/mixed/gi, String(current))
+          const v = evaluate(text, current)
+          const next = clampRound(v ?? current, latest.current.config)
+          return Number.isFinite(next) ? next : current
+        }
+        if (evaluate(draft.replace(/mixed/gi, '1'), 1) !== null) {
+          stateRef.current = { kind: 'idle' }
+          setState(stateRef.current)
+          setInvalid(false)
+          whenRejected(each(apply), () => {})
+          return { type: 'commit', value: Number.NaN } as NumberFieldEffect
+        }
+      }
       const [next, effect] = transition(before, event, latest.current.config)
       stateRef.current = next
       setState(next)
-      run(effect, before.kind === 'editing' ? before.draft : '')
+      run(effect)
       return effect
     },
     [run],
@@ -230,67 +261,85 @@ export function NumberField({
   else display = numeric === null ? '' : formatNumber(numeric, precision)
 
   return (
-    <div
-      className={s.field}
-      data-scrubbing={state.kind === 'scrubbing' || undefined}
-      data-invalid={invalid || undefined}
-      data-disabled={disabled || undefined}
-    >
-      <span
-        ref={handleRef}
-        className={s.handle}
-        data-scrub={canScrub || undefined}
-        aria-hidden
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={() => endPointer('POINTER_UP')}
-        onPointerCancel={() => endPointer('POINTER_CANCEL')}
-        onLostPointerCapture={() => endPointer('POINTER_CANCEL')}
+    <>
+      <div
+        className={s.field}
+        data-scrubbing={state.kind === 'scrubbing' || undefined}
+        data-invalid={invalid || undefined}
+        data-disabled={disabled || undefined}
       >
-        {handle}
-      </span>
-      <input
-        ref={inputRef}
-        id={id}
-        className={`${s.input} ${s.number}`}
-        type="text"
-        inputMode="decimal"
-        autoComplete="off"
-        spellCheck={false}
-        aria-label={label}
-        aria-invalid={invalid || undefined}
-        disabled={disabled}
-        placeholder={value === 'mixed' ? 'Mixed' : undefined}
-        value={display}
-        onFocus={(e) => {
-          if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
-          e.currentTarget.select()
-        }}
-        onChange={(e) => {
-          if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
-          send({ type: 'TYPE', draft: e.currentTarget.value })
-        }}
-        onBlur={() => {
-          if (arrowTimer.current) {
-            flushArrows()
-            return
-          }
-          if (stateRef.current.kind !== 'editing') return
-          // Leaving the field with text that isn't a number: report it, then show the real value.
-          const effect = send({ type: 'COMMIT' })
-          if (effect?.type === 'invalid') {
-            send({ type: 'ESCAPE' })
-            setInvalid(false)
-          }
-        }}
-        onKeyDown={onKeyDown}
-      />
-      {unit ? (
-        <span className={s.unit} aria-hidden>
-          {unit}
+        <span
+          ref={handleRef}
+          className={s.handle}
+          data-scrub={canScrub || undefined}
+          aria-hidden
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={() => endPointer('POINTER_UP')}
+          onPointerCancel={() => endPointer('POINTER_CANCEL')}
+          onLostPointerCapture={() => endPointer('POINTER_CANCEL')}
+        >
+          {handle}
         </span>
-      ) : null}
-    </div>
+        <input
+          ref={inputRef}
+          id={id}
+          className={`${s.input} ${s.number}`}
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={label}
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? errorId : undefined}
+          disabled={disabled}
+          placeholder={value === 'mixed' ? 'Mixed' : undefined}
+          value={display}
+          onFocus={(e) => {
+            if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
+            e.currentTarget.select()
+          }}
+          onChange={(e) => {
+            if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
+            send({ type: 'TYPE', draft: e.currentTarget.value })
+          }}
+          onBlur={() => {
+            if (arrowTimer.current) {
+              flushArrows()
+              return
+            }
+            // Text that isn't a number stays, with its message, so it can be fixed (Escape restores).
+            if (stateRef.current.kind === 'editing') send({ type: 'COMMIT' })
+          }}
+          onKeyDown={onKeyDown}
+        />
+        {unit ? (
+          <span className={s.unit} aria-hidden>
+            {unit}
+          </span>
+        ) : null}
+      </div>
+      {invalid ? <FieldError id={errorId}>Enter a number, such as 24 or 12*2</FieldError> : null}
+    </>
+  )
+}
+
+/** Runs `onReject` if `result` is a promise that rejects (and keeps the rejection handled). */
+export function whenRejected(result: unknown, onReject: () => void) {
+  if (result && typeof (result as Promise<unknown>).catch === 'function')
+    (result as Promise<unknown>).catch(onReject)
+}
+
+/**
+ * A field's problem and how to fix it, under the field (DESIGN §3.4). The input points at it with
+ * `aria-describedby`. In a grid row it takes the whole width, below the fields.
+ */
+export function FieldError({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <p id={id} className={s.fieldError}>
+      <CircleAlert size={14} aria-hidden />
+      <span>{children}</span>
+    </p>
   )
 }
 
@@ -304,6 +353,11 @@ export interface TextFieldProps {
   placeholder?: string
   maxLength?: number
   disabled?: boolean
+  /** Commit an emptied field as '' (e.g. "use the default") instead of restoring the value. */
+  allowEmpty?: boolean
+  /** Id of a `<datalist>` of suggestions. */
+  list?: string
+  onFocus?: () => void
 }
 
 /**
@@ -318,6 +372,9 @@ export function TextField({
   placeholder,
   maxLength = 200,
   disabled,
+  allowEmpty,
+  list,
+  onFocus,
 }: TextFieldProps) {
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -334,7 +391,7 @@ export function TextField({
     const current = draftRef.current
     if (current === null) return
     const next = current.trim()
-    if (next === '' || next === value) {
+    if ((next === '' && !allowEmpty) || next === value) {
       updateDraft(null)
       setError(null)
       return
@@ -373,6 +430,8 @@ export function TextField({
           placeholder={placeholder}
           maxLength={maxLength}
           disabled={disabled}
+          list={list}
+          onFocus={onFocus}
           value={draft ?? value}
           onChange={(e) => updateDraft(e.currentTarget.value)}
           onBlur={commit}
@@ -389,12 +448,7 @@ export function TextField({
           }}
         />
       </div>
-      {error ? (
-        <p id={errorId} className={s.fieldError}>
-          <CircleAlert size={14} aria-hidden />
-          <span>{error}</span>
-        </p>
-      ) : null}
+      {error ? <FieldError id={errorId}>{error}</FieldError> : null}
     </div>
   )
 }

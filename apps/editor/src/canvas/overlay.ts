@@ -36,6 +36,9 @@ export interface OverlayState {
   measures: Measure[]
   /** Screen rect. */
   marquee: Rect | null
+  /** Auto-layout insertion bar (world points) and the container it drops into (2d). */
+  dropBar: [Vec, Vec] | null
+  dropTarget: Box | null
 }
 
 export const EMPTY_OVERLAY: OverlayState = {
@@ -50,6 +53,8 @@ export const EMPTY_OVERLAY: OverlayState = {
   gaps: [],
   measures: [],
   marquee: null,
+  dropBar: null,
+  dropTarget: null,
 }
 
 /** A world box in screen space. */
@@ -253,6 +258,24 @@ function line(ctx: CanvasRenderingContext2D, a: Vec, b: Vec) {
   ctx.stroke()
 }
 
+/** DESIGN §10 drop indicator: a 2px white line on a 4px black one, so it reads on any design. */
+function bar(ctx: CanvasRenderingContext2D, a: Vec, b: Vec) {
+  ctx.save()
+  ctx.lineCap = 'round'
+  for (const [color, width] of [
+    ['rgba(0, 0, 0, 0.85)', 4],
+    ['#ffffff', 2],
+  ] as const) {
+    ctx.beginPath()
+    ctx.moveTo(a.x, a.y)
+    ctx.lineTo(b.x, b.y)
+    ctx.strokeStyle = color
+    ctx.lineWidth = width
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
 function cross(ctx: CanvasRenderingContext2D, p: Vec) {
   line(ctx, { x: p.x - 2, y: p.y - 2 }, { x: p.x + 2, y: p.y + 2 })
   line(ctx, { x: p.x + 2, y: p.y - 2 }, { x: p.x - 2, y: p.y + 2 })
@@ -359,6 +382,9 @@ export function drawOverlay(
     }
   }
   drawGuides(ctx, camera, state, size)
+  if (state.dropTarget) strokeBox(ctx, boxToScreen(camera, state.dropTarget), 1)
+  if (state.dropBar)
+    bar(ctx, worldToScreen(camera, state.dropBar[0]), worldToScreen(camera, state.dropBar[1]))
   if (state.marquee) {
     const m = state.marquee
     ctx.fillStyle = 'rgba(255, 255, 255, 0.04)'

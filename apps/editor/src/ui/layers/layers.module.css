@@ -1,0 +1,226 @@
+@layer app {
+  /* Left panel: Pages keeps its natural height, Layers takes the rest and scrolls by itself. */
+  .column {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+  .column > * {
+    flex: none;
+  }
+  .column > .layers {
+    flex: 1 1 0;
+    min-height: 160px;
+    display: flex;
+    flex-direction: column;
+  }
+  .layers > section {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  /* Section body (packages/ui): let the tree fill it. */
+  .layers > section > div:last-child:not([hidden]) {
+    flex: 1;
+    min-height: 0;
+    padding-bottom: 0;
+  }
+
+  .viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    user-select: none;
+    outline: none;
+  }
+  .viewport[data-dragging] {
+    cursor: grabbing;
+  }
+  .content {
+    position: relative;
+    min-height: 100%;
+  }
+
+  /* DESIGN 9.16 Tree row */
+  .row {
+    position: absolute;
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: var(--row-h);
+    padding-right: 4px;
+    border-radius: var(--radius-inner);
+    color: var(--fg-2);
+    font-size: var(--text-12);
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .row[data-top] {
+    font-weight: 500;
+  }
+  .row[data-selected] {
+    /* Selection is instant (DESIGN §7); only hover fades. */
+    transition: none;
+    background: var(--fill-selected);
+    color: var(--fg);
+  }
+  .row:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  /* Drop into this container. */
+  .row[data-drop] {
+    box-shadow: inset 0 0 0 1px var(--fg);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .viewport:not([data-dragging]) .row:hover:not([data-selected]) {
+      background: var(--fill-hover);
+    }
+  }
+
+  .chevron {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-inner);
+    background: transparent;
+    color: var(--fg-subtle);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    button.chevron:hover {
+      color: var(--fg);
+    }
+  }
+
+  .icon {
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    margin-right: 4px;
+    color: var(--fg-subtle);
+  }
+  .row[data-selected] .icon {
+    color: var(--fg);
+  }
+  /* --fg-subtle is 2.8:1 on the selected fill; state graphics need 3:1 (WCAG 1.4.11). */
+  .row[data-selected] :is(.chevron, .tool:not([data-active])) {
+    color: var(--fg-muted);
+  }
+
+  .name {
+    flex: 1;
+    min-width: 48px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row[data-dim] .icon,
+  .row[data-dim] .name {
+    /* 0.6, not 0.5: the dimmed name still reaches 4.5:1. */
+    opacity: 0.6;
+  }
+
+  .rename {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 4px;
+    margin-left: -4px;
+    border: 0;
+    border-radius: var(--radius-inner);
+    background: var(--fill-hover);
+    color: var(--fg);
+    font-size: var(--text-12);
+    font-weight: inherit;
+    outline: 1px solid var(--line-strong);
+  }
+  .rename[aria-invalid] {
+    outline: 0;
+    box-shadow: inset 0 -1px 0 var(--fg);
+  }
+  .renameError {
+    position: absolute;
+    z-index: 1;
+    top: calc(100% + 2px);
+    right: 4px;
+    left: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: var(--radius-inner);
+    background: var(--surface-2);
+    box-shadow: 0 0 0 1px var(--line-strong);
+    color: var(--fg);
+    font-size: var(--text-12);
+    font-weight: 500;
+  }
+
+  /* Hide / lock: shown on hover or focus-within, always while on. Hidden ones take no room. */
+  .tools {
+    flex: none;
+    display: flex;
+    gap: 2px;
+  }
+  .tool {
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-inner);
+    background: transparent;
+    color: var(--fg-subtle);
+    display: none;
+    transition:
+      background-color var(--dur-hover) var(--ease),
+      color var(--dur-hover) var(--ease);
+  }
+  .tool[data-active],
+  .tool[data-inherited],
+  .row:focus-within .tool {
+    display: inline-grid;
+  }
+  .tool[data-active] {
+    color: var(--fg-3);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .viewport:not([data-dragging]) .row:hover .tool {
+      display: inline-grid;
+    }
+    .tool:hover {
+      background: var(--fill-hover-2);
+      color: var(--fg);
+    }
+  }
+
+  /* Drag insertion line (rows don't slide). */
+  .line {
+    position: absolute;
+    right: 0;
+    height: 2px;
+    background: var(--fg);
+    pointer-events: none;
+  }
+
+  .hint {
+    padding: 4px 8px 8px;
+    color: var(--fg-muted);
+    font-size: var(--text-12);
+  }
+  .content + .hint {
+    position: absolute;
+    inset: 0 0 auto;
+  }
+}
