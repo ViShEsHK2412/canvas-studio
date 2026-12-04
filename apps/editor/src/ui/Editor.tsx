@@ -11,6 +11,7 @@ import { ChevronDown, File, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import { Canvas } from '../canvas/Canvas.tsx'
 import { cameraActions } from '../canvas/cameraActions.ts'
+import { useClipboard } from '../clipboard/clipboard.ts'
 import { createFrame, createPage, deleteNode, undoRedo } from '../state/actions.ts'
 import {
   useCommit,
@@ -29,6 +30,7 @@ import { Announcer } from './announce.tsx'
 import s from './editor.module.css'
 import { SelectionInspector } from './inspector/Inspector.tsx'
 import { LayersPanel, NavigatorColumn } from './layers/index.ts'
+import { ShortcutsDialog } from './ShortcutsDialog.tsx'
 import { useShortcuts } from './shortcuts.ts'
 
 /** Short status for the header; the full reason is shown in the canvas area. */
@@ -62,6 +64,7 @@ export function Editor() {
   }, [currentPageId, pageId, setPage])
 
   useShortcuts(currentPageId)
+  useClipboard()
   const toasts = useUi((u) => u.toasts)
   const dismiss = useUi((u) => u.dismiss)
   const failed = connection.kind === 'failed'
@@ -83,6 +86,7 @@ export function Editor() {
         {ready ? <Inspector pageId={currentPageId} onlyPage={rootIds.length <= 1} /> : null}
       </aside>
       <Toasts items={toasts} onDismiss={dismiss} />
+      <ShortcutsDialog />
       <Announcer />
     </div>
   )

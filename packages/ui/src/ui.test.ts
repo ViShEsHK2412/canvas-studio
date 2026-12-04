@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { evaluate } from './math.ts'
-import { type NumberFieldConfig, type NumberFieldState, transition } from './numberField.machine.ts'
+import {
+  type NumberFieldConfig,
+  type NumberFieldState,
+  resolvePercent,
+  transition,
+} from './numberField.machine.ts'
 
 describe('evaluate', () => {
   it('does arithmetic, relative edits and rejects everything else', () => {
@@ -139,5 +144,77 @@ describe('NumberField machine', () => {
     ])
     expect(state).toEqual(idle)
     expect(effects).toEqual([])
+  })
+
+  it('discards drag past a limit, so dragging back responds at once (Graphite)', () => {
+    const { effects } = run(idle, [
+      { type: 'POINTER_DOWN', value: 90 },
+      { type: 'POINTER_MOVE', movementX: 400, modifiers: mods },
+      { type: 'POINTER_MOVE', movementX: -4, modifiers: mods },
+    ])
+    expect(effects).toEqual([
+      { type: 'preview', value: 100 },
+      { type: 'preview', value: 98 },
+    ])
+    const low = run(idle, [
+      { type: 'POINTER_DOWN', value: 5 },
+      { type: 'POINTER_MOVE', movementX: -400, modifiers: mods },
+      { type: 'POINTER_MOVE', movementX: 2, modifiers: mods },
+    ])
+    expect(low.effects.at(-1)).toEqual({ type: 'preview', value: 1 })
+  })
+
+  it('ignores the first movement after the pointer lock starts (Graphite)', () => {
+    const { effects } = run(idle, [
+      { type: 'POINTER_DOWN', value: 10 },
+      { type: 'POINTER_LOCKED' },
+      { type: 'POINTER_MOVE', movementX: 1000, modifiers: mods },
+      { type: 'POINTER_MOVE', movementX: 4, modifiers: mods },
+      { type: 'POINTER_UP' },
+    ])
+    expect(effects).toEqual([
+      { type: 'preview', value: 12 },
+      { type: 'commit', value: 12 },
+    ])
+  })
+
+  it('an unchanged result commits nothing', () => {
+    const scrub = run(idle, [
+      { type: 'POINTER_DOWN', value: 100 },
+      { type: 'POINTER_MOVE', movementX: 40, modifiers: mods },
+      { type: 'POINTER_UP' },
+    ])
+    expect(scrub.effects.at(-1)).toEqual({ type: 'cancel' })
+    const typed = run(idle, [
+      { type: 'FOCUS', value: 50 },
+      { type: 'TYPE', draft: '100/2' },
+      { type: 'COMMIT' },
+    ])
+    expect(typed.effects).toEqual([{ type: 'cancel' }])
+  })
+
+  it('reads 50% as half of max (open-pencil), or as the unit itself', () => {
+    const edit = (draft: string, c: NumberFieldConfig = config) => {
+      let state: NumberFieldState = idle
+      const effects = []
+      for (const event of [
+        { type: 'FOCUS', value: 1 },
+        { type: 'TYPE', draft },
+        { type: 'COMMIT' },
+      ] as const) {
+        const [next, effect] = transition(state, event, c)
+        state = next
+        if (effect) effects.push(effect)
+      }
+      return effects
+    }
+    expect(edit('50%')).toEqual([{ type: 'commit', value: 50 }])
+    expect(edit('25%', { ...config, max: 400 })).toEqual([{ type: 'commit', value: 100 }])
+    expect(edit('25 % + 10', { ...config, max: 400 })).toEqual([{ type: 'commit', value: 110 }])
+    expect(edit('150%', { ...config, max: 1000, unit: '%' })).toEqual([
+      { type: 'commit', value: 150 },
+    ])
+    expect(edit('50%', { ...config, max: Number.POSITIVE_INFINITY })).toEqual([{ type: 'invalid' }])
+    expect(resolvePercent('12', config)).toBe('12')
   })
 })

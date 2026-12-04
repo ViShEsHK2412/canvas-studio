@@ -5,12 +5,21 @@ import { create } from 'zustand'
 import { CameraStore } from '../canvas/cameraStore.ts'
 import { FrameRegistry } from '../canvas/measure.ts'
 import { Nudger } from '../canvas/nudge.ts'
+import { TextEditing } from '../text/textEdit.ts'
 import type { ConnectionState } from './connection.machine.ts'
 import { CommandFailed, Connection, type Notice } from './connection.ts'
 import { DocStore } from './docStore.ts'
 
+/** The active canvas tool (FEEL.md §8): V select, F frame, R rectangle, T text. */
+export type Tool = 'select' | 'hand' | 'frame' | 'rect' | 'ellipse' | 'text'
+
 /** Editor-only UI state (not part of the document). */
 interface UiState {
+  tool: Tool
+  setTool: (tool: Tool) => void
+  /** Q: draw tools stay active after each layer instead of returning to Move (tldraw, Excalidraw). */
+  toolLocked: boolean
+  setToolLocked: (locked: boolean) => void
   pageId: string | null
   /** Selected node ids, in selection order. */
   selection: readonly string[]
@@ -32,6 +41,10 @@ const TOAST_MS = 4000
 const MAX_TOASTS = 4
 
 export const useUi = create<UiState>((set, get) => ({
+  tool: 'select',
+  setTool: (tool) => set({ tool }),
+  toolLocked: false,
+  setToolLocked: (toolLocked) => set({ toolLocked }),
   pageId: null,
   selection: [],
   selectedId: null,
@@ -67,6 +80,8 @@ export interface Services {
   frames: FrameRegistry
   /** Arrow-key nudges (one undo step per run). */
   nudge: Nudger
+  /** Inline text editing (PLAN 2f): one session at a time, one undo step per session. */
+  textEdit: TextEditing
 }
 
 export function createServices(): Services {
@@ -79,12 +94,14 @@ export function createServices(): Services {
     viewport: { width: 0, height: 0 },
     frames: new FrameRegistry(),
     nudge: null as unknown as Nudger,
+    textEdit: null as unknown as TextEditing,
   })
 }
 
-/** The nudger needs the finished services object. */
+/** The nudger and text editing need the finished services object. */
 export function withNudger(services: Services): Services {
   services.nudge = new Nudger(services)
+  services.textEdit = new TextEditing(services)
   return services
 }
 

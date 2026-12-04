@@ -286,8 +286,8 @@ describe('keyMove (Ctrl+arrows in the tree)', () => {
 describe('indentOf', () => {
   it('stops growing, so deep rows keep room for their names', () => {
     expect(indentOf(0)).toBe(0)
-    expect(indentOf(8)).toBe(96)
-    expect(indentOf(9)).toBe(100)
+    expect(indentOf(8)).toBe(128)
+    expect(indentOf(9)).toBe(132)
     expect(indentOf(30)).toBe(indentOf(16))
   })
 })

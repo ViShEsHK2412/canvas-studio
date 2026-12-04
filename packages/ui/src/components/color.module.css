@@ -1,14 +1,129 @@
 /* Color field + picker (DESIGN §9.8). Only the swatch, plane and tracks show color. */
 @layer components {
-  .row {
+  /* One field per paint (FigCraft paints.rs): [swatch][value][1px divider][opacity 48]. The box
+     is drawn behind the first grid row, so a field's message can take a row of its own below. */
+  .paint {
+    position: relative;
+    isolation: isolate;
+    min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 64px;
-    grid-auto-flow: row dense;
+    grid-template-columns: auto minmax(0, 1fr) 1px 48px;
+    grid-template-rows: var(--row-h);
+    grid-auto-rows: auto;
+    align-items: center;
+    column-gap: 8px;
+    row-gap: var(--row-gap);
+  }
+  .paint::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    grid-row: 1;
+    grid-column: 1 / -1;
+    border-radius: var(--radius-6);
+    background: var(--fill-control);
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .paint:not([data-readonly]):focus-within::before {
+    background: var(--fill-hover);
+  }
+  .paint:has(input:focus-visible)::before {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .paint:has(input[aria-invalid="true"])::before {
+    box-shadow: inset 0 -1px 0 var(--fg);
+  }
+  .paint:disabled {
+    opacity: 0.5;
+  }
+  .paint > * {
+    grid-row: 1;
+  }
+  .paint > .swatch {
+    grid-column: 1;
+    margin-left: 6px;
+  }
+  .paint > input,
+  .paint > .valueLabel {
+    grid-column: 2;
+    /* The shared input rule is a flex item (width 0, flex 1); here the grid track sizes it. */
+    width: 100%;
+  }
+  .paint > .divider {
+    grid-column: 3;
+    height: 16px;
+    /* FigCraft: a 1px divider inset top and bottom; --line-strong reads on the control fill. */
+    background: var(--line-strong);
+  }
+  /* The opacity number field (bare) and its scrubbable % at the end. */
+  .paint > div {
+    grid-column: 4;
+    padding-right: 6px;
+  }
+  /* A field's message: a row of its own under the box. */
+  .paint > p {
+    grid-row: auto;
+    grid-column: 1 / -1;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .paint:hover:not(:disabled, [data-readonly])::before {
+      background: var(--fill-hover);
+    }
+  }
+  /* A colour row: [swatch + value][opacity] then optional 28px row actions, all on shared edges. */
+  .line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--row-gap);
+    align-items: start;
+  }
+  .line:not(:has(> .trailing)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .trailing {
+    display: flex;
+    gap: var(--row-gap);
+    height: var(--row-h);
     align-items: center;
   }
-  .row:has(> button) {
-    grid-template-columns: minmax(0, 1fr) 64px 28px;
+  .trailing > * {
+    width: 28px;
+    height: 28px;
+  }
+  /* A gradient: swatch and a read-only name, in a field-shaped cell. */
+  .valueCell {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row-h);
+    padding: 0 8px;
+    border-radius: var(--radius-6);
+    background: var(--fill-control);
+  }
+  .valueLabel {
+    overflow: hidden;
+    color: var(--fg-2);
+    font-size: var(--text-12);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Picker head: paint type + eyedropper on the right (Penpot colorpicker top row). */
+  .pickerHead {
+    display: flex;
+    align-items: center;
+    gap: var(--row-gap);
+    padding: 8px 8px 0;
+  }
+  .pickerHead:not(:has(*)) {
+    display: none;
+  }
+  .pickerTop {
+    flex: 1;
+    min-width: 0;
   }
 
   /* Neutral checkerboard shows through anything translucent. */

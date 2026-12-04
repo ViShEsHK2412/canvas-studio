@@ -18,6 +18,7 @@ import {
   sliderTransition,
   stepDecimals,
 } from '../sliderRow.machine.ts'
+import { useReadOnly } from './controls.tsx'
 import { FieldError, formatNumber, whenRejected } from './fields.tsx'
 import s from './slider.module.css'
 
@@ -35,6 +36,11 @@ export interface SliderRowProps {
   /** May return a promise; if it rejects, the row shows the document value again. */
   onCommit: (value: number) => unknown
   onCancel?: () => void
+  /**
+   * Track only: no label or value text inside, for a slider beside a number field that shows the
+   * value (spec 17 §B Appearance: caption "Opacity", [field] + slider).
+   */
+  bare?: boolean
 }
 
 const KEYS: Record<string, SliderKey> = {
@@ -59,11 +65,16 @@ export function SliderRow({
   max,
   step = 1,
   unit,
-  disabled,
+  disabled: disabledProp,
   onPreview,
   onCommit,
   onCancel,
+  bare,
 }: SliderRowProps) {
+  // Edits paused (review 2f #7): readable (aria-readonly, focusable, full contrast), never editable.
+  const readOnly = useReadOnly()
+  const disabled = disabledProp || readOnly
+  const dimmed = disabledProp && !readOnly
   const decimals = stepDecimals(step)
   const config: SliderConfig = { min, max, step, precision: decimals + 1 }
   const [state, setState] = useState<SliderState>({ kind: 'idle' })
@@ -126,11 +137,15 @@ export function SliderRow({
     return () => window.removeEventListener('keydown', onKey, true)
   }, [state.kind, send])
 
-  // Hide the handle where it would sit on top of the label or the value text.
+  // Hide the handle where it would sit on top of the label or the value text (a bare track has none).
   useLayoutEffect(() => {
     const row = rowRef.current
     const handle = handleRef.current
     if (!row || !handle) return
+    if (bare) {
+      handle.dataset.overlap = ''
+      return
+    }
     const x = fraction * row.clientWidth
     const labelEnd = (labelRef.current?.offsetLeft ?? 0) + (labelRef.current?.offsetWidth ?? 0)
     const valueStart = valueRef.current?.offsetLeft ?? row.clientWidth
@@ -157,8 +172,11 @@ export function SliderRow({
   }
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     const kind = stateRef.current.kind
-    if (kind === 'pressed' || kind === 'dragging')
+    if (kind === 'pressed' || kind === 'dragging') {
       send({ type: 'POINTER_UP', fraction: fractionAt(e.clientX) })
+      // tldraw: a pointer edit hands focus back to the page so single-key tools work.
+      rowRef.current?.blur()
+    }
   }
   const onPointerCancel = () => {
     const kind = stateRef.current.kind
@@ -195,15 +213,17 @@ export function SliderRow({
         ref={rowRef}
         className={s.slider}
         role="slider"
-        tabIndex={disabled ? -1 : 0}
+        tabIndex={dimmed ? -1 : 0}
         aria-label={label}
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={shown ?? undefined}
         aria-valuetext={shown === null ? 'Mixed' : `${text}${unit ?? ''}`}
-        aria-disabled={disabled || undefined}
+        aria-disabled={dimmed || undefined}
+        aria-readonly={readOnly || undefined}
         data-active={active || undefined}
         data-editing={state.kind === 'editing' || undefined}
+        data-bare={bare || undefined}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -235,16 +255,21 @@ export function SliderRow({
           ref={handleRef}
           className={s.handle}
           hidden={shown === null}
-          style={{ left: `${fraction * 100}%` }}
+          // Kept inside the track, so at 0% and 100% the 2px handle is a visible edge, not clipped.
+          style={{ left: `clamp(1px, ${fraction * 100}%, calc(100% - 1px))` }}
           aria-hidden
         />
-        <span ref={labelRef} className={s.label} aria-hidden>
-          {label}
-        </span>
-        <span ref={valueRef} className={s.value} aria-hidden>
-          {text}
-          {unit && shown !== null ? <span className={s.unit}>{unit}</span> : null}
-        </span>
+        {bare ? null : (
+          <>
+            <span ref={labelRef} className={s.label} aria-hidden>
+              {label}
+            </span>
+            <span ref={valueRef} className={s.value} aria-hidden>
+              {text}
+              {unit && shown !== null ? <span className={s.unit}>{unit}</span> : null}
+            </span>
+          </>
+        )}
         {state.kind === 'editing' ? (
           <input
             className={s.edit}

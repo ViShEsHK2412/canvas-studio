@@ -12,6 +12,7 @@ export default defineConfig({
     proxy: {
       '/api': { target },
       '/ws': { target, ws: true },
+      '/assets': { target },
     },
   },
 })

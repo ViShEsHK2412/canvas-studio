@@ -1,0 +1,220 @@
+@layer app {
+  /* DESIGN §9.17: a square glass bar at the bottom centre, 1px line outline, no corner radius. */
+  .bar {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    /* Buttons touch: no dead pixels between them (tldraw `.tlui-row`, spec 17 §D). */
+    gap: 0;
+    padding: 2px;
+    outline: 1px solid var(--line);
+    translate: -50% 0;
+    isolation: isolate;
+  }
+  /* Glass on ::before so it can blur what's under it (DESIGN §6). */
+  .bar::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--glass);
+    backdrop-filter: var(--glass-filter);
+  }
+  /* 40×40 hit target; the visible 36×36 square is ::after, inset 2px (tldraw `::after` inset). */
+  .tool {
+    position: relative;
+    isolation: isolate;
+    width: 40px;
+    height: 40px;
+    border-radius: 0;
+    background: transparent;
+  }
+  .tool:focus-visible {
+    /* Ring on the 2px around the visible square (tldraw: outline-offset inside the hit area). */
+    outline-offset: -2px;
+  }
+  .tool::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    z-index: -1;
+    background: transparent;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .tool:active:not(:disabled) {
+    background: transparent;
+  }
+  .tool:active:not(:disabled)::after {
+    background: var(--fill-active);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tool:hover:not(:disabled) {
+      background: transparent;
+    }
+    .tool:hover:not(:disabled)::after {
+      background: var(--fill-hover-2);
+    }
+  }
+  /* The active tool is the inverse button. */
+  .tool[aria-pressed="true"],
+  .tool[aria-pressed="true"]:hover {
+    background: transparent;
+    color: var(--inverse-fg);
+  }
+  .tool[aria-pressed="true"]::after,
+  .tool[aria-pressed="true"]:hover::after {
+    transition: none;
+    background: var(--inverse-bg);
+  }
+  /* Tool lock (Q): a 4×4 --inverse-fg square, top-right of the visible square, inset 4px (doc 15 §1.4). */
+  .tool[data-locked]::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 4px;
+    height: 4px;
+    background: var(--inverse-fg);
+    pointer-events: none;
+  }
+  /* 1×20 --line-strong; margin 2px keeps 4px between visible squares and the line (doc 15 §1.4). */
+  .divider {
+    flex: none;
+    width: 1px;
+    height: 20px;
+    margin: 0 2px;
+    background: var(--line-strong);
+  }
+
+  /* Shape slot: the shape button, then its flyout trigger beside it (open-pencil: a separate
+     flyout trigger next to the group button; FigCraft: the caret's hit area after the cell). */
+  .slot {
+    position: relative;
+    display: flex;
+  }
+  /* 24×40: the WCAG 2.5.8 minimum width, full bar height, and no overlap with the 40×40 shape
+     button (review 2f #5). The 6px chevron is Penpot's `.flyout-indicator`; its visible square is
+     ::after inset 2px, as on the tools. */
+  .flyout {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 40px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--fg-subtle);
+  }
+  .flyout::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    z-index: -1;
+    background: transparent;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .flyout:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .flyout:active::after {
+    background: var(--fill-active);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .flyout:hover {
+      color: var(--fg);
+    }
+    .flyout:hover::after {
+      background: var(--fill-hover-2);
+    }
+  }
+  /* Open (DESIGN §8: a trigger with its popup showing = --fill-selected; review 2f #14): the
+     trigger and the shape button it belongs to, unless that is the active (inverse) tool. */
+  .flyout[aria-expanded="true"] {
+    color: var(--fg);
+  }
+  .flyout[aria-expanded="true"]::after,
+  .slot:has(> .flyout[aria-expanded="true"]) > .tool:not([aria-pressed="true"])::after {
+    transition: none;
+    background: var(--fill-selected);
+  }
+  .flyout svg {
+    display: block;
+  }
+
+  /* Shape menu (DESIGN §9.11 over the canvas: glass, padding 4, CardRows; square like the bar,
+     doc 15 §1.4 #6). Fades in 100ms, closes instantly. */
+  .menu {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    min-width: 200px;
+    padding: 4px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    outline: 1px solid var(--line);
+    color: var(--fg-2);
+    overflow: visible;
+    isolation: isolate;
+  }
+  .menu::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--glass);
+    backdrop-filter: var(--glass-filter);
+  }
+  .menu:popover-open {
+    display: flex;
+    flex-direction: column;
+    opacity: 1;
+    transition: opacity var(--dur-fade) var(--ease);
+  }
+  @starting-style {
+    .menu:popover-open {
+      opacity: 0;
+    }
+  }
+  /* DESIGN §9.12 CardRow: 28 tall, padding 0 8, check · icon · label · Kbd. */
+  .item {
+    display: grid;
+    grid-template-columns: 16px 16px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    height: var(--row-h);
+    padding: 0 8px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--fg-2);
+    font: 500 var(--text-12) / 1 var(--font-sans);
+    text-align: start;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .item:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .item:active {
+    background: var(--fill-active);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .item:hover {
+      background: var(--fill-hover);
+      color: var(--fg);
+    }
+  }
+  .check {
+    display: grid;
+    place-items: center;
+    color: var(--fg-3);
+  }
+}

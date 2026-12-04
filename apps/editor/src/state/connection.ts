@@ -29,6 +29,8 @@ export type Notice = { level: 'info' | 'warning' | 'error'; message: string }
  */
 export class Connection {
   state: ConnectionState = { kind: 'idle' }
+  /** The session token from the last bootstrap (HTTP calls such as image uploads send it). */
+  token: string | null = null
   private ws: WebSocket | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private pingTimer: ReturnType<typeof setInterval> | null = null
@@ -96,6 +98,7 @@ export class Connection {
         return
       }
       token = body.token
+      this.token = token
     } catch (error) {
       this.send({
         type: 'BOOTSTRAP_FAILED',

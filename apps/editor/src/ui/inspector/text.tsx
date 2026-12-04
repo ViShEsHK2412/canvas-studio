@@ -1,11 +1,34 @@
 import type { CanvasNode, Font } from '@canvas/schema'
-import { FieldsRow, LabeledRow, Section, Segmented, Select, Switch, TextField } from '@canvas/ui'
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight } from 'lucide-react'
-import { useId, useState } from 'react'
+import {
+  Captioned,
+  Checkbox,
+  FieldGroup,
+  FieldsRow,
+  IconButton,
+  Popover,
+  Section,
+  Segmented,
+  Select,
+  TextField,
+  Wide,
+} from '@canvas/ui'
+import {
+  ALargeSmall,
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  ArrowDownUp,
+  ArrowLeftRight,
+  Ellipsis,
+  ListOrdered,
+} from 'lucide-react'
+import { useId, useRef, useState } from 'react'
 import { measureNode } from '../../canvas/measure.ts'
 import { useServices } from '../../state/app.ts'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
+import s from './inspector.module.css'
 
 const ignore = () => {}
 
@@ -41,8 +64,8 @@ const DECORATION = [
 const RESIZING = [
   { value: 'auto', label: 'Auto width' },
   { value: 'height', label: 'Auto height' },
-  { value: 'fixed', label: 'Fixed size' },
-]
+  { value: 'fixed', label: 'Fixed' },
+] as const
 
 type Resizing = 'auto' | 'height' | 'fixed'
 /** Font families the schema accepts: letters and digits in any script, spaces, , ' " - _. */
@@ -73,6 +96,8 @@ export function TextSection(p: SectionProps) {
   const listId = useId()
   const [families, setFamilies] = useState<string[]>([])
   const services = useServices()
+  const [more, setMore] = useState(false)
+  const moreRef = useRef<HTMLButtonElement>(null)
   if (!p.nodes.every((n) => n.type === 'text')) return null
   const font = (n: CanvasNode): Font => n.font ?? {}
   const setFont =
@@ -99,154 +124,216 @@ export function TextSection(p: SectionProps) {
   const italic = shared(p.nodes, (n) => font(n).italic ?? false)
   const trim = shared(p.nodes, (n) => font(n).trim ?? false)
 
+  const resize = (v: string) =>
+    void p.ed
+      .commit((n) => {
+        // Fixed keeps the size it has on screen; the auto modes hug the text.
+        const box = measureNode(services.store, services.frames, n.id)?.box
+        const fixed = (axis: 'width' | 'height') => {
+          const at = n[axis]?.value ?? box?.[axis]
+          return at === undefined
+            ? null
+            : { ...n[axis], mode: 'fixed' as const, value: Math.round(at * 100) / 100 }
+        }
+        if (v === 'auto') return { set: { width: { mode: 'hug' }, height: { mode: 'hug' } } }
+        // Not on screen and no stored size: leave it rather than fix it at 0.
+        const width = fixed('width')
+        if (!width) return null
+        if (v === 'height') return { set: { width, height: { mode: 'hug' } } }
+        const height = fixed('height')
+        return height ? { set: { width, height } } : null
+      }, 'text resizing')
+      .catch(ignore)
+
   return (
-    <Section title="Text">
-      <LabeledRow label="Font">
-        <TextField
-          label="Font family"
-          list={listId}
+    // open-pencil TypographySection (research 14 §5): "Typography", so a text layer's panel doesn't
+    // open with two "Text" headings (the layer header already says "Text"; review 2f #8).
+    <Section title="Typography" collapsible={false}>
+      {/* FigCraft typography / open-pencil TypographySection: family fills the row. */}
+      <FieldsRow columns={1}>
+        <Captioned caption="Font">
+          <TextField
+            label="Font family"
+            list={listId}
+            disabled={p.disabled}
+            allowEmpty
+            maxLength={120}
+            placeholder={family === 'mixed' ? 'Mixed' : 'System default'}
+            value={family === 'mixed' ? '' : family}
+            onFocus={() => void loadLocalFamilies().then(setFamilies)}
+            validate={(v) =>
+              FAMILY.test(v) ? null : 'Use letters, numbers, spaces, commas, quotes or hyphens'
+            }
+            onCommit={(value) =>
+              p.ed.commit(
+                setFont((f) => put(f, 'family', (value as string) || undefined)),
+                'font',
+              )
+            }
+          />
+          <datalist id={listId}>
+            {families.map((f) => (
+              <option key={f} value={f} />
+            ))}
+          </datalist>
+        </Captioned>
+      </FieldsRow>
+      {/* open-pencil: [weight][size], labels on top. */}
+      <FieldsRow>
+        <Select
+          label="Weight"
+          value={weight}
           disabled={p.disabled}
-          allowEmpty
-          maxLength={120}
-          placeholder={family === 'mixed' ? 'Mixed' : 'System default'}
-          value={family === 'mixed' ? '' : family}
-          onFocus={() => void loadLocalFamilies().then(setFamilies)}
-          validate={(v) =>
-            FAMILY.test(v) ? null : 'Use letters, numbers, spaces, commas, quotes or hyphens'
+          options={
+            weight === 'mixed'
+              ? [{ value: 'mixed', label: 'Mixed' }, ...WEIGHTS]
+              : WEIGHTS.some((w) => w.value === weight)
+                ? WEIGHTS
+                : // A weight between the named ones (450, 950) is shown by its number.
+                  [...WEIGHTS, { value: weight, label: weight }].sort(
+                    (a, b) => Number(a.value) - Number(b.value),
+                  )
           }
-          onCommit={(value) =>
-            p.ed.commit(
-              setFont((f) => put(f, 'family', (value as string) || undefined)),
-              'font',
-            )
-          }
+          onChange={(v) => {
+            if (v !== 'mixed')
+              commit((f) => put(f, 'weight', v === '400' ? undefined : Number(v)), 'font weight')
+          }}
         />
-        <datalist id={listId}>
-          {families.map((f) => (
-            <option key={f} value={f} />
-          ))}
-        </datalist>
-      </LabeledRow>
-      <Select
-        label="Weight"
-        value={weight}
-        disabled={p.disabled}
-        options={weight === 'mixed' ? [{ value: 'mixed', label: 'Mixed' }, ...WEIGHTS] : WEIGHTS}
-        onChange={(v) => {
-          if (v !== 'mixed')
-            commit((f) => put(f, 'weight', v === '400' ? undefined : Number(v)), 'font weight')
-        }}
-      />
-      <FieldsRow>
-        <Num
-          {...p}
-          handle="Size"
-          label="Font size"
-          what="font size"
-          min={1}
-          max={1000}
-          read={(n) => font(n).size ?? 16}
-          write={(n, size) => setFont((f) => ({ ...f, size }))(n)}
-        />
-        <Num
-          {...p}
-          handle="LH"
-          label="Line height (px, or a multiplier up to 4)"
-          what="line height"
-          min={0}
-          max={1000}
-          read={(n) => font(n).lineHeight ?? null}
-          write={(n, v) => setFont((f) => put(f, 'lineHeight', v === 0 ? undefined : v))(n)}
-        />
+        <Captioned caption="Size">
+          <Num
+            {...p}
+            handle={<ALargeSmall size={14} aria-hidden />}
+            label="Size"
+            what="font size"
+            min={1}
+            max={1000}
+            read={(n) => font(n).size ?? 16}
+            write={(n, size) => setFont((f) => ({ ...f, size }))(n)}
+          />
+        </Captioned>
       </FieldsRow>
+      {/* open-pencil / FigCraft: [line height][letter spacing], labels on top, glyph handles. */}
       <FieldsRow>
-        <Num
-          {...p}
-          handle="LS"
-          label="Letter spacing"
-          unit="%"
-          what="letter spacing"
-          min={-100}
-          max={500}
-          read={(n) => Math.round((font(n).letterSpacing ?? 0) * 1000) / 10}
-          write={(n, v) =>
-            setFont((f) => put(f, 'letterSpacing', v === 0 ? undefined : v / 100))(n)
-          }
-        />
-        <Num
-          {...p}
-          handle="Lines"
-          label="Maximum lines (0 for no limit)"
-          what="maximum lines"
-          min={0}
-          max={1000}
-          precision={0}
-          read={(n) => font(n).maxLines ?? 0}
-          write={(n, v) => setFont((f) => put(f, 'maxLines', v === 0 ? undefined : v))(n)}
-        />
+        <Captioned caption="Line height">
+          <Num
+            {...p}
+            handle={<ArrowDownUp size={14} aria-hidden />}
+            label="Line height (px, or a multiplier up to 4)"
+            placeholder="Auto"
+            what="line height"
+            min={0}
+            max={1000}
+            read={(n) => font(n).lineHeight ?? null}
+            write={(n, v) => setFont((f) => put(f, 'lineHeight', v === 0 ? undefined : v))(n)}
+          />
+        </Captioned>
+        <Captioned caption="Letter spacing">
+          <Num
+            {...p}
+            handle={<ArrowLeftRight size={14} aria-hidden />}
+            label="Letter spacing"
+            unit="%"
+            what="letter spacing"
+            min={-100}
+            max={500}
+            read={(n) => Math.round((font(n).letterSpacing ?? 0) * 1000) / 10}
+            write={(n, v) =>
+              setFont((f) => put(f, 'letterSpacing', v === 0 ? undefined : v / 100))(n)
+            }
+          />
+        </Captioned>
       </FieldsRow>
-      <Segmented
-        label="Align"
-        disabled={p.disabled}
-        options={ALIGN}
-        value={align === 'mixed' ? null : align}
-        onChange={(v) =>
-          commit((f) => put(f, 'align', v === 'left' ? undefined : v), 'text alignment')
-        }
-      />
-      <Segmented
-        label="Case"
-        disabled={p.disabled}
-        options={CASE}
-        value={textCase === 'mixed' ? null : textCase}
-        onChange={(v) => commit((f) => put(f, 'case', v === 'none' ? undefined : v), 'text case')}
-      />
-      <Segmented
-        label="Decoration"
-        disabled={p.disabled}
-        options={DECORATION}
-        value={decoration === 'mixed' ? null : decoration}
-        onChange={(v) =>
-          commit((f) => put(f, 'decoration', v === 'none' ? undefined : v), 'text decoration')
-        }
-      />
-      <Select
-        label="Resizing"
-        disabled={p.disabled}
-        options={
-          resizing === 'mixed' ? [{ value: 'mixed', label: 'Mixed' }, ...RESIZING] : RESIZING
-        }
-        value={resizing}
-        onChange={(v) => {
-          if (v === 'mixed') return
-          void p.ed
-            .commit((n) => {
-              // Fixed keeps the size it has on screen; the auto modes hug the text.
-              const box = measureNode(services.store, services.frames, n.id)?.box
-              const fixed = (axis: 'width' | 'height') => ({
-                ...n[axis],
-                mode: 'fixed' as const,
-                value: Math.round((n[axis]?.value ?? box?.[axis] ?? 0) * 100) / 100,
-              })
-              if (v === 'auto') return { set: { width: { mode: 'hug' }, height: { mode: 'hug' } } }
-              if (v === 'height') return { set: { width: fixed('width'), height: { mode: 'hug' } } }
-              return { set: { width: fixed('width'), height: fixed('height') } }
-            }, 'text resizing')
-            .catch(ignore)
-        }}
-      />
-      <Switch
-        label="Italic"
-        checked={italic === true}
-        disabled={p.disabled}
-        onChange={(on) => commit((f) => put(f, 'italic', on || undefined), 'italic')}
-      />
-      <Switch
-        label="Trim to cap height"
-        checked={trim === true}
-        disabled={p.disabled}
-        onChange={(on) => commit((f) => put(f, 'trim', on || undefined), 'text trim')}
-      />
+      {/* Penpot "more options" / FigCraft "…" Type settings: align icons, then a 264px popover
+          with everything used less often. */}
+      <FieldGroup caption="Alignment">
+        <FieldsRow>
+          <Wide>
+            <Segmented
+              label="Text alignment"
+              hideLabel
+              disabled={p.disabled}
+              options={ALIGN}
+              value={align === 'mixed' ? null : align}
+              onPreview={(v) =>
+                p.ed.preview(setFont((f) => put(f, 'align', v === 'left' ? undefined : v)))
+              }
+              onCancel={() => p.ed.cancel()}
+              onChange={(v) =>
+                commit((f) => put(f, 'align', v === 'left' ? undefined : v), 'text alignment')
+              }
+            />
+          </Wide>
+          <IconButton
+            ref={moreRef}
+            label="More text options"
+            aria-haspopup="dialog"
+            aria-expanded={more}
+            onClick={() => setMore(!more)}
+          >
+            <Ellipsis size={16} aria-hidden />
+          </IconButton>
+        </FieldsRow>
+      </FieldGroup>
+      <Popover open={more} onClose={() => setMore(false)} anchor={moreRef} label="Text options">
+        <div className={s.popover}>
+          <Segmented
+            label="Case"
+            disabled={p.disabled}
+            options={CASE}
+            value={textCase === 'mixed' ? null : textCase}
+            onChange={(v) =>
+              commit((f) => put(f, 'case', v === 'none' ? undefined : v), 'text case')
+            }
+          />
+          <Segmented
+            label="Decoration"
+            disabled={p.disabled}
+            options={DECORATION}
+            value={decoration === 'mixed' ? null : decoration}
+            onChange={(v) =>
+              commit((f) => put(f, 'decoration', v === 'none' ? undefined : v), 'text decoration')
+            }
+          />
+          {/* Penpot grow type: Fixed / Auto width / Auto height. */}
+          <Segmented
+            label="Resizing"
+            disabled={p.disabled}
+            options={RESIZING}
+            value={resizing === 'mixed' ? null : resizing}
+            onChange={resize}
+          />
+          <Captioned caption="Maximum lines">
+            <Num
+              {...p}
+              handle={<ListOrdered size={14} aria-hidden />}
+              label="Maximum lines"
+              placeholder="No limit"
+              what="maximum lines"
+              min={0}
+              max={1000}
+              precision={0}
+              read={(n) => font(n).maxLines ?? null}
+              write={(n, v) => setFont((f) => put(f, 'maxLines', v === 0 ? undefined : v))(n)}
+            />
+          </Captioned>
+          <div>
+            <Checkbox
+              label="Italic"
+              checked={italic === true}
+              mixed={italic === 'mixed'}
+              disabled={p.disabled}
+              onChange={(on) => commit((f) => put(f, 'italic', on || undefined), 'italic')}
+            />
+            <Checkbox
+              label="Trim to cap height"
+              checked={trim === true}
+              mixed={trim === 'mixed'}
+              disabled={p.disabled}
+              onChange={(on) => commit((f) => put(f, 'trim', on || undefined), 'text trim')}
+            />
+          </div>
+        </div>
+      </Popover>
     </Section>
   )
 }

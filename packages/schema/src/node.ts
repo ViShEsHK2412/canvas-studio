@@ -12,7 +12,7 @@ export const NodeId = z
   .refine((id) => !WINDOWS_RESERVED.test(id), 'this id is reserved on Windows')
 export type NodeId = z.infer<typeof NodeId>
 
-export const NodeType = z.enum(['page', 'frame', 'rect', 'text', 'image'])
+export const NodeType = z.enum(['page', 'frame', 'rect', 'ellipse', 'text', 'image'])
 export type NodeType = z.infer<typeof NodeType>
 
 const finite = z.number().finite()
@@ -193,8 +193,8 @@ export type Stroke = z.infer<typeof Stroke>
 const Shadow = {
   x: coord,
   y: coord,
-  blur: finite.min(0),
-  spread: finite.default(0),
+  blur: length,
+  spread: coord.default(0),
   color: Color,
   visible: z.boolean().default(true),
 }
@@ -245,6 +245,25 @@ export const TextRun = z.strictObject({
   style: z.record(z.string(), z.union([z.string(), z.number()])),
 })
 
+/** Largest image the asset store accepts (bytes). */
+export const ASSET_MAX_BYTES = 20 * 1024 * 1024
+
+/**
+ * A stored image: `<sha256>.<ext>` in the project's `assets` folder, served at `/assets/<name>`.
+ * Raster formats only (SVG can carry script).
+ */
+export const AssetRef = z
+  .string()
+  .regex(/^[a-f0-9]{64}\.(png|jpg|gif|webp|avif)$/, 'not an asset name')
+
+/** An image layer's picture. `fill` covers the box (cropping), `fit` shows it whole, `stretch` distorts. */
+export const ImageContent = z.strictObject({
+  src: AssetRef,
+  fit: z.enum(['fill', 'fit', 'stretch']).default('fill'),
+  alt: z.string().max(500).optional(),
+})
+export type ImageContent = z.infer<typeof ImageContent>
+
 export const TextContent = z.strictObject({
   characters: z.string().max(100_000),
   runs: z.array(TextRun).max(10_000).default([]),
@@ -278,6 +297,7 @@ export const NodeProps = z.strictObject({
   locked: z.boolean(),
   tag: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
   text: TextContent,
+  image: ImageContent,
   attrs: z.record(z.string().regex(/^[a-zA-Z_:][\w:.-]{0,63}$/), z.string().max(2000)),
   /** Escape hatch for CSS the panel doesn't model. No url(), imports or expressions. */
   css: z.record(
@@ -310,8 +330,9 @@ export type CanvasNode = z.infer<typeof CanvasNode>
 /** Which node types may contain which. Pages live at the root. */
 export const ALLOWED_CHILDREN: Readonly<Record<NodeType, readonly NodeType[]>> = {
   page: ['frame'],
-  frame: ['frame', 'rect', 'text', 'image'],
+  frame: ['frame', 'rect', 'ellipse', 'text', 'image'],
   rect: [],
   text: [],
   image: [],
+  ellipse: [],
 }

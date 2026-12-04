@@ -17,7 +17,7 @@ The design system for the **editor's own UI** (panels, toolbar, menus, dialogs, 
 ## 1. Principles
 
 1. **Quiet chrome, loud canvas.** The UI is near-black and low-contrast at rest so your designs are the brightest thing on screen.
-2. **Monochrome only.** State is shown with lightness, fill, weight and icon shape, never hue. The only color in the app is whatever you put on the canvas.
+2. **Monochrome only.** State is shown with lightness, fill, weight and icon shape, never hue. The only color in the app is whatever you put on the canvas, plus the canvas selection blue `#0D99FF` (§10).
 3. **Elevated, not floating.** Surfaces separate with a 1px line, not drop shadows. Only modal dialogs cast a shadow.
 4. **Glass only for things that float over the canvas** (tool pill, menus/tooltips over the canvas). Docked panels are solid.
 5. **Instant by default.** Animate only to explain a change you would otherwise miss: one property, ≤120ms, no scale, no blur, no springs, nothing looping. Exits are instant.
@@ -245,61 +245,67 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 
 ## 9. Components
 
-### 9.1 Panel section (folder)
-- **Header:** `--row-h`, title 12/500 `--fg-muted`, 16px chevron `--fg-subtle`. Hovering the header turns title and chevron `--fg`. It is a `button` with `aria-expanded`; Enter/Space toggles.
-- **Trailing slots, in order:** reset button (20×20, visible only when a value differs from its default — `visibility` toggle), optional actions, chevron.
-- **Dividers:** 1px `--divider` between top-level sections; dashed (`--divider-dash`) for nested sections. Adjacent sections share one line.
-- **Body:** column, `gap: var(--row-gap)`, `padding: 0 0 8px`.
-- **Sticky headers** under the panel header, with a static 1px `--divider` when stuck.
-- **Open/close is instant**; chevron swaps `chevron-down` ↔ `chevron-up`.
-- **Accordion** (one open at a time) is opt-in, used in the Export and Code tabs.
+### 9.0 Properties panel anatomy (spec: docs/research/17-merged-ui-spec.md §A–§C)
+- **Labels on top, never beside.** Caption 11/500 `--fg-muted`, a 16px band, 4px above its control (open-pencil `PanelFieldGroup`, FigCraft caption band, Figma UI3). `FieldGroup` puts one caption over a group of rows (`role="group"` + `aria-labelledby`); `Captioned` puts one over a single cell (a real `<label>` when it names one input); `Select` and `Segmented` render their label as a caption unless `hideLabel`.
+- **Number fields carry their own letter or icon** (X, Y, W, H, R, rotation): no caption needed for those. Pairs share one caption ("Position" over X | Y, "Dimensions" over W | H).
+- **Row grid:** `FieldsRow` = `repeat(cols, minmax(0,1fr)) 28px` (Graphite / FigCraft / Penpot). Every row keeps the 28px trailing action lane; `Wide` spans the field columns, never the lane. Children past the field columns go in the lane.
+- **Gaps:** 4px inside a row, 8px between the rows of a group, 12px between groups (section body gap).
+- **Section padding:** body `0 4px 12px` inside the panel's 8px scrollbar lane = 12px from the panel edge (open-pencil, Figma); 1px `--divider` between sections.
+- **Booleans are checkbox rows** (box first, label after). No beside-labels anywhere in the panel.
+
+### 9.1 Panel section
+- **Header:** 32px, `padding: 0 4px`; title 12/600 `--fg-2` (FigCraft, open-pencil). Actions (+, −, toggles) sit on the right and are **always visible**.
+- **Always open in the Properties panel** (`collapsible={false}`): no chevron (Figma UI3, open-pencil). Collapse stays only where a reference has it (Pages, Layers): a `button` with `aria-expanded`, 16px chevron shown on hover / focus / when closed.
+- **Empty list section** (Fill, Stroke, Effects with none): body hidden, title dimmed `--fg-muted`; the whole header is one button ("Add fill") with the + at its end (FigCraft, Figma).
+- **Dividers:** 1px `--divider` between top-level sections. Adjacent sections share one line.
+- **Open/close is instant.**
 
 ### 9.2 Slider row (bounded values: opacity, blur, radius…)
 - **Box:** `--row-h`, `--fill-control`, radius 6, `overflow: hidden`, `cursor: ew-resize`, `touch-action: none`.
 - **Fill:** from the left, `--fill-active`; hovered/dragged/focused → `--fill-track-active`.
 - **Handle:** 2×16 `--fg` bar, hidden at rest, shown on hover/drag/focus; hidden if it would overlap the label or value.
 - **Ticks:** 1×6 `--line-strong` at deciles (or per step when ≤10 steps), only while active.
-- **Label** inside at `left: 8px`, 12/500 `--fg-muted`. **Value** inside at `right: 8px`, 12/500 `--font-num`, `--fg-muted` → `--fg` when active; unit after it in `--fg-icon`.
-- **Pointer (DialKit logic):** 3px threshold separates click from drag; drag maps position to value; click jumps (to the step when ≤10 steps, else to the nearest decile within 3.125%); pointer capture; primary button only; **Escape restores the start value**.
-- **Edit:** double-click the value or press Enter → inset edit box (`inset: 2px 2px 2px auto`, radius `--radius-inner`, `padding: 0 6px`, `--fill-hover`). Enter/blur commits, Escape cancels, Tab commits and moves on. Math allowed (`12*2`).
-- **Keyboard:** Arrow ±step, Shift ±10 steps, Alt ±0.1 step, PageUp/Down, Home/End.
-- One undo step per drag or edit.
+- **Label** inside at `left: 8px`, 12/500 `--fg-muted`. **Value** inside at `right: 8px`, 12/500 `--font-num`, `--fg-muted` → `--fg` when active.
+- **`bare`:** track only (no label or value text), beside a number field that shows the value — Appearance → Opacity is `[field][slider]` under one caption (Figma UI3).
+- **Pointer (DialKit logic):** 3px threshold separates click from drag; drag maps position to value; click jumps; pointer capture; primary button only; **Escape restores the start value**; a pointer edit hands focus back to the page (tldraw).
+- **Edit:** double-click the value or press Enter → inset edit box. Enter/blur commits, Escape cancels. Math allowed (`12*2`).
+- **Keyboard:** Arrow ±step, Shift ±10 steps, Alt ±0.1 step, PageUp/Down, Home/End. One undo step per drag or edit.
 
-### 9.3 Number fields row (X · Y · W · H · rotation)
-- **Row:** grid of equal fields, `gap: 4px`.
+### 9.3 Number field (X · Y · W · H · rotation)
 - **Field:** `--row-h`, radius 6, `--fill-control`, `padding: 0 6px`, gap 4. Hover, `:focus-within` and scrubbing → `--fill-hover`.
-- **Axis letter / icon** (12/500 `--fg-icon` → `--fg-muted` on hover; text on a control fill needs 4.5:1, so never `--fg-subtle`) is the **scrub handle**: `cursor: ew-resize`, no text selection, pointer lock while scrubbing. Shift ×10, Alt ×0.1.
-- **Value:** right-aligned, 12/500 `--font-num` `--fg-2`, `--fg` on hover; a click focuses and selects all. Math allowed.
-- **Lock toggle** (W/H proportional): `link` / `unlink` icon, `--fg-subtle` → `--fg` when pressed, `aria-pressed`.
+- **Axis letter / icon** (12/500 `--fg-icon` → `--fg-muted` on hover) is the **scrub handle**: `cursor: ew-resize`, pointer lock while scrubbing, Shift ×10, Alt ×0.1.
+- **Value: left-aligned right after the handle**, 12/500 tabular `--fg-2`; the **unit follows the number** (an invisible copy of the text places it, open-pencil mirror), never pinned right.
+- **Trailing slot inside the field:** an in-field menu (`FieldMenu`, a transparent native select over a 20px chevron, plus a word when the choice isn't the default): W / H → Fixed · Hug · Fill, then Add/Remove minimum and maximum (open-pencil `SizeAxisField`); Gap → Fixed · Auto (space-between), the field then reads "Auto".
+- **Scrub precision** (Graphite): the drag distance is clamped with the value (no dead zone coming back from a limit); the first movement after the pointer lock is ignored; an unchanged result commits nothing. `50%` typed = half of `max` (open-pencil); in a `%` field it is that unit.
+- **Enter** commits and hands focus back to the canvas (tldraw / Excalidraw); invalid text keeps focus with its message.
+- **W/H ratio lock** in the trailing lane: `link-2` / `unlink-2`, `aria-pressed`, disabled when the selected sizes differ (Penpot). The lock is panel UI state remembered per selection (the schema has no lock prop; Penpot keeps it on the shape).
 - Multi-selection with different values shows `Mixed` in `--fg-muted`; `Mixed+10` works.
 
 ### 9.4 Segmented control (enums with ≤4 options; ≥5 use Select)
-- **Container:** `--row-h`, `padding: 2px`, `--fill-control`, radius 6.
-- **Options:** `padding: 0 8px` (text) or 24×24 (icon), 12/500. Unselected `--fg-muted`, hover `--fg-2`, selected `--fg` on `--fill-selected` with radius `--radius-inner`. No sliding thumb.
-- **Keyboard:** `radiogroup`, roving tabindex, arrows wrap, Home/End, selection follows focus.
+- **Container:** `--row-h`, `padding: 2px`, `--fill-control`, radius 6. Icon options where a word doesn't fit (direction, text align).
+- **Options:** 12/500. Unselected `--fg-muted`, hover `--fg-2`, selected `--fg` on `--fill-selected` with radius `--radius-inner`. No sliding thumb. **Mixed = none selected.**
+- **Press and slide** across options previews each and commits once on release (tldraw); a pointer choice hands focus back to the page.
+- **Keyboard:** native radios, arrows, Home/End, selection follows focus.
 
-### 9.5 Switch (booleans)
-- 28×16 track, radius 999. **Off:** track `--fill-active`, thumb 12×12 `--fg-subtle`. **On:** track `--inverse-bg`, thumb `--inverse-fg`. The thumb jumps (no slide).
-- **Row:** `--row-h`, `padding: 0 4px 0 8px`, label 12/500 `--fg-muted`; the whole row is clickable; `role="switch"`, `aria-checked`, Space toggles.
+### 9.5 Checkbox row and Switch (booleans)
+- **Checkbox row (Properties panel):** `--row-h`, `padding: 0 6px`, gap 8; 16×16 box radius 2 with a 1px `--fg-subtle` ring; checked = `--inverse-bg` box with an `--inverse-fg` tick; mixed = 8×2 `--fg` dash (Graphite `CheckboxInput`). The label follows the box. Clip content, Hidden, Locked, Italic, Trim.
+- **Switch** (outside the panel): 28×16 track, radius 999. Off: `--fill-active` + `--fg-subtle` thumb. On: `--inverse-bg` + `--inverse-fg` thumb.
 
 ### 9.6 Select
-- **Trigger:** `--row-h`, `padding: 0 6px 0 8px`, `--fill-control`, radius 6; value 12/500 `--fg-2`; chevron 16px `--fg-subtle`. Hover `--fill-hover`; open `--fill-selected`.
-- **Popup:** Menu spec (§9.11). Options 28 high, `padding: 0 8px`, radius `--radius-inner`; selected = check icon + `--fg`.
-- **Keyboard:** ↑/↓ opens, typeahead, Home/End, Escape returns focus to the trigger (Base UI Select).
+- **Caption on top** (a real `<label>`), the trigger fills its cell: `--row-h`, `padding: 0 26px 0 8px`, `--fill-control`, radius 6; value 12/500 `--fg-2`; chevron 16px `--fg-subtle`. A value too long for the box gets a `title`.
+- **Keyboard:** native select.
 
 ### 9.7 Text input
 `--row-h`, radius 6, `--fill-control`, `padding: 0 8px`, 12/500 `--fg-2`, placeholder `--fg-muted` (`--fg-subtle` is 3.4:1 on the fill, below §3.3). Hover/focus `--fill-hover`; keyboard focus ring.
 
-### 9.8 Color field + picker
-- **Row:** swatch 16×16 radius 4 (1px `--line` ring, checkerboard under alpha) · hex field (upper-case, selects all on click) · opacity % field (scrub on `%`) · optional 28×28 eyedropper button (Chrome EyeDropper API).
-- **Picker popover:** `--surface-1`, radius 8, `padding: 8px`, gap `--row-gap`.
-  - Saturation/value plane 160 high, radius 6, `cursor: crosshair`; marker 12×12 with 2px white + 1px black rings.
-  - Hue and alpha tracks 12 high, radius 4; thumb 12×16, radius 3, white + black rings.
-  - Format switch: segmented `Hex · RGB · HSL · OKLCH`; one number field per channel with a scrubbable letter.
-- Only swatches, plane and tracks show color; all chrome stays neutral. Swatch hover = `--line-strong` ring (no scale).
+### 9.8 Paint field + picker
+- **One field per paint** (FigCraft `paints.rs`, open-pencil paint field): `[swatch 16 · value · 1px --line-strong divider (16 tall) · opacity 48px with a scrubbable %]`, then **eye + minus** in the row's trailing lane. A gradient shows its name where the hex would be.
+- **Picker popover:** `--surface-1`, radius 8. Top row: paint type (Solid · Linear · Radial · Angular) + **eyedropper on the right** (Penpot colorpicker). Plane 160 high; hue and alpha tracks 12 high; Hex · RGB · HSL · OKLCH fields.
+- **Stroke second row:** `[position][width][each side][dashed]`, the last in the lane; each side = 2×2 fields. **Effects:** `[type select][eye][minus]`, fields below on the same grid.
+- Only swatches, plane and tracks show color; all chrome stays neutral.
 
-### 9.9 Anchor / alignment grid (auto-layout alignment, constraints)
-3×3 grid in a `--fill-control` box, `padding: 2px`, radius 6, cells 24×24 (WCAG 2.5.8; the box is 76 square). Dot 4×4: `--fg-subtle` rest, `--fg-muted` hover, `--fg` selected; selected cell gets `--fill-selected` (`inset: 2px`, radius `--radius-inner`). Keyboard: `radiogroup` with 2D arrows; focus ring on the dot.
+### 9.9 Anchor / alignment grid (auto-layout alignment)
+3×3 grid in a `--fill-control` box, `padding: 2px`, radius 6, cells 24×24 (the box is 76 square). Idle dot 4×4 `--fg-subtle`; **the active cell is a bar that shows the flow: 4×12 for a column, 12×4 for a row** (FigCraft `layout_panel.rs`), on `--fill-selected`. Sits beside the padding fields: `[76 pad][H pad / V pad][each-side toggle in the lane]` → 4 fields (T R B L) when toggled. Keyboard: `radiogroup` with 2D arrows.
 
 ### 9.10 Buttons
 | Variant | Spec |
@@ -309,7 +315,7 @@ Hover styles live inside `@media (hover: hover) and (pointer: fine)`.
 | **Secondary** (dialogs) | 36 high, transparent, `--fg-2`, 1px `--line`, radius 8 |
 | **IconButton** | 28×28, 16px icon, radius 6 in panels, 999 in the floating tool pill; rest transparent, hover `--fill-hover-2`, open `--fill-selected` |
 | **Small inline icon button** | 20×20, `padding: 2px`, radius 4, `--fg-subtle` → `--fg` + `--fill-hover` on hover/keyboard focus |
-| **Tool-pill toggle** (active tool) | `--inverse-bg` with `--inverse-fg` icon |
+| **Toolbar toggle** (active tool) | `--inverse-bg` with `--inverse-fg` icon, square |
 
 No press scale anywhere.
 
@@ -320,7 +326,7 @@ Width 200–280px, `padding: 4px`, radius 8. Over the canvas: glass. Inside pane
 Grid `16px icon · 8px gap · 1fr text [· trailing]`, height 28, `padding: 0 8px`, radius `--radius-inner`. Title 12–13/500 `--fg-2`, detail `--fg-muted`. Hover `--fill-hover`; pressed `--fill-active`; checked = check icon `--fg-3`. Trailing delete/more actions are hidden until row hover or focus-within (instant).
 
 ### 9.13 Tooltip
-`padding: 4px 8px`, radius 6, 12/500 `--fg-2` on `--surface-2`, 1px `--line`, `max-width: 240px`, anchored to its trigger, instant. Delay 500ms for the first tooltip, then 0ms while moving between triggers (300ms skip window). Optional "hold H for help": the hovered control shows its description; nothing else dims.
+`padding: 4px 8px`, radius 6, 12/500 `--fg-2` on `--surface-2`, 1px `--line`, `max-width: 240px`, label then an 8px gap then the shortcut as a Kbd. Placed 6px above its trigger (below when there is no room), kept 8px inside the viewport, in the top layer, no arrow, instant (no animation). Timing (Excalidraw 500/300, tldraw hand-off): 500ms for the first tooltip; 0ms while another is showing or within 300ms of the last hide. Hides at once on pointer leave, pointer-down (and stays hidden until the pointer leaves), Escape, scroll and blur. Keyboard focus (`:focus-visible`) shows it at once. Mouse and pen only, never touch. The shortcut is linked to the trigger with `aria-describedby` (the label is already its name). `IconButton` uses it (`useTooltip` in `packages/ui`) instead of the native `title`, so there is only ever one tooltip. Optional "hold H for help": the hovered control shows its description; nothing else dims.
 
 ### 9.14 Dialog
 Width `min(400px, 100vw − 32px)`, `padding: 24px`, gap 14, radius 18, `--surface-2`. Heading 18/650, body 14 `--fg-muted`, actions right-aligned with gap 8. Opacity-in 120ms, closes instantly. Focus trapped; Escape closes.
@@ -329,10 +335,10 @@ Width `min(400px, 100vw − 32px)`, `padding: 24px`, gap 14, radius 18, `--surfa
 Min 16×18, radius 4, `box-shadow: inset 0 0 0 1px var(--line-strong)`, 11/500 `--fg-muted`.
 
 ### 9.16 Tree (layers)
-Row 28, indent 12px per level, 16px type icon `--fg-subtle`, name 12–13 `--fg-2`. Hover `--fill-hover`; selected `--fill-selected` + `--fg`; hidden layers 50% opacity; locked shows a lock icon. Drag reorder shows a 2px `--fg` insertion line (rows don't slide). Virtualized.
+Row 28, indent 16px per level (open-pencil, FigCraft), 16px type icon `--fg-subtle`, name 12–13 `--fg-2`; long names fade out over their last 20px (`mask-image`, open-pencil) instead of an ellipsis, with the full name in the title and the row's accessible name. Hover `--fill-hover`; selected `--fill-track-active` + `--fg` while the tree has focus, `--fill-selected` when it doesn't (open-pencil); rows inside a selected layer get a 4% tint `--fill-control` (Penpot, FigCraft). Hidden layers dimmed; locked shows a lock icon. Drag: the dragged rows drop to 30% opacity, containers split 25/50/25 (above / into / below), others 50/50; a 2px `--fg` insertion line starts at the target depth's indent (rows don't slide); hovering into a collapsed frame for 600ms opens it (FigCraft). Pressing an eye or lock and dragging across rows sets them all to the first row's new value, as one undo step (FigCraft, Graphite). Virtualized.
 
 ### 9.17 Floating tool pill
-Glass, radius 999, `padding: 2px`, gap 2, `outline: 1px solid var(--line)`, 28×28 round IconButtons, bottom-center of the canvas, draggable (`cursor: grab` / `grabbing`).
+Square glass bar (radius 0, by the user's call), `padding: 2px`, `gap: 0`, `outline: 1px solid var(--line)`. Buttons are 40×40 hit targets that touch; the visible 36×36 square (hover, pressed, active fill) is drawn on `::after { inset: 2px }`, so it looks the same with no dead pixels (tldraw). 20px icons (stroke 1.75), active tool = inverse button. Order: Move, Hand │ Frame, Shape, Text │ Image, each │ a 1×20 `--line-strong` divider with `margin: 0 2px` (tldraw grouping). The Shape button's face is the last shape used; a 6px chevron in its bottom-right corner (16×16 hit area) opens a Rectangle / Ellipse menu above the bar: `menuitemradio` rows (check · icon · label · Kbd), arrows/Home/End, Escape, glass, square, 100ms fade-in (Penpot, open-pencil, Excalidraw ToolPopover). Tool lock (`Q`): a 4×4 `--inverse-fg` square in the top-right of the active creation tool, inset 4px (tldraw, Excalidraw). Tooltips per §9.13. Bottom-center of the canvas. Nothing else animates.
 
 ### 9.18 Toast
 Glass, radius 8, `padding: 8px 12px`, 13px `--fg-2`, leading state icon, bottom-center above the tool pill, appears instantly, auto-dismiss 4s (paused on hover).
@@ -356,16 +362,16 @@ Designs on the canvas can be any color, so overlays must read on white and black
 
 | Overlay | Spec |
 |---|---|
-| Selection outline | 1px `#ffffff` inner + 1px `#000000` outer |
+| Selection outline | 1px `#0D99FF` (selection blue: the user's call over monochrome, so it reads on white and black frames) |
 | Hover outline | same, 50% opacity |
-| Resize handles | 8×8 `#ffffff`, 1px `#0a0a0a` border, radius 1 |
+| Resize handles | 8×8 `#ffffff`, 1px `#0D99FF` border |
 | Rotation zone | invisible 16px ring outside corners, rotate cursor |
-| Snap guides, spacing, red-lines | 1px lines on a second canvas with `mix-blend-mode: difference` |
-| Measurement labels | inverse chip: `#ffffff` bg, `#0a0a0a` text, 11/500, radius 4, `padding: 2px 4px` |
-| Frame titles | 12px `--fg-muted` above the frame, `--fg` when selected |
+| Snap guides, spacing, red-lines | white 1px over black 3px |
+| Size / position chip | `#0D99FF` bg, white text, 11/500, radius 4, `padding: 2px 4px`; distance chips stay inverse white |
+| Frame titles | 12px `--fg-muted` above the frame, `#0D99FF` when selected |
 | Agent presence | 1px dashed dual stroke + inverse chip "Claude · writing" |
-| Auto-layout drop indicator | 2px white line on a 4px black line, round caps (reads on light and dark designs) |
-| Marquee | 1px `rgb(255 255 255 / 60%)` stroke, `rgb(255 255 255 / 4%)` fill |
+| Auto-layout drop indicator | 2px `#0D99FF` line, target outlined in blue |
+| Marquee | 1px `#0D99FF` stroke, `#0D99FF` at 8% fill |
 
 ---
 

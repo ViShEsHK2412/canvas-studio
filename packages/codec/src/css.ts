@@ -227,7 +227,8 @@ const overlayBase = (): Css => ({ position: 'absolute', inset: '0', 'pointer-eve
 function shadowLayer(node: CanvasNode, shadows: string[]): Css {
   const css = overlayBase()
   css['box-shadow'] = shadows.join(', ')
-  if (node.radius?.some((r) => r > 0)) css['border-radius'] = node.radius.map(px).join(' ')
+  if (node.type === 'ellipse') css['border-radius'] = '50%'
+  else if (node.radius?.some((r) => r > 0)) css['border-radius'] = node.radius.map(px).join(' ')
   const shape = cornerShape(node)
   if (shape) css['corner-shape'] = shape
   return css
@@ -247,7 +248,8 @@ function borderLayer(node: CanvasNode, s: Stroke): Css {
   css['border-style'] = s.dash ? 'dashed' : 'solid'
   css['border-width'] = [t, r, b, l].map(px).join(' ')
   css['border-color'] = colorWithOpacity(s.color, s.opacity ?? 1)
-  if (node.radius?.some((v) => v > 0)) {
+  if (node.type === 'ellipse') css['border-radius'] = '50%'
+  else if (node.radius?.some((v) => v > 0)) {
     const [tl, tr, br, bl] = node.radius
     // Sharp corners stay sharp; rounded ones grow by the offset on each axis (elliptical when the
     // two sides meeting at a corner differ).
@@ -371,12 +373,17 @@ export function cssFor(node: CanvasNode, parent: CanvasNode | undefined, isRoot 
     layoutCss(node.layout, css)
     if (node.clip ?? node.type === 'frame') css.overflow = 'clip'
   }
+  // An ellipse is a box with fully round corners (its own radius doesn't apply).
+  if (node.type === 'ellipse') css['border-radius'] = '50%'
+  // The picture (an <img> child) is cut to the layer's box and corner radius.
+  if (node.type === 'image') css.overflow = 'clip'
   fillsCss(node.fills, node.type === 'text', css)
   const shadows = outsideStrokeShadows(node.strokes)
   effectsCss(node.effects, css, shadows)
   if (shadows.length) css['box-shadow'] = shadows.join(', ')
   const radius = node.radius
-  if (radius?.some((r) => r > 0)) css['border-radius'] = radius.map(px).join(' ')
+  if (node.type !== 'ellipse' && radius?.some((r) => r > 0))
+    css['border-radius'] = radius.map(px).join(' ')
   const shape = cornerShape(node)
   if (shape) css['corner-shape'] = shape
   if (node.blend && node.blend !== 'normal') css['mix-blend-mode'] = node.blend

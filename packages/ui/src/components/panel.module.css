@@ -4,12 +4,14 @@
     border-top: 1px solid var(--divider);
   }
 
+  /* Header (spec 17 §A: FigCraft, open-pencil 32px header). The panel keeps an 8px scrollbar lane on
+     each side, so 4px here puts titles and rows 12px from the panel edge (open-pencil, Figma). */
   .header {
     display: flex;
     align-items: center;
     gap: 4px;
-    height: var(--row-h);
-    padding: 0 4px 0 0;
+    height: 32px;
+    padding: 0 4px;
   }
   .heading {
     flex: 1;
@@ -18,49 +20,91 @@
     margin: 0;
     font: inherit;
   }
-  .toggle {
-    width: 100%;
-    flex: 1;
-    min-width: 0;
+  .title,
+  .toggle,
+  .addHeader {
     display: flex;
     align-items: center;
     gap: 8px;
+    width: 100%;
+    min-width: 0;
     height: 100%;
-    padding: 0 4px 0 8px;
+    color: var(--fg-2);
+    font-size: var(--text-12);
+    font-weight: 600;
+  }
+  .title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .toggle,
+  .addHeader {
+    padding: 0;
     border: 0;
     border-radius: var(--radius-6);
     background: transparent;
-    color: var(--fg-muted);
-    font-size: var(--text-12);
-    font-weight: 500;
     text-align: left;
     transition: color var(--dur-hover) var(--ease);
   }
-  .toggle span {
-    flex: 1;
+  .toggle span,
+  .addHeader span {
+    flex: 0 1 auto;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .toggle svg {
     color: var(--fg-subtle);
-    transition: color var(--dur-hover) var(--ease);
+    /* Shown only when it helps: on hover or keyboard focus, or while the section is closed. */
+    visibility: hidden;
   }
-  .toggle:focus-visible {
+  .toggle[aria-expanded="false"] svg,
+  .toggle:focus-visible svg {
+    visibility: visible;
+  }
+  .toggle:focus-visible,
+  .addHeader:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
+  /* Empty list section (FigCraft, Figma): dimmed title; the whole header adds the first item. */
+  .section[data-empty] .heading {
+    display: block;
+  }
+  .section[data-empty] {
+    padding: 0 4px;
+  }
+  .section[data-empty] .heading {
+    height: 32px;
+  }
+  .addHeader {
+    justify-content: space-between;
+    padding-right: 3px;
+    color: var(--fg-muted);
+  }
+  .addHeader svg {
+    color: var(--fg-icon);
+  }
+  .addHeader:disabled {
+    color: var(--fg-faint);
+  }
   @media (hover: hover) and (pointer: fine) {
     .toggle:hover,
-    .toggle:hover svg {
+    .toggle:hover svg,
+    .addHeader:hover:not(:disabled),
+    .addHeader:hover:not(:disabled) svg {
       color: var(--fg);
+      visibility: visible;
     }
   }
+  /* Body: 4px (+8px lane) sides, 12px bottom; 12px between the groups in it (spec 17 §A gaps:
+     Graphite related / unrelated spacing, open-pencil 6/12, Penpot 4/8). */
   .body {
     display: flex;
     flex-direction: column;
-    gap: var(--row-gap);
-    padding: 0 8px 8px;
+    gap: 12px;
+    padding: 0 4px 12px;
   }
   .body[hidden] {
     display: none;
@@ -92,7 +136,14 @@
     color: var(--fg-2);
     font-size: var(--text-13);
     pointer-events: auto;
-    animation: fade var(--dur-fade) var(--ease);
+    /* Interruptible (a transition, not keyframes): a replaced toast never restarts a fade. */
+    opacity: 1;
+    transition: opacity var(--dur-fade) ease-out;
+  }
+  @starting-style {
+    .toast {
+      opacity: 0;
+    }
   }
   .toast::before {
     content: "";
@@ -120,11 +171,5 @@
   .toast[data-level="error"] p {
     color: var(--fg);
     font-weight: 500;
-  }
-
-  @keyframes fade {
-    from {
-      opacity: 0;
-    }
   }
 }

@@ -1,0 +1,688 @@
+import type { Vec } from '@canvas/geometry'
+import type { CreateOp, Op } from '@canvas/schema'
+import { createEmptyHistoryState, registerHistory } from '@lexical/history'
+import { registerPlainText } from '@lexical/plain-text'
+import { $trimTextContentFromAnchor } from '@lexical/selection'
+import { $restoreEditorState } from '@lexical/utils'
+import {
+  $getRoot,
+  $getSelection,
+  $isElementNode,
+  $isRangeSelection,
+  COMMAND_PRIORITY_HIGH,
+  createEditor,
+  DRAGOVER_COMMAND,
+  DRAGSTART_COMMAND,
+  DROP_COMMAND,
+  type EditorState,
+  INSERT_PARAGRAPH_COMMAND,
+  KEY_ESCAPE_COMMAND,
+  KEY_TAB_COMMAND,
+  type LexicalEditor,
+  PASTE_COMMAND,
+  RootNode,
+} from 'lexical'
+import { gestureLabel } from '../canvas/gestures.ts'
+import { editLocked } from '../canvas/selection.ts'
+import { describeFailure, type Services, useUi } from '../state/app.ts'
+import { isTypingTarget } from '../ui/keys.ts'
+import { $readLines, $writeLines } from './lexical.ts'
+import {
+  fromLines,
+  planCommit,
+  sameText,
+  sanitizePaste,
+  type TextContent,
+  toLines,
+} from './runs.ts'
+import {
+  IDLE,
+  type TextEditEffect,
+  type TextEditEvent,
+  type TextEditState,
+  transition,
+} from './textEdit.machine.ts'
+
+/** TextContent.characters limit in the schema. */
+const MAX_CHARS = 100_000
+/** IME safety net: end a commit that waits on a composition that never reports its end. */
+const COMPOSITION_TIMEOUT_MS = 1000
+
+export interface BeginOptions {
+  /** World point to put the caret at (double-click). */
+  at?: Vec
+  /** Select all text (a new layer from the Text tool, Enter on a selected text layer). */
+  selectAll?: boolean
+  /**
+   * The layer isn't saved yet: it shows as this create op's local preview, and ending the session
+   * sends the create with the typed text (one undo step for adding and typing; empty = nothing).
+   */
+  create?: CreateOp
+  /** Start with this text instead of the stored text (typing kept after a refused save). */
+  text?: TextContent
+}
+
+/**
+ * Presses here don't end typing, so a property change applies to the text being typed (Excalidraw
+ * `textWysiwyg` keeps its session open for the properties panel and its popovers).
+ */
+const PANEL = 'aside[aria-label="Properties"], [popover]'
+
+const inPanel = (target: EventTarget | null) => target instanceof Element && !!target.closest(PANEL)
+
+const inCanvas = (target: EventTarget | null) =>
+  target instanceof Element && !!target.closest('[aria-roledescription="canvas"]')
+
+const withText = (op: CreateOp, text: TextContent): CreateOp => ({
+  ...op,
+  node: { ...op.node, text },
+})
+
+interface Session {
+  id: string
+  /** The layer's name, kept for messages after it is gone. */
+  name: string
+  frameId: string
+  editor: LexicalEditor
+  el: HTMLElement
+  /** Text when the session started: decides whether ending it saves anything. */
+  start: TextContent
+  /** Last previewed text (null = preview must be (re)written). */
+  last: TextContent | null
+  /** Element-bound listeners; replaced when the element is (re)attached. */
+  detach: () => void
+  /** Editor-wide registrations (commands, listeners, history). */
+  dispose: () => void
+  /** Where keyboard focus goes back to once typing ends (normally the canvas). */
+  restoreFocus: HTMLElement | null
+  /** The unsaved layer this session creates (see BeginOptions.create), or null once saved. */
+  create: CreateOp | null
+  checkRaf: number
+}
+
+/**
+ * Inline text editing (PLAN 2f). While a session is active, Lexical owns the text node's element
+ * inside the frame's iframe: the frame stays script-free (sandbox without allow-scripts), and
+ * Lexical runs from the editor's realm against the same-origin frame document. The iframe takes
+ * the pointer for the session so clicks and drags place the caret; wheel events are passed back to
+ * the canvas.
+ *
+ * Every keystroke previews locally (`store.setPreview`, so hug sizes reflow and the overlay
+ * follows); ending the session sends ONE `document.apply` (one undo step). Escape and a click
+ * outside the text end it (Figma: Escape keeps the layer selected). Patches from elsewhere that
+ * touch the node while you type never overwrite your text (soft lock; server lock is Phase 3).
+ */
+export class TextEditing {
+  private readonly services: Services
+  private state: TextEditState = IDLE
+  private session: Session | null = null
+  private pending: BeginOptions = {}
+  private compositionTimer: ReturnType<typeof setTimeout> | null = null
+  private previewing = false
+  /** Name of the layer whose session ended last (the "deleted elsewhere" message needs it). */
+  private endedName = ''
+  private readonly listeners = new Set<() => void>()
+
+  constructor(services: Services) {
+    this.services = services
+  }
+
+  /** The text node being typed in, or null. */
+  get active(): string | null {
+    return this.state.kind === 'editing' ? this.state.id : null
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** Start typing in text layer `id`. False when it isn't an editable text layer in a live frame. */
+  begin(id: string, opts: BeginOptions = {}): boolean {
+    if (this.active === id) return true
+    const { store } = this.services
+    const node = store.get(id)
+    if (node?.type !== 'text' || editLocked((i) => store.get(i), id)) return false
+    this.services.frames.flushAll()
+    if (!this.elementFor(id)) return false
+    this.pending = opts
+    this.send({ type: 'BEGIN', id })
+    return this.active === id
+  }
+
+  /** End the session and save it (one undo step). Waits for an IME composition to finish. */
+  commit(): void {
+    this.send({ type: 'COMMIT' })
+    if (this.state.kind === 'editing' && this.state.endPending && !this.compositionTimer) {
+      this.compositionTimer = setTimeout(() => {
+        this.compositionTimer = null
+        this.send({ type: 'COMPOSITION_END' })
+      }, COMPOSITION_TIMEOUT_MS)
+    }
+  }
+
+  /** End the session without saving; the layer shows its stored text again. */
+  cancel(): void {
+    this.send({ type: 'CANCEL' })
+  }
+
+  /** Put keyboard focus back in the text being typed (after a panel edit). False when idle. */
+  refocus(): boolean {
+    const el = this.session?.el
+    if (!el?.isConnected) return false
+    el.focus({ preventScroll: true })
+    return true
+  }
+
+  // ---- machine ----
+
+  private send(event: TextEditEvent): void {
+    const before = this.active
+    const [next, effects] = transition(this.state, event)
+    this.state = next
+    for (const effect of effects) {
+      try {
+        this.run(effect)
+      } catch (error) {
+        console.error(error)
+        if (effect.type === 'mount') {
+          this.state = IDLE
+          this.teardown()
+        }
+      }
+    }
+    if (this.state.kind === 'idle' && this.compositionTimer) {
+      clearTimeout(this.compositionTimer)
+      this.compositionTimer = null
+    }
+    if (this.active !== before) for (const l of this.listeners) l()
+  }
+
+  private run(effect: TextEditEffect): void {
+    switch (effect.type) {
+      case 'mount':
+        this.mount(effect.id)
+        return
+      case 'preview':
+        this.preview()
+        return
+      case 'end':
+        this.end(effect.id, effect.save, effect.conflict)
+        return
+      case 'notify': {
+        if (effect.message === 'conflict') {
+          const name = this.session?.name ?? 'This text layer'
+          useUi.getState().toast({
+            level: 'info',
+            message: `${name} was changed elsewhere while you were typing. Your text is kept.`,
+          })
+          return
+        }
+        // Review 2f #10: typing was lost, so say so and how to get the layer back. An error, so
+        // it stays until dismissed.
+        useUi.getState().toast({
+          level: 'error',
+          message: `“${this.endedName || 'The text layer'}” was deleted elsewhere while you were typing, so your typing wasn't saved. Undo the deletion (Ctrl+Z) to bring the layer back, then type again.`,
+        })
+      }
+    }
+  }
+
+  // ---- session ----
+
+  private elementFor(id: string): HTMLElement | null {
+    const { store, frames } = this.services
+    const frameId = store.doc.frameOf(id)
+    const el = frameId ? frames.renderer(frameId)?.element(id) : null
+    return el?.isConnected ? el : null
+  }
+
+  private mount(id: string): void {
+    const { store } = this.services
+    const node = store.get(id)
+    const el = this.elementFor(id)
+    const frameId = store.doc.frameOf(id)
+    if (!node || !el || !frameId) throw new Error(`text layer ${id} is not on screen`)
+    const start = fromLines(toLines(node.text))
+    const opts = this.pending
+    this.pending = {}
+    const initial = opts.text ?? start
+
+    const editor = createEditor({
+      namespace: 'canvas-text',
+      onError: (error) => console.error(error),
+    })
+    editor.update(
+      () => {
+        $writeLines(toLines(initial))
+        const paragraph = $getRoot().getFirstChild()
+        if (!$isElementNode(paragraph)) return
+        if (opts.selectAll) paragraph.select(0, paragraph.getChildrenSize())
+        else paragraph.selectEnd()
+      },
+      { discrete: true },
+    )
+
+    // Said when typing or a paste hits the limit (repeats replace the same toast).
+    const full = () =>
+      queueMicrotask(() =>
+        useUi.getState().toast({
+          level: 'info',
+          message: `Text layers hold up to ${MAX_CHARS.toLocaleString('en')} characters, so the rest wasn't added. Delete some text to make room.`,
+        }),
+      )
+    const insert = (text: string) => {
+      const selection = $getSelection()
+      if (!$isRangeSelection(selection)) return
+      const room = MAX_CHARS - $getRoot().getTextContentSize() + selection.getTextContent().length
+      if (text.length > room) full()
+      if (text && room > 0) selection.insertRawText(text.slice(0, room))
+    }
+    const block = (event: Event | null) => {
+      event?.preventDefault()
+      return true
+    }
+    const offs = [
+      registerPlainText(editor),
+      registerHistory(editor, createEmptyHistoryState(), 300),
+      // Break 2f M2: typing stops at the schema's limit, so the save is never refused for it.
+      registerMaxLength(editor, MAX_CHARS, full),
+      // One paragraph per layer: Enter is a line break (characters hold '\n').
+      editor.registerCommand(
+        INSERT_PARAGRAPH_COMMAND,
+        () => {
+          const selection = $getSelection()
+          if ($isRangeSelection(selection)) selection.insertLineBreak()
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+      // Plain text only, sanitized (no HTML, no control or bidi characters).
+      editor.registerCommand(
+        PASTE_COMMAND,
+        (event) => {
+          const data =
+            (event as ClipboardEvent).clipboardData ?? (event as InputEvent).dataTransfer ?? null
+          event.preventDefault()
+          insert(sanitizePaste(data?.getData('text/plain') ?? ''))
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+      editor.registerCommand(
+        KEY_TAB_COMMAND,
+        (event) => {
+          event.preventDefault()
+          insert('\t')
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+      editor.registerCommand(DROP_COMMAND, block, COMMAND_PRIORITY_HIGH),
+      editor.registerCommand(DRAGSTART_COMMAND, block, COMMAND_PRIORITY_HIGH),
+      editor.registerCommand(DRAGOVER_COMMAND, block, COMMAND_PRIORITY_HIGH),
+      // Escape ends typing and keeps the layer selected (Figma). Mid-composition it belongs to the IME.
+      editor.registerCommand(
+        KEY_ESCAPE_COMMAND,
+        (event) => {
+          if (event.isComposing || editor.isComposing()) return false
+          event.preventDefault()
+          // Outside Lexical's update: ending the session unmounts the editor.
+          queueMicrotask(() => {
+            if (this.active !== id) return
+            this.commit()
+            if (this.services.store.get(id)) useUi.getState().setSelection([id])
+          })
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+      editor.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
+        if (tags.has('history-merge') && dirtyLeaves.size === 0) return
+        if (dirtyElements.size === 0 && dirtyLeaves.size === 0) return
+        if (this.session?.editor === editor) this.send({ type: 'CHANGE' })
+      }),
+      // Soft lock: a patch from elsewhere changing this node's text never replaces the text being
+      // typed (the local preview stays on top of it), and the user is told once. Style changes
+      // (the properties panel while typing) aren't a conflict.
+      store.subscribePatches((ops) => {
+        if (ops.some((op) => writesText(op, id))) this.send({ type: 'REMOTE' })
+      }),
+      store.subscribeTouched((touched) => {
+        if (this.previewing) return
+        const session = this.session
+        if (touched === null && session) session.last = null // a resync dropped the preview
+        // A panel edit replaced the typing preview (one preview at a time): show the typed text
+        // again once nothing else is previewing.
+        const node = store.get(id)
+        if (session?.last && touched?.has(id) && !store.hasPreview && node)
+          if (!sameText(fromLines(toLines(node.text)), session.last)) session.last = null
+        if (touched === null || touched.has(id)) this.scheduleCheck()
+      }),
+    ]
+    const onParentPointerDown = (e: PointerEvent) => {
+      if (!inPanel(e.target)) {
+        this.commit()
+        return
+      }
+      // Excalidraw: a press in the properties panel keeps typing going. A layer that isn't saved
+      // yet is saved first, so the panel's change has a layer to apply to.
+      this.saveCreate()
+      // Excalidraw `bindBlurEvent`: back to the text on release, unless the press was in a field.
+      const onUp = (up: PointerEvent) => {
+        window.removeEventListener('pointerup', onUp, true)
+        if (this.session?.id !== id) return
+        if (isTypingTarget(up.target) || isTypingTarget(document.activeElement)) return
+        // A press that opened a popover hands focus to it; don't take it back.
+        requestAnimationFrame(() => {
+          const active = document.activeElement
+          if (this.session?.id !== id || active?.closest?.('[popover]')) return
+          if (isTypingTarget(active)) return
+          this.refocus()
+        })
+      }
+      window.addEventListener('pointerup', onUp, true)
+    }
+    // Focus moving to the canvas (not into the frame being typed in) ends typing.
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target instanceof HTMLIFrameElement) return
+      if (inCanvas(e.target)) this.commit()
+    }
+    document.addEventListener('pointerdown', onParentPointerDown, true)
+    document.addEventListener('focusin', onFocusIn)
+
+    const session: Session = {
+      id,
+      name: node.name,
+      frameId,
+      editor,
+      el,
+      start,
+      // Seeded text differs from the stored text: preview it straight away.
+      last: opts.text ? null : start,
+      detach: () => {},
+      dispose: () => {
+        document.removeEventListener('pointerdown', onParentPointerDown, true)
+        document.removeEventListener('focusin', onFocusIn)
+        for (const off of offs) off()
+      },
+      restoreFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      create: opts.create ?? null,
+      checkRaf: 0,
+    }
+    this.session = session
+    if (session.last === null) this.preview()
+    // A double-click puts the caret where it was (once Lexical has written its own selection).
+    const at = opts.at && !opts.selectAll ? opts.at : null
+    this.attach(session, el, () => {
+      if (!at) return
+      const frame = store.get(frameId)
+      const doc = el.ownerDocument
+      const pos = doc.caretPositionFromPoint?.(at.x - (frame?.x ?? 0), at.y - (frame?.y ?? 0))
+      if (pos && el.contains(pos.offsetNode))
+        doc.getSelection()?.collapse(pos.offsetNode, pos.offset)
+    })
+  }
+
+  /** Hand `el` to Lexical: editable, focused, taking the pointer. */
+  private attach(session: Session, el: HTMLElement, placeCaret?: () => void): void {
+    const { editor, id } = session
+    session.detach()
+    session.el = el
+    el.setAttribute('data-editing', '')
+    el.contentEditable = 'true'
+    el.spellcheck = false
+    editor.setRootElement(el)
+    // Lexical sets white-space etc. inline; the node's own styles win (no layout jump on enter).
+    this.services.frames.renderer(session.frameId)?.refresh(id)
+
+    const doc = el.ownerDocument
+    const iframe = doc.defaultView?.frameElement as HTMLIFrameElement | null
+    if (iframe) {
+      iframe.style.pointerEvents = 'auto'
+      iframe.dataset.textEditing = ''
+    }
+    // A press elsewhere in the frame ends typing (that press does nothing else).
+    const onPointerDown = (e: PointerEvent) => {
+      if (el.contains(e.target as Node | null)) return
+      e.preventDefault()
+      this.commit()
+    }
+    // The iframe now gets the wheel; give it back to the canvas (pan / zoom keep working).
+    const onWheel = (e: WheelEvent) => {
+      if (!iframe) return
+      e.preventDefault()
+      const r = iframe.getBoundingClientRect()
+      const sx = r.width / (iframe.clientWidth || r.width || 1)
+      const sy = r.height / (iframe.clientHeight || r.height || 1)
+      iframe.dispatchEvent(
+        new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          clientX: r.left + e.clientX * sx,
+          clientY: r.top + e.clientY * sy,
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaZ: e.deltaZ,
+          deltaMode: e.deltaMode,
+          ctrlKey: e.ctrlKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+        }),
+      )
+    }
+    // The caret must never scroll the frame's page (it is a fixed-size artboard).
+    const onScroll = () => {
+      const root = doc.scrollingElement
+      if (root && (root.scrollTop || root.scrollLeft)) root.scrollTo(0, 0)
+    }
+    const onCompositionStart = () => this.send({ type: 'COMPOSITION_START' })
+    // Lexical applies the final composed text in its own compositionend handler; read after it.
+    const onCompositionEnd = () => setTimeout(() => this.send({ type: 'COMPOSITION_END' }), 0)
+    doc.addEventListener('pointerdown', onPointerDown, true)
+    doc.addEventListener('wheel', onWheel, { passive: false })
+    doc.addEventListener('scroll', onScroll, true)
+    el.addEventListener('compositionstart', onCompositionStart)
+    el.addEventListener('compositionend', onCompositionEnd)
+    session.detach = () => {
+      doc.removeEventListener('pointerdown', onPointerDown, true)
+      doc.removeEventListener('wheel', onWheel)
+      doc.removeEventListener('scroll', onScroll, true)
+      el.removeEventListener('compositionstart', onCompositionStart)
+      el.removeEventListener('compositionend', onCompositionEnd)
+      el.removeAttribute('data-editing')
+      el.removeAttribute('contenteditable')
+      el.removeAttribute('spellcheck')
+      if (iframe) {
+        iframe.style.removeProperty('pointer-events')
+        delete iframe.dataset.textEditing
+      }
+    }
+    el.focus({ preventScroll: true })
+    // Focus came after the editor's first render: put its selection into the DOM now.
+    editor.update(
+      () => {
+        const selection = $getSelection()
+        if ($isRangeSelection(selection)) selection.dirty = true
+      },
+      placeCaret ? { onUpdate: placeCaret } : {},
+    )
+  }
+
+  /** After a change touching the node: still there? Same element (a resync rebuilds the frame)? */
+  private scheduleCheck(): void {
+    const session = this.session
+    if (!session || session.checkRaf) return
+    session.checkRaf = requestAnimationFrame(() => {
+      session.checkRaf = 0
+      if (this.session !== session) return
+      // An unsaved layer whose preview a resync dropped: show it again.
+      if (!this.services.store.get(session.id) && session.create && session.last === null)
+        this.preview()
+      if (!this.services.store.get(session.id)) {
+        this.send({ type: 'GONE' })
+        return
+      }
+      this.services.frames.flushAll()
+      const el = this.elementFor(session.id)
+      // The frame left the screen (page switch, far zoom-out): keep what was typed.
+      if (!el) {
+        this.commit()
+        return
+      }
+      if (el !== session.el) this.attach(session, el)
+      if (session.last === null) this.preview()
+    })
+  }
+
+  private read(session: Session): TextContent {
+    return fromLines(session.editor.getEditorState().read($readLines))
+  }
+
+  private preview(): void {
+    const session = this.session
+    if (!session) return
+    const text = this.read(session)
+    if (session.last && sameText(text, session.last)) return
+    session.last = text
+    this.previewing = true
+    try {
+      this.services.store.setPreview(
+        session.create
+          ? [withText(session.create, text)]
+          : [{ op: 'update', id: session.id, set: { text } }],
+      )
+    } finally {
+      this.previewing = false
+    }
+  }
+
+  /**
+   * Save an unsaved layer now, with what has been typed so far (its own undo step); the session
+   * goes on as an edit of the saved layer.
+   */
+  private saveCreate(): void {
+    const session = this.session
+    if (!session?.create) return
+    const text = this.read(session)
+    const op = withText(session.create, text)
+    session.create = null
+    session.start = text
+    session.last = text
+    this.sendCreate(op)
+  }
+
+  private sendCreate(op: CreateOp): void {
+    const { store, connection } = this.services
+    store.setPreview([op])
+    store.commitPending()
+    connection
+      .run('document.apply', { ops: [op], label: gestureLabel('Add', [op.node.name]) })
+      .then(() => store.settlePending())
+      .catch((error: unknown) => {
+        store.clearPreview()
+        const ui = useUi.getState()
+        ui.setSelection(ui.selection.filter((s) => s !== op.node.id))
+        ui.toast({ level: 'error', message: describeFailure(error) })
+      })
+  }
+
+  private teardown(): Session | null {
+    const session = this.session
+    if (!session) return null
+    this.session = null
+    if (session.checkRaf) cancelAnimationFrame(session.checkRaf)
+    session.dispose()
+    session.detach()
+    session.editor.setRootElement(null)
+    // Give keyboard focus back to the canvas if it is still inside the frame.
+    if (session.el.ownerDocument.hasFocus()) session.restoreFocus?.focus({ preventScroll: true })
+    return session
+  }
+
+  private end(id: string, save: boolean, conflict: boolean): void {
+    if (this.session?.id !== id) return
+    const text = this.read(this.session)
+    const session = this.teardown() as Session
+    const { store, connection, frames } = this.services
+    this.endedName = session.name
+    const name = store.get(id)?.name ?? session.name
+    if (session.create) {
+      // tldraw / Excalidraw: a new text layer left empty is never added.
+      if (save && text.characters.length > 0) this.sendCreate(withText(session.create, text))
+      else {
+        store.clearPreview()
+        const ui = useUi.getState()
+        ui.setSelection(ui.selection.filter((s) => s !== id))
+      }
+      frames.renderer(session.frameId)?.refresh(id)
+      return
+    }
+    const plan = save ? planCommit(session.start, text, conflict) : 'none'
+    if (plan === 'none') store.clearPreview()
+    else {
+      const ops: Op[] =
+        plan === 'delete' ? [{ op: 'delete', id }] : [{ op: 'update', id, set: { text } }]
+      if (plan === 'delete') {
+        const ui = useUi.getState()
+        ui.setSelection(ui.selection.filter((s) => s !== id))
+      }
+      store.setPreview(ops)
+      store.commitPending()
+      const label = gestureLabel(plan === 'delete' ? 'Delete' : 'Edit text of', [name])
+      connection
+        .run('document.apply', { ops, label })
+        .then(() => store.settlePending())
+        .catch((error: unknown) => {
+          store.clearPreview()
+          // Break 2f M2: a refused save keeps what was typed. Typing resumes with it when nothing
+          // else is being typed, so the user can fix the problem and press Escape again.
+          const kept = plan === 'update' && this.state.kind === 'idle' && this.begin(id, { text })
+          useUi.getState().toast({
+            level: 'error',
+            message: kept
+              ? `${describeFailure(error).replace(/ Try again\.$/, '')} Your typing is kept in the layer: press Escape to save it again.`
+              : describeFailure(error),
+          })
+        })
+    }
+    // The renderer shows the stored (or previewed) text again.
+    frames.renderer(session.frameId)?.refresh(id)
+  }
+}
+
+/**
+ * Keep the text at most `max` characters while typing (Lexical playground `MaxLengthPlugin`: a
+ * root transform that trims what was just typed past the limit at the caret, or restores the
+ * previous state when it was already full, so history stays clean).
+ */
+export function registerMaxLength(
+  editor: LexicalEditor,
+  max: number,
+  onFull: () => void = () => {},
+): () => void {
+  let restored: EditorState | null = null
+  return editor.registerNodeTransform(RootNode, (root) => {
+    const selection = $getSelection()
+    if (!$isRangeSelection(selection) || !selection.isCollapsed()) return
+    const previous = editor.getEditorState()
+    const before = previous.read(() => $getRoot().getTextContentSize())
+    const size = root.getTextContentSize()
+    if (before === size) return
+    const over = size - max
+    if (over <= 0) return
+    onFull()
+    if (before === max && restored !== previous) {
+      restored = previous
+      $restoreEditorState(editor, previous)
+    } else $trimTextContentFromAnchor(editor, selection.anchor, over)
+  })
+}
+
+/** Does this op change node `id`'s text (not its style or place)? */
+function writesText(op: Op, id: string): boolean {
+  if (op.op === 'create') return op.node.id === id
+  if (op.op !== 'update' || op.id !== id) return false
+  return 'text' in op.set || !!op.unset?.includes('text')
+}

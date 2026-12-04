@@ -130,6 +130,15 @@ describe('break report (phase 1) hardening', () => {
       CanvasNode.safeParse({ ...base, width: { mode: 'fixed', value: 2_000_000 } }).success,
     ).toBe(false)
   })
+  it('shadow blur and spread stay within the coordinate limit', () => {
+    const shadow = { type: 'dropShadow', x: 0, y: 4, blur: 8, spread: 0, color: '#000' }
+    const ok = (e: object) => CanvasNode.safeParse({ ...base, effects: [e] }).success
+    expect(ok({ ...shadow, blur: 1_000_000, spread: -1_000_000 })).toBe(true)
+    expect(ok({ ...shadow, blur: 1_000_001 })).toBe(false)
+    expect(ok({ ...shadow, blur: -1 })).toBe(false)
+    expect(ok({ ...shadow, spread: 1_000_001 })).toBe(false)
+    expect(ok({ ...shadow, spread: -1_000_001 })).toBe(false)
+  })
   it('only real colour names pass', () => {
     for (const ok of ['red', 'Transparent', 'rebeccapurple', 'currentColor']) {
       expect(

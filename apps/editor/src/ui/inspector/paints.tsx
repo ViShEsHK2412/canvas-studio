@@ -1,16 +1,25 @@
-import type { CanvasNode, Effect, GradientStop, Paint, Stroke } from '@canvas/schema'
+import { paintBackground } from '@canvas/codec'
+import {
+  type CanvasNode,
+  COORD_LIMIT,
+  type Effect,
+  type GradientStop,
+  type Paint,
+  type Stroke,
+} from '@canvas/schema'
 import {
   alphaOf,
+  Button,
   ColorField,
   type ColorFieldValue,
   FieldsRow,
-  hexOf,
   IconButton,
   Section,
+  Segmented,
   Select,
-  Switch,
+  withAlpha,
 } from '@canvas/ui'
-import { Eye, EyeOff, Minus, Plus, RotateCw } from 'lucide-react'
+import { Eye, EyeOff, Minus, Plus, RotateCw, Scan, SquareDashed } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
@@ -36,7 +45,11 @@ function useList<T>(p: SectionProps, key: ListKey) {
   return { list, write }
 }
 
-/** Header and row chrome shared by the three lists. */
+/**
+ * Header and row chrome shared by the three lists. Always open, + always visible (FigCraft,
+ * open-pencil); with no items the title dims and the whole header adds the first one (FigCraft,
+ * Figma).
+ */
 function ListSection({
   title,
   addLabel,
@@ -44,6 +57,7 @@ function ListSection({
   full,
   onAdd,
   mixed,
+  empty,
   disabled,
   children,
 }: {
@@ -55,23 +69,22 @@ function ListSection({
   full: string | null
   onAdd: () => void
   mixed: boolean
+  /** No items (and not mixed). */
+  empty: boolean
   disabled: boolean
   children: ReactNode
 }) {
   return (
     <Section
       title={title}
-      actions={
-        <IconButton
-          label={addLabel}
-          title={full ?? addLabel}
-          size="small"
-          disabled={disabled || !!full}
-          onClick={onAdd}
-        >
-          <Plus size={14} aria-hidden />
-        </IconButton>
-      }
+      collapsible={false}
+      empty={empty && !mixed}
+      add={{
+        label: addLabel,
+        onAdd,
+        disabled: disabled || !!full,
+        ...(full ? { title: full } : {}),
+      }}
     >
       {mixed ? <p className={s.note}>{mixedNote}</p> : children}
     </Section>
@@ -106,20 +119,14 @@ function RowTools({
     <>
       <IconButton
         label={`Hide ${name.toLowerCase()}`}
-        size="small"
         aria-pressed={!visible}
         disabled={disabled}
         onClick={onToggle}
       >
-        {visible ? <Eye size={14} aria-hidden /> : <EyeOff size={14} aria-hidden />}
+        {visible ? <Eye size={16} aria-hidden /> : <EyeOff size={16} aria-hidden />}
       </IconButton>
-      <IconButton
-        label={`Remove ${name.toLowerCase()}`}
-        size="small"
-        disabled={disabled}
-        onClick={onRemove}
-      >
-        <Minus size={14} aria-hidden />
+      <IconButton label={`Remove ${name.toLowerCase()}`} disabled={disabled} onClick={onRemove}>
+        <Minus size={16} aria-hidden />
       </IconButton>
     </>
   )
@@ -142,7 +149,13 @@ const PAINT_TYPES = [
   { value: 'linear', label: 'Linear' },
   { value: 'radial', label: 'Radial' },
   { value: 'angular', label: 'Angular' },
-]
+] as const
+const PAINT_NAMES: Record<Paint['type'], string> = {
+  solid: 'Solid',
+  linear: 'Linear',
+  radial: 'Radial',
+  angular: 'Angular',
+}
 
 const firstColor = (paint: Paint) =>
   paint.type === 'solid' ? paint.color : (paint.stops[0]?.color ?? '#000000')
@@ -185,6 +198,7 @@ export function FillSection(p: SectionProps) {
       full={fullAt(p, 'fills', MAX_FILLS, 'fills')}
       disabled={p.disabled}
       mixed={list === 'mixed'}
+      empty={items.length === 0}
       onAdd={() => commit((fills) => (list === 'mixed' ? [fresh] : [...fills, fresh]))}
     >
       {items
@@ -194,60 +208,82 @@ export function FillSection(p: SectionProps) {
           const name = itemName('Fill', k, items.length)
           const at = (change: (f: Paint) => Paint) =>
             write((fills) => fills.map((f, j) => (j === i ? change(f) : f)))
+          const tools = (
+            <RowTools
+              name={name}
+              visible={paint.visible !== false}
+              disabled={p.disabled}
+              onToggle={() =>
+                void p.ed
+                  .commit(
+                    at((f) => ({ ...f, visible: f.visible === false })),
+                    'fill',
+                  )
+                  .catch(ignore)
+              }
+              onRemove={() => commit((fills) => fills.filter((_, j) => j !== i))}
+            />
+          )
+          // The paint type lives in the popover, like Figma: the row stays one line.
+          const type = (
+            <Segmented
+              label={`${name} type`}
+              hideLabel
+              options={PAINT_TYPES}
+              value={paint.type}
+              disabled={p.disabled}
+              onChange={(next) =>
+                void p.ed
+                  .commit(
+                    at((f) => convert(f, next)),
+                    'fill',
+                  )
+                  .catch(ignore)
+              }
+            />
+          )
+          if (paint.type === 'solid') {
+            return (
+              <ColorField
+                key={i}
+                label={name}
+                color={paint.color}
+                opacity={paint.opacity ?? 1}
+                disabled={p.disabled}
+                trailing={tools}
+                pickerTop={type}
+                onPreview={(v) => p.ed.preview(at((f) => applyColor(f as typeof paint, v)))}
+                onCancel={() => p.ed.cancel()}
+                onCommit={(v) =>
+                  void p.ed
+                    .commit(
+                      at((f) => applyColor(f as typeof paint, v)),
+                      'fill',
+                    )
+                    .catch(ignore)
+                }
+              />
+            )
+          }
+          // A gradient: its opacity in the row; its stops and angle in the popover.
+          const withOpacity = (v: ColorFieldValue) =>
+            at((f) => (v.opacity === 'mixed' ? f : { ...f, opacity: v.opacity }))
           return (
-            <div key={i} className={s.item}>
-              <div className={s.itemHead}>
-                <Select
-                  label="Type"
-                  aria-label={`${name} type`}
-                  value={paint.type}
-                  disabled={p.disabled}
-                  options={PAINT_TYPES}
-                  onChange={(type) =>
-                    void p.ed
-                      .commit(
-                        at((f) => convert(f, type as Paint['type'])),
-                        'fill',
-                      )
-                      .catch(ignore)
-                  }
-                />
-                <RowTools
-                  name={name}
-                  visible={paint.visible !== false}
-                  disabled={p.disabled}
-                  onToggle={() =>
-                    void p.ed
-                      .commit(
-                        at((f) => ({ ...f, visible: f.visible === false })),
-                        'fill',
-                      )
-                      .catch(ignore)
-                  }
-                  onRemove={() => commit((fills) => fills.filter((_, j) => j !== i))}
-                />
-              </div>
-              {paint.type === 'solid' ? (
-                <ColorField
-                  label={name}
-                  color={paint.color}
-                  opacity={paint.opacity ?? 1}
-                  disabled={p.disabled}
-                  onPreview={(v) => p.ed.preview(at((f) => applyColor(f as typeof paint, v)))}
-                  onCancel={() => p.ed.cancel()}
-                  onCommit={(v) =>
-                    void p.ed
-                      .commit(
-                        at((f) => applyColor(f as typeof paint, v)),
-                        'fill',
-                      )
-                      .catch(ignore)
-                  }
-                />
-              ) : (
-                <GradientEditor {...p} paint={paint} index={i} name={name} at={at} />
-              )}
-            </div>
+            <ColorField
+              key={i}
+              label={name}
+              color={firstColor(paint)}
+              opacity={paint.opacity ?? 1}
+              disabled={p.disabled}
+              trailing={tools}
+              pickerTop={type}
+              swatch={paintBackground(paint)}
+              valueLabel={PAINT_NAMES[paint.type]}
+              panel={<GradientEditor {...p} paint={paint} index={i} name={name} at={at} />}
+              onPreview={(v) => p.ed.preview(withOpacity(v))}
+              onCancel={() => p.ed.cancel()}
+              onCommit={(v) => void p.ed.commit(withOpacity(v), 'fill').catch(ignore)}
+            />
           )
         })}
     </ListSection>
@@ -273,7 +309,7 @@ function GradientEditor({
     f.type === 'solid' ? f : { ...f, stops: next }
   const commit = (change: (f: Paint) => Paint) => void p.ed.commit(at(change), 'fill').catch(ignore)
   return (
-    <>
+    <div className={s.gradient}>
       {paint.type !== 'radial' ? (
         <FieldsRow>
           <Num
@@ -323,6 +359,7 @@ function GradientEditor({
             color={stop.color}
             opacity={stop.opacity ?? 1}
             disabled={p.disabled}
+            pickable={false}
             onPreview={(v) =>
               p.ed.preview(
                 at((f) =>
@@ -345,7 +382,6 @@ function GradientEditor({
           />
           <IconButton
             label={`Remove stop ${i + 1}`}
-            size="small"
             disabled={p.disabled || paint.stops.length <= 2}
             onClick={() =>
               commit((f) =>
@@ -356,19 +392,17 @@ function GradientEditor({
               )
             }
           >
-            <Minus size={14} aria-hidden />
+            <Minus size={16} aria-hidden />
           </IconButton>
         </div>
       ))}
-      <IconButton
-        label={`Add a stop to ${name.toLowerCase()}`}
-        size="small"
+      <Button
         disabled={p.disabled || paint.stops.length >= 16}
         onClick={() => commit((f) => withStops(f, withStopAdded(stops(f))))}
       >
-        <Plus size={14} aria-hidden />
-      </IconButton>
-    </>
+        <Plus size={14} aria-hidden /> Add stop
+      </Button>
+    </div>
   )
 }
 
@@ -394,6 +428,7 @@ export function StrokeSection(p: SectionProps) {
       full={fullAt(p, 'strokes', MAX_STROKES, 'strokes')}
       disabled={p.disabled}
       mixed={list === 'mixed'}
+      empty={items.length === 0}
       onAdd={() => commit(write((strokes) => (list === 'mixed' ? [fresh] : [...strokes, fresh])))}
     >
       {items
@@ -406,27 +441,39 @@ export function StrokeSection(p: SectionProps) {
           const strokeOf = (n: CanvasNode) => n.strokes?.[i] ?? stroke
           return (
             <div key={i} className={s.item}>
-              <div className={s.itemHead}>
-                <ColorField
-                  label={name}
-                  color={stroke.color}
-                  opacity={stroke.opacity ?? 1}
+              <ColorField
+                label={name}
+                color={stroke.color}
+                opacity={stroke.opacity ?? 1}
+                disabled={p.disabled}
+                trailing={
+                  <RowTools
+                    name={name}
+                    visible={stroke.visible !== false}
+                    disabled={p.disabled}
+                    onToggle={() => commit(at((x) => ({ ...x, visible: x.visible === false })))}
+                    onRemove={() => commit(write((all) => all.filter((_, j) => j !== i)))}
+                  />
+                }
+                onPreview={(v) => p.ed.preview(at((x) => applyColor(x, v)))}
+                onCancel={() => p.ed.cancel()}
+                onCommit={(v) => commit(at((x) => applyColor(x, v)))}
+              />
+              {/* Spec 17 §B / Penpot stroke_row: [position][width][each side][dashed]; the last
+                  sits in the trailing lane, under the colour row's minus. */}
+              <div className={s.strokeRow}>
+                <Select
+                  label={`${name} position`}
+                  hideLabel
+                  value={stroke.align ?? 'inside'}
                   disabled={p.disabled}
-                  onPreview={(v) => p.ed.preview(at((x) => applyColor(x, v)))}
-                  onCancel={() => p.ed.cancel()}
-                  onCommit={(v) => commit(at((x) => applyColor(x, v)))}
+                  options={ALIGNS}
+                  onChange={(align) =>
+                    commit(at((x) => ({ ...x, align: align as Stroke['align'] })))
+                  }
                 />
-                <RowTools
-                  name={name}
-                  visible={stroke.visible !== false}
-                  disabled={p.disabled}
-                  onToggle={() => commit(at((x) => ({ ...x, visible: x.visible === false })))}
-                  onRemove={() => commit(write((all) => all.filter((_, j) => j !== i)))}
-                />
-              </div>
-              <FieldsRow>
                 {stroke.sides ? (
-                  <span className={s.note}>Per side</span>
+                  <span className={s.cell}>Each side</span>
                 ) : (
                   <Num
                     {...p}
@@ -439,71 +486,70 @@ export function StrokeSection(p: SectionProps) {
                     write={(n, width) => at((x) => ({ ...x, width }))(n)}
                   />
                 )}
-                <Select
-                  label="Align"
-                  aria-label={`${name} position`}
-                  value={stroke.align ?? 'inside'}
+                <IconButton
+                  label="Width for each side"
+                  aria-pressed={!!stroke.sides}
                   disabled={p.disabled}
-                  options={ALIGNS}
-                  onChange={(align) =>
-                    commit(at((x) => ({ ...x, align: align as Stroke['align'] })))
+                  onClick={() =>
+                    commit(
+                      at((x) => {
+                        const { sides: _, ...rest } = x
+                        return x.sides
+                          ? rest
+                          : { ...rest, sides: [x.width, x.width, x.width, x.width] }
+                      }),
+                    )
                   }
-                />
-              </FieldsRow>
-              <Switch
-                label="Each side"
-                checked={!!stroke.sides}
-                disabled={p.disabled}
-                onChange={(on) =>
-                  commit(
-                    at((x) => {
-                      const { sides: _, ...rest } = x
-                      return on ? { ...rest, sides: [x.width, x.width, x.width, x.width] } : rest
-                    }),
-                  )
-                }
-              />
-              {stroke.sides ? (
-                <FieldsRow>
-                  {SIDES.map((side, j) => (
-                    <Num
-                      key={side}
-                      {...p}
-                      handle={side[0] as string}
-                      label={`${name} ${side.toLowerCase()} width`}
-                      what="stroke"
-                      min={0}
-                      max={1000}
-                      read={(n) => strokeOf(n).sides?.[j] ?? 0}
-                      write={(n, v) =>
-                        at((x) => {
-                          const sides = [...(x.sides ?? [x.width, x.width, x.width, x.width])] as [
-                            number,
-                            number,
-                            number,
-                            number,
-                          ]
-                          sides[j] = v
-                          return { ...x, sides }
-                        })(n)
-                      }
-                    />
-                  ))}
-                </FieldsRow>
-              ) : null}
-              <Switch
-                label="Dashed"
-                checked={!!stroke.dash}
-                disabled={p.disabled}
-                onChange={(on) =>
-                  commit(
-                    at((x) => {
-                      const { dash: _, ...rest } = x
-                      return on ? { ...rest, dash: [4, 4] } : rest
-                    }),
-                  )
-                }
-              />
+                >
+                  <Scan size={16} aria-hidden />
+                </IconButton>
+                <IconButton
+                  label="Dashed"
+                  aria-pressed={!!stroke.dash}
+                  disabled={p.disabled}
+                  onClick={() =>
+                    commit(
+                      at((x) => {
+                        const { dash: _, ...rest } = x
+                        return x.dash ? rest : { ...rest, dash: [4, 4] }
+                      }),
+                    )
+                  }
+                >
+                  <SquareDashed size={16} aria-hidden />
+                </IconButton>
+              </div>
+              {/* Each side as 2×2 (Penpot / open-pencil), on the same grid as the rows above. */}
+              {stroke.sides
+                ? [SIDES.slice(0, 2), SIDES.slice(2)].map((pair, row) => (
+                    <FieldsRow key={pair[0]}>
+                      {pair.map((side, k) => {
+                        const j = row * 2 + k
+                        return (
+                          <Num
+                            key={side}
+                            {...p}
+                            handle={side[0] as string}
+                            label={`${name} ${side.toLowerCase()} width`}
+                            what="stroke"
+                            min={0}
+                            max={1000}
+                            read={(n) => strokeOf(n).sides?.[j] ?? 0}
+                            write={(n, v) =>
+                              at((x) => {
+                                const sides = [
+                                  ...(x.sides ?? [x.width, x.width, x.width, x.width]),
+                                ] as [number, number, number, number]
+                                sides[j] = v
+                                return { ...x, sides }
+                              })(n)
+                            }
+                          />
+                        )
+                      })}
+                    </FieldsRow>
+                  ))
+                : null}
             </div>
           )
         })}
@@ -519,15 +565,6 @@ const EFFECT_TYPES = [
   { value: 'layerBlur', label: 'Layer blur' },
   { value: 'backgroundBlur', label: 'Background blur' },
 ]
-
-/** Shadow colours keep their alpha in the colour itself (#rrggbbaa). */
-function shadowColor(color: string, opacity: number) {
-  const hex = hexOf(color)
-  if (opacity >= 1) return hex
-  return `${hex}${Math.round(opacity * 255)
-    .toString(16)
-    .padStart(2, '0')}`
-}
 
 function convertEffect(e: Effect, type: Effect['type']): Effect {
   if (e.type === type) return e
@@ -572,6 +609,7 @@ export function EffectsSection(p: SectionProps) {
       full={fullAt(p, 'effects', MAX_EFFECTS, 'effects')}
       disabled={p.disabled}
       mixed={list === 'mixed'}
+      empty={items.length === 0}
       onAdd={() => commit(write((all) => (list === 'mixed' ? [fresh] : [...all, fresh])))}
     >
       {items
@@ -586,7 +624,9 @@ export function EffectsSection(p: SectionProps) {
             key: 'x' | 'y' | 'blur' | 'spread' | 'radius',
             handle: string,
             label: string,
-            min = -10_000,
+            // The schema's limits: offsets ±1,000,000, blur and spread too; a blur effect's radius 1,000.
+            min = -COORD_LIMIT,
+            max = COORD_LIMIT,
           ) => (
             <Num
               {...p}
@@ -594,7 +634,7 @@ export function EffectsSection(p: SectionProps) {
               label={`${name} ${label}`}
               what="effect"
               min={min}
-              max={10_000}
+              max={max}
               read={(n) =>
                 ((effectOf(n) as Record<string, unknown>)[key] as number | undefined) ?? 0
               }
@@ -603,10 +643,11 @@ export function EffectsSection(p: SectionProps) {
           )
           return (
             <div key={i} className={s.item}>
-              <div className={s.itemHead}>
+              {/* open-pencil effect row: [type select][eye][minus]; its fields below on the grid. */}
+              <div className={s.itemRow}>
                 <Select
-                  label="Type"
-                  aria-label={`${name} type`}
+                  hideLabel
+                  label={`${name} type`}
                   value={effect.type}
                   disabled={p.disabled}
                   options={EFFECT_TYPES}
@@ -630,18 +671,20 @@ export function EffectsSection(p: SectionProps) {
                     {num('blur', 'B', 'blur', 0)}
                     {num('spread', 'S', 'spread')}
                   </FieldsRow>
-                  <ColorField
-                    label={name}
-                    color={hexOf(effect.color)}
-                    opacity={alphaOf(effect.color)}
-                    disabled={p.disabled}
-                    onPreview={(v) => p.ed.preview(at((x) => withShadowColor(x, v)))}
-                    onCancel={() => p.ed.cancel()}
-                    onCommit={(v) => commit(at((x) => withShadowColor(x, v)))}
-                  />
+                  <FieldsRow columns={1}>
+                    <ColorField
+                      label={name}
+                      color={withAlpha(effect.color, 1)}
+                      opacity={alphaOf(effect.color)}
+                      disabled={p.disabled}
+                      onPreview={(v) => p.ed.preview(at((x) => withShadowColor(x, v)))}
+                      onCancel={() => p.ed.cancel()}
+                      onCommit={(v) => commit(at((x) => withShadowColor(x, v)))}
+                    />
+                  </FieldsRow>
                 </>
               ) : (
-                <FieldsRow>{num('radius', 'R', 'blur radius', 0)}</FieldsRow>
+                <FieldsRow>{num('radius', 'R', 'blur radius', 0, 1000)}</FieldsRow>
               )}
             </div>
           )
@@ -652,7 +695,9 @@ export function EffectsSection(p: SectionProps) {
 
 function withShadowColor(e: Effect, v: ColorFieldValue): Effect {
   if (e.type !== 'dropShadow' && e.type !== 'innerShadow') return e
-  const color = v.color === 'mixed' ? hexOf(e.color) : v.color
+  const color = v.color === 'mixed' ? e.color : v.color
   const opacity = v.opacity === 'mixed' ? alphaOf(e.color) : v.opacity
-  return { ...e, color: shadowColor(color, opacity) }
+  // The alpha lives in the colour itself; only that part changes, in the colour's own notation
+  // (oklch and display-p3 stay wide-gamut).
+  return { ...e, color: withAlpha(color, opacity) }
 }

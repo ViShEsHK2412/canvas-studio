@@ -7,6 +7,7 @@ import { type Services, ServicesContext, useUi, withNudger } from '../state/app.
 import type { ConnectionState } from '../state/connection.machine.ts'
 import { Connection } from '../state/connection.ts'
 import { DocStore } from '../state/docStore.ts'
+import type { TextEditing } from '../text/textEdit.ts'
 import { Editor } from '../ui/Editor.tsx'
 
 /**
@@ -168,6 +169,7 @@ function buildServices(fixture: Fixture): Services {
     viewport: { width: 0, height: 0 },
     frames: new FrameRegistry(),
     nudge: null as unknown as Nudger,
+    textEdit: null as unknown as TextEditing,
   })
 }
 

@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+import { matchesFilter } from './ShortcutsDialog.tsx'
+import { COMMANDS, matchShortcut, notePointerFocus } from './shortcuts.ts'
+
+const key = (code: string, target: EventTarget | null, extra: Partial<KeyboardEvent> = {}) =>
+  matchShortcut({
+    code,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    target,
+    ...extra,
+  })
+
+/** A panel control: not the canvas, not a typing target. */
+const control = () => {
+  const el = {
+    tagName: 'BUTTON',
+    closest: (selector: string) => (selector.includes('button') ? el : null),
+    contains: (other: unknown) => other === el,
+  }
+  return el as unknown as EventTarget
+}
+
+describe('canvas keys after a pointer edit in a panel (tldraw)', () => {
+  it('work while a clicked button keeps focus, except the keys the button uses', () => {
+    const button = control()
+    notePointerFocus(button)
+    expect(key('KeyR', button)).toBe('tool.rect')
+    expect(key('Delete', button)).toBe('delete')
+    expect(key('Enter', button)).toBeNull()
+    expect(key('ArrowLeft', button)).toBeNull()
+  })
+  it('stay off for a control the keyboard focused (WCAG 2.1.4)', () => {
+    const button = control()
+    notePointerFocus(null)
+    expect(key('KeyR', button)).toBeNull()
+    notePointerFocus(control()) // a different control was pressed
+    expect(key('KeyR', button)).toBeNull()
+  })
+})
+
+describe('tool lock and plain paste', () => {
+  it('Q toggles the lock; Ctrl+Shift+V is paste as plain text', () => {
+    expect(key('KeyQ', null)).toBe('tool.lock')
+    expect(key('KeyV', null, { ctrlKey: true, shiftKey: true })).toBe('pastePlain')
+  })
+})
+
+describe('shortcut sheet filter', () => {
+  const command = (id: string) => COMMANDS.find((c) => c.id === id) as (typeof COMMANDS)[number]
+  it('matches the name or the keys, every word', () => {
+    expect(matchesFilter(command('duplicate'), 'dup')).toBe(true)
+    expect(matchesFilter(command('duplicate'), 'ctrl d')).toBe(true)
+    expect(matchesFilter(command('duplicate'), 'Ctrl+D')).toBe(true)
+    expect(matchesFilter(command('duplicate'), 'ctrl z')).toBe(false)
+    expect(matchesFilter(command('undo'), 'ctrl d')).toBe(false)
+    expect(matchesFilter(command('undo'), 'ctrl')).toBe(true)
+    expect(matchesFilter(command('undo'), '')).toBe(true)
+  })
+})

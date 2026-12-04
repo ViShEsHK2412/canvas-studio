@@ -15,6 +15,7 @@ import pino from 'pino'
 import { afterEach, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { newId } from './app.ts'
+import { AssetStore } from './assets.ts'
 import { canvasFileOps, frameFileOps } from './external.ts'
 import { acquireLock, isProcessAlive, LockHeldError, readLock } from './lock.ts'
 import { LoadError, loadProject, Persistence } from './persist.ts'
@@ -490,5 +491,71 @@ describe('server', () => {
     expect(readFileSync(projectPaths(dir).journal, 'utf8')).toBe('')
     const reloaded = loadProject(projectPaths(dir))
     expect(reloaded.engine.doc.get(welcome.rootIds[0] as string)?.children).toHaveLength(50)
+  })
+})
+
+describe('assets (2f images)', () => {
+  // 1×1 transparent PNG.
+  const png = Uint8Array.from(
+    atob(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    ),
+    (c) => c.charCodeAt(0),
+  )
+  it('stores images by content hash, refuses other bytes and missing tokens, and serves them back', async () => {
+    const { server, base } = await boot()
+    const post = (body: Uint8Array, token?: string) =>
+      fetch(`${base}/api/assets`, {
+        method: 'POST',
+        body,
+        headers: token ? { 'x-canvas-token': token } : {},
+      })
+    expect((await post(png)).status).toBe(403)
+    expect(
+      (await post(new TextEncoder().encode('<svg onload=alert(1)>'), server.token)).status,
+    ).toBe(415)
+    const res = await post(png, server.token)
+    expect(res.status).toBe(200)
+    const { src } = (await res.json()) as { src: string }
+    expect(src).toMatch(/^[a-f0-9]{64}\.png$/)
+    // Same bytes, same name.
+    expect(((await (await post(png, server.token)).json()) as { src: string }).src).toBe(src)
+    const got = await fetch(`${base}/assets/${src}`)
+    expect(got.status).toBe(200)
+    expect(got.headers.get('content-type')).toBe('image/png')
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(png)
+    expect((await fetch(`${base}/assets/..%2Fcanvas.json`)).status).toBe(404)
+    // An empty file is its own error, not "too large" (break 2f L1).
+    expect((await post(new Uint8Array(0), server.token)).status).toBe(400)
+  })
+
+  // Break 2f M3: identical uploads at the same moment shared one temp file, and the loser's rename
+  // failed with a 500. Each write now has its own temp file, and losing the race is a success.
+  it('stores the same picture uploaded many times in parallel, every time', async () => {
+    const big = new Uint8Array(4 * 1024 * 1024)
+    big.set(png)
+    const dir = mkdtempSync(join(tmpdir(), 'canvas-assets-'))
+    try {
+      for (let round = 0; round < 3; round++) {
+        const store = new AssetStore(join(dir, `r${round}`))
+        const names = await Promise.all(Array.from({ length: 30 }, () => store.put(big)))
+        expect(new Set(names).size).toBe(1)
+        // No temp files left behind.
+        expect(readdirSync(join(dir, `r${round}`, 'assets'))).toEqual([names[0]])
+      }
+      const { server, base } = await boot()
+      const results = await Promise.all(
+        Array.from({ length: 30 }, () =>
+          fetch(`${base}/api/assets`, {
+            method: 'POST',
+            body: big,
+            headers: { 'x-canvas-token': server.token },
+          }).then((r) => r.status),
+        ),
+      )
+      expect(results.every((status) => status === 200)).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

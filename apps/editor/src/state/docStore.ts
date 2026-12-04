@@ -36,6 +36,7 @@ export class DocStore {
   private readonly listeners = new Set<() => void>()
   private readonly nodeListeners = new Map<string, Set<() => void>>()
   private readonly touchedListeners = new Set<(touched: Set<string> | null) => void>()
+  private readonly patchListeners = new Set<(ops: readonly Op[]) => void>()
 
   get ready(): boolean {
     return this.rev >= 0
@@ -75,6 +76,7 @@ export class DocStore {
     // A preview goes back on top: in progress always; committed until the document already shows
     // it (our own patch arrived). That way a change from elsewhere never makes a drop snap back.
     if (preview && !(preview.pending && this.satisfies(preview.ops))) this.reapply(preview)
+    for (const l of this.patchListeners) l(patch.ops)
     this.emit(touched)
     return true
   }
@@ -192,6 +194,15 @@ export class DocStore {
   subscribeTouched(listener: (touched: Set<string> | null) => void): () => void {
     this.touchedListeners.add(listener)
     return () => this.touchedListeners.delete(listener)
+  }
+
+  /**
+   * Every server patch's ops, before listeners hear about the change. Unlike `subscribeTouched`,
+   * this never includes the local preview, so it tells changes from elsewhere apart (text editing).
+   */
+  subscribePatches(listener: (ops: readonly Op[]) => void): () => void {
+    this.patchListeners.add(listener)
+    return () => this.patchListeners.delete(listener)
   }
 
   private emit(touched: Set<string> | null): void {

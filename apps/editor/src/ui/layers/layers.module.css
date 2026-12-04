@@ -34,6 +34,9 @@
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
+    /* A lane for the scrollbar, on both sides so the content stays centred: nothing shifts when
+       it appears and it never covers text. */
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
     user-select: none;
     outline: none;
@@ -64,11 +67,26 @@
   .row[data-top] {
     font-weight: 500;
   }
+  /* Children of a selected layer: a 4% tint, so the subtree reads as one block
+     (Penpot `parent-selected`, FigCraft `selected_row_child`; = --fill-control). */
+  .row[data-in-selected] {
+    /* Part of the selection, so instant like it (DESIGN §7; break 2f motion nit). */
+    transition: none;
+    background: var(--fill-control);
+  }
   .row[data-selected] {
     /* Selection is instant (DESIGN §7); only hover fades. */
     transition: none;
     background: var(--fill-selected);
     color: var(--fg);
+  }
+  /* Stronger while the tree has focus, muted when not (open-pencil layer-tree focused/unfocused). */
+  .viewport:focus-within .row[data-selected] {
+    background: var(--fill-track-active);
+  }
+  /* The rows being dragged (open-pencil `useLayerDrag`: 30% opacity). */
+  .row[data-dragged] {
+    opacity: 0.3;
   }
   .row:focus-visible {
     outline: 2px solid var(--focus);
@@ -118,12 +136,17 @@
     color: var(--fg-muted);
   }
 
+  /* Long names fade over the last 20px instead of an ellipsis (open-pencil `mask-r-from`);
+     the full name stays in the title and the row's accessible name. */
   .name {
     flex: 1;
     min-width: 48px;
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    mask-image: linear-gradient(to left, transparent, #000 20px);
+  }
+  .name:dir(rtl) {
+    mask-image: linear-gradient(to right, transparent, #000 20px);
   }
   .row[data-dim] .icon,
   .row[data-dim] .name {

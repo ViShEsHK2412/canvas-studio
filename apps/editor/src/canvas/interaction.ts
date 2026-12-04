@@ -10,6 +10,7 @@ import {
 import type { Op } from '@canvas/schema'
 import type { ConstrainedChild } from './constraints.ts'
 import type { Structure } from './dropTarget.ts'
+import type { DrawTool, InsertTarget } from './insert.ts'
 
 export type { Handle }
 
@@ -253,4 +254,15 @@ export type Drag =
       scope: string | null
       base: readonly string[]
       additive: boolean
+    }
+  | {
+      /** Drawing a new layer with the Frame, Rectangle or Text tool (2f). */
+      kind: 'drawing'
+      pointerId: number
+      start: Vec
+      origin: Vec
+      tool: DrawTool
+      target: InsertTarget
+      dragged: boolean
+      op: Op | null
     }

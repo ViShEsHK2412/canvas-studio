@@ -74,7 +74,7 @@ export function Num({
   )
 }
 
-/** A bounded value as a slider row (opacity, smoothing). */
+/** A bounded value as a slider row; `bare` = track only, beside a field showing the value. */
 export function Slider({
   nodes,
   ed,
@@ -87,6 +87,7 @@ export function Slider({
   max,
   step,
   unit,
+  bare,
 }: SectionProps & {
   read: (n: CanvasNode) => number
   write: (n: CanvasNode, value: number) => ReturnType<Change>
@@ -96,6 +97,7 @@ export function Slider({
   max: number
   step?: number
   unit?: string
+  bare?: boolean
 }) {
   return (
     <SliderRow
@@ -106,6 +108,7 @@ export function Slider({
       {...(step === undefined ? {} : { step })}
       {...(unit === undefined ? {} : { unit })}
       disabled={disabled}
+      bare={bare ?? false}
       onPreview={(v) => ed.preview((n) => write(n, v))}
       onCancel={() => ed.cancel()}
       onCommit={(v) => ed.commit((n) => write(n, v), what)}

@@ -10,7 +10,9 @@
     user-select: none;
     outline: none;
   }
-  .viewport:focus-visible {
+  /* The ring only when the canvas was reached with Tab (data-tab-focus); a click, Escape out of
+     text or a shortcut moving focus here must not outline the whole canvas. */
+  .viewport[data-tab-focus] {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
@@ -22,6 +24,10 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+  .viewport[data-tool] {
+    cursor: crosshair;
+  }
+  .viewport[data-tool="hand"],
   .viewport[data-hand] {
     cursor: grab;
   }

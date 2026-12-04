@@ -124,18 +124,17 @@ function ellipsize(ctx: CanvasRenderingContext2D, text: string, max: number): st
   return lo > 0 ? `${text.slice(0, lo)}…` : ''
 }
 
-/** Monochrome overlay that reads on any design: white inner line + black outer line (DESIGN §10). */
-function dualStroke(ctx: CanvasRenderingContext2D, r: Rect, alpha: number) {
+/**
+ * Selection blue (Figma's #0D99FF, the user's call over the monochrome overlay): a white or black
+ * line disappears on frames of the same colour, the blue reads on both.
+ */
+export const SELECTION = '#0d99ff'
+
+/** A crisp 1px blue outline of a screen rect (pixel-snapped). */
+function blueRect(ctx: CanvasRenderingContext2D, r: Rect, alpha: number) {
   ctx.globalAlpha = alpha
   ctx.lineWidth = 1
-  ctx.strokeStyle = '#000000'
-  ctx.strokeRect(
-    Math.round(r.x) - 1.5,
-    Math.round(r.y) - 1.5,
-    Math.round(r.width) + 3,
-    Math.round(r.height) + 3,
-  )
-  ctx.strokeStyle = '#ffffff'
+  ctx.strokeStyle = SELECTION
   ctx.strokeRect(
     Math.round(r.x) - 0.5,
     Math.round(r.y) - 0.5,
@@ -148,27 +147,16 @@ function dualStroke(ctx: CanvasRenderingContext2D, r: Rect, alpha: number) {
 /** Outline a screen box: axis-aligned boxes are pixel-snapped; rotated ones are drawn as a path. */
 function strokeBox(ctx: CanvasRenderingContext2D, box: Box, alpha: number) {
   if (box.angle === 0) {
-    dualStroke(
-      ctx,
-      { x: box.origin.x, y: box.origin.y, width: box.width, height: box.height },
-      alpha,
-    )
+    blueRect(ctx, { x: box.origin.x, y: box.origin.y, width: box.width, height: box.height }, alpha)
     return
   }
-  const quad = boxQuad(box)
-  const path = () => {
-    ctx.beginPath()
-    const [first, ...rest] = quad
-    ctx.moveTo(first.x, first.y)
-    for (const p of rest) ctx.lineTo(p.x, p.y)
-    ctx.closePath()
-  }
+  const [first, ...rest] = boxQuad(box)
   ctx.globalAlpha = alpha
-  path()
-  ctx.strokeStyle = '#000000'
-  ctx.lineWidth = 3
-  ctx.stroke()
-  ctx.strokeStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.moveTo(first.x, first.y)
+  for (const p of rest) ctx.lineTo(p.x, p.y)
+  ctx.closePath()
+  ctx.strokeStyle = SELECTION
   ctx.lineWidth = 1
   ctx.stroke()
   ctx.globalAlpha = 1
@@ -204,7 +192,7 @@ function drawHandles(ctx: CanvasRenderingContext2D, box: Box) {
     const py = box.angle === 0 ? Math.round(box.origin.y + y - half) + 0.5 - box.origin.y : y - half
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(px, py, HANDLE_DRAWN, HANDLE_DRAWN)
-    ctx.strokeStyle = '#0a0a0a'
+    ctx.strokeStyle = SELECTION
     ctx.lineWidth = 1
     ctx.strokeRect(px, py, HANDLE_DRAWN, HANDLE_DRAWN)
   }
@@ -213,8 +201,15 @@ function drawHandles(ctx: CanvasRenderingContext2D, box: Box) {
 
 const CHIP_FONT = '500 11px "Inter Variable", Inter, system-ui, sans-serif'
 
-/** Inverse chip (white on the dark canvas): size, position, angle and distances. */
-function chip(ctx: CanvasRenderingContext2D, text: string, cx: number, top: number, view?: Size) {
+/** Chip for size, position, angle (selection blue) and distances (inverse white). */
+function chip(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  top: number,
+  view?: Size,
+  tone: 'selection' | 'inverse' = 'inverse',
+) {
   ctx.font = CHIP_FONT
   // Measured with every digit as 0 so the chip doesn't change width while numbers change.
   const w = Math.ceil(ctx.measureText(text.replace(/d/g, '0')).width) + 8
@@ -225,11 +220,11 @@ function chip(ctx: CanvasRenderingContext2D, text: string, cx: number, top: numb
     x = Math.min(Math.max(4, x), view.width - w - 4)
     y = Math.min(Math.max(4, y), view.height - h - 4)
   }
-  ctx.fillStyle = '#ffffff'
+  ctx.fillStyle = tone === 'selection' ? SELECTION : '#ffffff'
   ctx.beginPath()
   ctx.roundRect(x, y, w, h, 4)
   ctx.fill()
-  ctx.fillStyle = '#0a0a0a'
+  ctx.fillStyle = tone === 'selection' ? '#ffffff' : '#0a0a0a'
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'center'
   ctx.fillText(text, x + w / 2, y + h / 2 + 0.5)
@@ -262,10 +257,7 @@ function line(ctx: CanvasRenderingContext2D, a: Vec, b: Vec) {
 function bar(ctx: CanvasRenderingContext2D, a: Vec, b: Vec) {
   ctx.save()
   ctx.lineCap = 'round'
-  for (const [color, width] of [
-    ['rgba(0, 0, 0, 0.85)', 4],
-    ['#ffffff', 2],
-  ] as const) {
+  for (const [color, width] of [[SELECTION, 2]] as const) {
     ctx.beginPath()
     ctx.moveTo(a.x, a.y)
     ctx.lineTo(b.x, b.y)
@@ -351,7 +343,7 @@ export function drawOverlay(
   }
   const ctx = canvas.getContext('2d')
   if (!ctx) return
-  const { fg, muted } = colors()
+  const { muted } = colors()
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, size.width, size.height)
   ctx.font = TITLE_FONT
@@ -365,7 +357,7 @@ export function drawOverlay(
       r.x + r.width < 0 ||
       r.y + r.height < -TITLE_HEIGHT
     if (offscreen || r.width < MIN_TITLE_FRAME_WIDTH) continue
-    ctx.fillStyle = state.selectedFrames.has(frame.id) ? fg : muted
+    ctx.fillStyle = state.selectedFrames.has(frame.id) ? SELECTION : muted
     ctx.fillText(ellipsize(ctx, frame.name, r.width), Math.round(r.x), Math.round(r.y - 5))
   }
 
@@ -378,7 +370,14 @@ export function drawOverlay(
     if (state.showHandles) drawHandles(ctx, screen)
     if (state.chip) {
       const bounds = quadBounds(boxQuad(screen))
-      chip(ctx, state.chip, bounds.x + bounds.width / 2, bounds.y + bounds.height + 8, size)
+      chip(
+        ctx,
+        state.chip,
+        bounds.x + bounds.width / 2,
+        bounds.y + bounds.height + 8,
+        size,
+        'selection',
+      )
     }
   }
   drawGuides(ctx, camera, state, size)
@@ -387,8 +386,8 @@ export function drawOverlay(
     bar(ctx, worldToScreen(camera, state.dropBar[0]), worldToScreen(camera, state.dropBar[1]))
   if (state.marquee) {
     const m = state.marquee
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.04)'
+    ctx.fillStyle = 'rgb(13 153 255 / 8%)'
     ctx.fillRect(m.x, m.y, m.width, m.height)
-    dualStroke(ctx, m, 0.8)
+    blueRect(ctx, m, 1)
   }
 }

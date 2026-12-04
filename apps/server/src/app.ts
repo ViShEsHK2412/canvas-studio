@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream'
 import { type CommandContext, CommandError, type CommandRegistry } from '@canvas/commands'
 import { ConflictError, type Engine, OpError } from '@canvas/ops'
 import {
+  ASSET_MAX_BYTES,
   ClientMessage,
   type HistoryState,
   MAX_MESSAGE_BYTES,
@@ -14,6 +15,7 @@ import {
 import { Hono } from 'hono'
 import type { Logger } from 'pino'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { AssetStore, contentTypeOf } from './assets.ts'
 import { isAllowedOrigin, isLocalHost, tokenFromProtocols, tokensMatch } from './security.ts'
 
 export interface AppOptions {
@@ -55,11 +57,40 @@ export function createApp(options: AppOptions) {
       return c.json({ error: 'forbidden' }, 403)
     }
     const length = Number(c.req.header('content-length') ?? 0)
-    if (length > MAX_MESSAGE_BYTES) return c.json({ error: 'too large' }, 413)
+    const limit = c.req.path === '/api/assets' ? ASSET_MAX_BYTES : MAX_MESSAGE_BYTES
+    if (length > limit) return c.json({ error: 'too large' }, 413)
     await next()
   })
 
   app.get('/api/health', (c) => c.json({ ok: true, rev: engine.rev }))
+
+  // Images (PLAN 2f). Uploads need the session token; reads are by content hash.
+  const assets = new AssetStore(project.path)
+  app.post('/api/assets', async (c) => {
+    if (!tokensMatch(token, c.req.header('x-canvas-token')))
+      return c.json({ error: 'forbidden' }, 403)
+    const bytes = new Uint8Array(await c.req.arrayBuffer())
+    try {
+      return c.json({ src: await assets.put(bytes) })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : ''
+      if (reason === 'empty') return c.json({ error: 'empty' }, 400)
+      if (reason === 'size') return c.json({ error: 'too large' }, 413)
+      if (reason === 'format') return c.json({ error: 'unsupported image' }, 415)
+      log.error({ err: error }, 'asset write failed')
+      return c.json({ error: 'internal' }, 500)
+    }
+  })
+  app.get('/assets/:name', async (c) => {
+    const name = c.req.param('name')
+    const bytes = await assets.get(name)
+    if (!bytes) return c.json({ error: 'not found' }, 404)
+    return c.body(bytes as Uint8Array<ArrayBuffer>, 200, {
+      'content-type': contentTypeOf(name),
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-content-type-options': 'nosniff',
+    })
+  })
 
   // Browsers on this machine fetch the token here. Cross-site pages are blocked by the Origin
   // check above and can't read the response anyway (no CORS headers).

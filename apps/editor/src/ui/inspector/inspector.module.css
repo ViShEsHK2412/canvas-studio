@@ -1,3 +1,7 @@
+/*
+ * Properties panel layout (docs/research/17-merged-ui-spec.md §A). Rows use the shared panel grid
+ * from @canvas/ui (FieldsRow: `1fr 1fr 28px`); the rules here are the few rows that differ.
+ */
 @layer app {
   .note {
     color: var(--fg-muted);
@@ -6,33 +10,65 @@
     text-wrap: pretty;
   }
 
-  /* One fill, stroke or effect: its controls stack; lists separate with a dashed line. */
+  /* One fill, stroke or effect: its rows 8px apart (spec 17 §A: 8px between rows of a group). */
   .item {
     display: flex;
     flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  /* A paint, stroke or effect head row: [field / type][eye][minus]. open-pencil PropertyItemRow:
+     `1fr | auto` with eye and minus side by side; the minus lands in the 28px trailing lane. */
+  .itemRow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 28px 28px;
+    grid-auto-flow: row dense;
+    align-items: start;
     gap: var(--row-gap);
   }
-  .item + .item {
-    padding-top: 4px;
-    border-top: 1px dashed var(--divider-dash, var(--divider));
-  }
-  .itemHead,
-  .stop {
+  /* Stroke second row (spec 17 §B): [position][width][each side][dashed], the last in the lane. */
+  .strokeRow {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px 28px;
     grid-auto-flow: row dense;
     align-items: center;
     gap: var(--row-gap);
   }
-  /* A gradient stop: position, colour, remove. */
+  /* A gradient stop: position, colour, remove (open-pencil GradientEditor stop list, 56px %). */
   .stop {
-    grid-template-columns: 56px minmax(0, 1fr) auto;
+    display: grid;
+    grid-template-columns: 56px minmax(0, 1fr) 28px;
+    grid-auto-flow: row dense;
+    align-items: center;
+    gap: var(--row-gap);
+  }
+  /* The gradient editor in the picker popover (same 240px and 8px as the colour picker). */
+  .gradient {
+    display: flex;
+    flex-direction: column;
+    gap: var(--row-gap);
+    width: 240px;
+    padding: 8px;
+  }
+  /* Text standing in a field's place in a row, aligned like a field. */
+  .cell {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    height: var(--row-h);
+    padding: 0 8px;
+    overflow: hidden;
+    color: var(--fg-muted);
+    font-size: var(--text-12);
+    font-weight: 500;
+    white-space: nowrap;
   }
 
-  /* Alignment grid beside the padding fields. */
+  /* Alignment pad beside the padding fields, the "each side" toggle in the 28px lane
+     (open-pencil FlexControls: pad column beside the fields; Onlook / open-pencil padding toggle). */
   .split {
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 76px minmax(0, 1fr) 28px;
     gap: var(--row-gap);
     align-items: start;
   }
@@ -42,13 +78,37 @@
     gap: var(--row-gap);
     min-width: 0;
   }
+  /* Each side: T R / B L in two columns (Penpot, open-pencil 2×2). */
+  .pads {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row dense;
+    gap: var(--row-gap);
+    min-width: 0;
+  }
+
+  /* Checkbox rows stacked tight, like one group. */
+  .checks {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
 
   .actions {
     display: flex;
     gap: var(--row-gap);
-    padding-top: 4px;
   }
   .actions > * {
     flex: 1;
+    min-width: 0;
+  }
+
+  /* The "…" text options popover: 264px (FigCraft Type settings), DESIGN §9.11 surface. */
+  .popover {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 264px;
+    padding: 12px;
   }
 }

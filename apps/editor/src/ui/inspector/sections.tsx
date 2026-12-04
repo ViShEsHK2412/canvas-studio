@@ -1,18 +1,48 @@
 import { inFlow, isAutoLayout } from '@canvas/codec'
-import { round2, toLocal } from '@canvas/geometry'
-import type { CanvasNode, Layout, NodeProps, Op, Sizing } from '@canvas/schema'
+import { DEG, rotate, round2, toLocal } from '@canvas/geometry'
+import {
+  type CanvasNode,
+  COORD_LIMIT,
+  type Layout,
+  type NodeProps,
+  type Op,
+  type Sizing,
+} from '@canvas/schema'
 import {
   AnchorGrid,
   type AnchorValue,
   Button,
+  Checkbox,
+  FieldGroup,
+  FieldMenu,
+  type FieldMenuOption,
   FieldsRow,
   IconButton,
   Section,
   Segmented,
   Select,
-  Switch,
+  Wide,
 } from '@canvas/ui'
-import { Maximize2, Minus, Plus, RotateCw, Scan, SquareDashed, Trash2 } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowRight,
+  BetweenHorizontalStart,
+  BetweenVerticalStart,
+  Blend,
+  LayoutGrid,
+  Link2,
+  Minus,
+  Plus,
+  RotateCw,
+  RotateCwSquare,
+  Scan,
+  SeparatorHorizontal,
+  SeparatorVertical,
+  Squircle,
+  Trash2,
+  Unlink2,
+  WrapText,
+} from 'lucide-react'
 import { useState } from 'react'
 import { constrainedChildren, constraintOps } from '../../canvas/constraints.ts'
 import { isTopLevel, measureNode } from '../../canvas/measure.ts'
@@ -20,9 +50,14 @@ import { editLocked } from '../../canvas/selection.ts'
 import { deleteNodes } from '../../state/actions.ts'
 import { type Services, useDocVersion, useServices, useUi } from '../../state/app.ts'
 import { typeName } from '../typeName.ts'
-import { type Extra, shared } from './edit.ts'
+import { type Change, type Extra, shared } from './edit.ts'
 import { Num, type SectionProps, Slider } from './fields.tsx'
 import s from './inspector.module.css'
+
+/*
+ * Properties panel sections, laid out per docs/research/17-merged-ui-spec.md §A–§C. Every layout
+ * rule and control names the reference it was ported from; nothing here is invented.
+ */
 
 const ignore = () => {}
 const MIXED = { value: 'mixed', label: 'Mixed' }
@@ -34,11 +69,19 @@ function parentOf(services: Services, n: CanvasNode) {
   return n.parentId ? services.store.get(n.parentId) : undefined
 }
 
-/** The size a layer renders at (Hug and Fill aren't stored). */
-function measured(services: Services, n: CanvasNode) {
+/**
+ * The size a layer renders at (Hug and Fill aren't stored). Null when it isn't on screen and has no
+ * stored size to fall back on: the field shows empty rather than a made-up 0.
+ */
+function measured(services: Services, n: CanvasNode, axis: 'width' | 'height'): number | null {
   const box = measureNode(services.store, services.frames, n.id)?.box
-  if (box) return { width: box.width, height: box.height }
-  return { width: n.width?.value ?? 0, height: n.height?.value ?? 0 }
+  return box ? box[axis] : (n[axis]?.value ?? null)
+}
+
+/** Stored rotation is counter-clockwise degrees in (-180, 180] (canvas/gestures rotateOps). */
+const normalizeDegrees = (d: number) => {
+  const r = round2(((((d + 180) % 360) + 360) % 360) - 180)
+  return r === -180 ? 180 : r
 }
 
 // ---------------------------------------------------------------- Position
@@ -87,72 +130,125 @@ export function PositionSection(p: SectionProps) {
       )
       .catch(ignore)
   }
+  /**
+   * Turn a layer to `degrees` about its centre, like the canvas rotate handle (gestures.ts
+   * rotateOps): the box pivots on its top-left, so x/y move to keep the centre still. Stored in
+   * (-180, 180]. Shared by the Rotation field and Rotate 90° (break 2f L5), so both turn the same way.
+   * Auto layout places in-flow layers itself, so only their rotation changes.
+   */
+  const turnTo = (n: CanvasNode, degrees: number) => {
+    const from = n.rotation ?? 0
+    const to = normalizeDegrees(degrees)
+    const rotation = to === 0 ? { unset: ['rotation' as const] } : { set: { rotation: to } }
+    const width = measured(services, n, 'width')
+    const height = measured(services, n, 'height')
+    if (placed(n) || width === null || height === null) return rotation
+    const half = { x: width / 2, y: height / 2 }
+    const c0 = rotate(half, -from * DEG)
+    const c1 = rotate(half, -to * DEG)
+    const at = { x: round2((n.x ?? 0) + c0.x - c1.x), y: round2((n.y ?? 0) + c0.y - c1.y) }
+    return { ...rotation, set: { ...rotation.set, ...at } }
+  }
+  // open-pencil PositionSection: rotate 90°.
+  const rotateQuarter = () =>
+    void p.ed.commit((n) => turnTo(n, (n.rotation ?? 0) + 90), 'rotation').catch(ignore)
+  /*
+   * Rotating a layer that auto layout places (break 2f M6): Figma and Penpot size the slot from
+   * the rotated bounds, but our renderer rotates with a CSS transform that flex layout ignores, and
+   * a Hug or Fill size can't be turned into a slot size in CSS. Until the renderer can do that, the
+   * panel treats rotation like X/Y for these layers (disabled, with the reason as text below). A
+   * layer that is already rotated keeps the field, so it can be set back to 0.
+   */
+  const rotationLocked = flowing && p.nodes.every((n) => !n.rotation)
   return (
-    <Section title="Position">
-      <FieldsRow>
-        <Num
-          {...xy}
-          handle="X"
-          label="X position"
-          what="position"
-          min={-1_000_000}
-          max={1_000_000}
-          disabled={p.disabled || flowing}
-          read={(n) => n.x ?? 0}
-          write={(n, x) => (placed(n) ? null : { set: { x } })}
-        />
-        <Num
-          {...xy}
-          handle="Y"
-          label="Y position"
-          what="position"
-          min={-1_000_000}
-          max={1_000_000}
-          disabled={p.disabled || flowing}
-          read={(n) => n.y ?? 0}
-          write={(n, y) => (placed(n) ? null : { set: { y } })}
-        />
-      </FieldsRow>
-      {anyTop ? null : (
+    <Section title="Position" collapsible={false}>
+      {/* open-pencil PositionSection: X and Y carry their own letters under the "Position" title, so
+          no second "Position" caption (review 2f #8; spec 17 §A: number fields need no caption). */}
+      <FieldGroup>
         <FieldsRow>
           <Num
-            {...p}
-            handle={<RotateCw size={14} aria-hidden />}
-            label="Rotation"
-            unit="°"
-            what="rotation"
-            min={-360}
-            max={360}
-            read={(n) => n.rotation ?? 0}
-            write={(_, rotation) =>
-              rotation === 0 ? { unset: ['rotation'] } : { set: { rotation } }
-            }
+            {...xy}
+            handle="X"
+            label="X position"
+            what="position"
+            min={-1_000_000}
+            max={1_000_000}
+            disabled={p.disabled || flowing}
+            read={(n) => n.x ?? 0}
+            write={(n, x) => (placed(n) ? null : { set: { x } })}
+          />
+          <Num
+            {...xy}
+            handle="Y"
+            label="Y position"
+            what="position"
+            min={-1_000_000}
+            max={1_000_000}
+            disabled={p.disabled || flowing}
+            read={(n) => n.y ?? 0}
+            write={(n, y) => (placed(n) ? null : { set: { y } })}
           />
         </FieldsRow>
+      </FieldGroup>
+      {anyTop ? null : (
+        // open-pencil PositionSection: [rotation][transform buttons]. Flip H / flip V are left out:
+        // the schema has no flip or scale, so they can't be done honestly yet.
+        <FieldGroup caption="Rotation">
+          <FieldsRow>
+            <Num
+              {...p}
+              disabled={p.disabled || rotationLocked}
+              handle={<RotateCw size={14} aria-hidden />}
+              label="Rotation"
+              unit="°"
+              what="rotation"
+              min={-360}
+              max={360}
+              read={(n) => n.rotation ?? 0}
+              write={turnTo}
+            />
+            <span aria-hidden />
+            <IconButton
+              label="Rotate 90°"
+              disabled={p.disabled}
+              unavailable={rotationLocked ? 'not available inside auto layout' : undefined}
+              onClick={rotateQuarter}
+            >
+              <RotateCwSquare size={16} aria-hidden />
+            </IconButton>
+          </FieldsRow>
+        </FieldGroup>
       )}
       {flowing ? (
         <p className={s.note}>
-          Placed by auto layout. Drag it, or press the arrow keys on the canvas, to change its
-          order.
+          {rotationLocked
+            ? "Placed by auto layout, so it can't be moved or rotated here."
+            : 'Placed by auto layout.'}{' '}
+          Drag it, or press the arrow keys on the canvas, to change its order.
         </p>
       ) : null}
       {free ? (
-        <>
-          <Select
-            label="Horizontal"
-            value={h}
-            disabled={p.disabled}
-            options={withMixed(H_CONSTRAINTS, h)}
-            onChange={(value) => setConstraint('h', value)}
-          />
-          <Select
-            label="Vertical"
-            value={v}
-            disabled={p.disabled}
-            options={withMixed(V_CONSTRAINTS, v)}
-            onChange={(value) => setConstraint('v', value)}
-          />
-        </>
+        // Spec 17 §B: Horizontal | Vertical as two half-width selects under one caption.
+        <FieldGroup caption="Constraints">
+          <FieldsRow>
+            <Select
+              label="Horizontal constraint"
+              hideLabel
+              value={h}
+              disabled={p.disabled}
+              options={withMixed(H_CONSTRAINTS, h)}
+              onChange={(value) => setConstraint('h', value)}
+            />
+            <Select
+              label="Vertical constraint"
+              hideLabel
+              value={v}
+              disabled={p.disabled}
+              options={withMixed(V_CONSTRAINTS, v)}
+              onChange={(value) => setConstraint('v', value)}
+            />
+          </FieldsRow>
+        </FieldGroup>
       ) : null}
     </Section>
   )
@@ -163,37 +259,74 @@ export function PositionSection(p: SectionProps) {
 type Axis = 'width' | 'height'
 const mode = (size: Sizing | undefined) =>
   size?.mode ?? (size?.value !== undefined ? 'fixed' : 'hug')
+const MODE_NAMES: Record<string, string> = {
+  fixed: 'Fixed',
+  hug: 'Hug',
+  fill: 'Fill',
+  mixed: 'Mixed',
+}
+
+/**
+ * The W/H lock, per selection (panel UI state). Penpot keeps `proportion-lock` on the shape; our
+ * schema has no such prop, so the lock lives in the panel and is remembered for each selection.
+ */
+const ratioLocks = new Map<string, boolean>()
 
 export function SizeSection(p: SectionProps) {
   const services = useServices()
   const { store, frames } = services
   // Hug and Fill sizes change with the content: re-read them on every document change.
   useDocVersion()
-  const [limits, setLimits] = useState(false)
+  const selectionKey = p.nodes.map((n) => n.id).join(',')
+  const [, rerender] = useState(0)
   const anyTop = p.nodes.some((n) => isTopLevel(store, n))
   const size = (n: CanvasNode, axis: Axis) =>
-    mode(n[axis]) === 'fixed' ? (n[axis]?.value ?? 0) : measured(services, n)[axis]
+    mode(n[axis]) === 'fixed' ? (n[axis]?.value ?? 0) : measured(services, n, axis)
+  const widths = shared(p.nodes, (n) => size(n, 'width'))
+  const heights = shared(p.nodes, (n) => size(n, 'height'))
+  // Penpot measures.cljs: the lock is disabled when the selection's sizes differ.
+  const canLock = widths !== 'mixed' && heights !== 'mixed' && !!widths && !!heights
+  const lockReason =
+    widths === 'mixed' || heights === 'mixed'
+      ? 'the selected sizes differ'
+      : 'needs a width and height'
+  const locked = canLock && ratioLocks.get(selectionKey) === true
+  /** Break 2f L7: a Hug side keeps hugging its content; the lock only scales a sized side. */
+  const scalesWith = (n: CanvasNode, axis: Axis) => mode(n[axis]) !== 'hug'
   /** Frames' constrained children follow the new size (from the panel as from the handles). */
   const follow =
-    (axis: Axis) => (value: (n: CanvasNode) => number) => (nodes: readonly CanvasNode[]) =>
+    (axes: Axis[]) =>
+    (value: (n: CanvasNode, axis: Axis) => number) =>
+    (nodes: readonly CanvasNode[]) =>
       nodes.flatMap((n) => {
         if (n.type !== 'frame') return []
-        const from = measured(services, n)
-        return constraintOps(constrainedChildren(store, frames, n.id), from, {
-          ...from,
-          [axis]: value(n),
-        })
+        const width = measured(services, n, 'width')
+        const height = measured(services, n, 'height')
+        // Not measurable (not on screen): nothing to scale the children from.
+        if (width === null || height === null) return []
+        const from = { width, height }
+        const to = { ...from }
+        for (const axis of axes) to[axis] = value(n, axis)
+        return constraintOps(constrainedChildren(store, frames, n.id), from, to)
       })
-  const modeOptions = (axis: Axis) => {
+  /** The other side when the ratio is locked: this layer's own ratio, rounded like a typed value. */
+  const otherSide = (n: CanvasNode, axis: Axis, value: number) => {
+    const other: Axis = axis === 'width' ? 'height' : 'width'
+    const a = size(n, axis)
+    const b = size(n, other)
+    return a && b ? round2((value * b) / a) : null
+  }
+  const modeOptions = (axis: Axis): FieldMenuOption[] => {
     const hug = p.nodes.every((n) => n.type === 'text' || (n.type === 'frame' && isAutoLayout(n)))
     const fill = p.nodes.every((n) => inFlow(n, parentOf(services, n)))
+    // FigCraft: Hug only for auto-layout frames and text; Fill only inside auto layout.
     return [
       { value: 'fixed', label: 'Fixed' },
       ...(hug
         ? [
             {
               value: 'hug',
-              label: axis === 'width' && p.nodes[0]?.type === 'text' ? 'Auto width' : 'Hug',
+              label: axis === 'width' && p.nodes[0]?.type === 'text' ? 'Hug (auto width)' : 'Hug',
             },
           ]
         : []),
@@ -201,39 +334,101 @@ export function SizeSection(p: SectionProps) {
     ]
   }
   const setMode = (axis: Axis, value: string) => {
-    if (value === 'mixed') return
     void p.ed
       .commit((n) => {
         const current = n[axis]
         const next: Sizing = { ...current, mode: value as Sizing['mode'] }
-        if (value === 'fixed') next.value = Math.round(size(n, axis) * 100) / 100
-        else delete next.value
+        if (value === 'fixed') {
+          // Fixed keeps the size on screen; a layer that can't be measured is left as it is.
+          const at = size(n, axis)
+          if (at === null) return null
+          next.value = Math.round(at * 100) / 100
+        } else delete next.value
         return { set: { [axis]: next } }
       }, `${axis} sizing`)
       .catch(ignore)
   }
-  const field = (axis: Axis) => (
-    <Num
-      {...p}
-      handle={axis === 'width' ? 'W' : 'H'}
-      label={axis === 'width' ? 'Width' : 'Height'}
-      what={axis}
-      min={1}
-      max={100_000}
-      read={(n) => size(n, axis)}
-      write={(n, value) => ({ set: { [axis]: { ...n[axis], mode: 'fixed', value } } })}
-      extra={follow(axis)}
-    />
-  )
+  /** open-pencil SizeAxisField menu: add or remove a min / max limit (added at the current size). */
+  const setLimit = (axis: Axis, key: 'min' | 'max', add: boolean) =>
+    void p.ed
+      .commit((n) => {
+        const next: Sizing = { mode: mode(n[axis]), ...n[axis] }
+        if (add) {
+          const at = size(n, axis)
+          if (at === null) return null
+          next[key] = Math.max(0, Math.round(at * 100) / 100)
+        } else delete next[key]
+        return { set: { [axis]: next } }
+      }, `${key} ${axis}`)
+      .catch(ignore)
+  const hasLimit = (axis: Axis, key: 'min' | 'max') =>
+    p.nodes.some((n) => n[axis]?.[key] !== undefined)
+  const menu = (axis: Axis) => {
+    const value = shared(p.nodes, (n) => mode(n[axis]))
+    const noun = axis === 'width' ? 'width' : 'height'
+    const limits: FieldMenuOption[] = (['min', 'max'] as const).map((key, i) => {
+      const on = hasLimit(axis, key)
+      const word = key === 'min' ? 'minimum' : 'maximum'
+      return {
+        value: `${on ? 'remove' : 'add'}-${key}`,
+        label: `${on ? 'Remove' : 'Add'} ${word} ${noun}`,
+        separated: i === 0,
+      }
+    })
+    return (
+      <FieldMenu
+        label={`${axis === 'width' ? 'Width' : 'Height'} sizing`}
+        value={value}
+        text={value === 'fixed' ? '' : (MODE_NAMES[value] ?? value)}
+        disabled={p.disabled}
+        options={[...(value === 'mixed' ? [MIXED] : []), ...modeOptions(axis), ...limits]}
+        onChange={(v) => {
+          if (v === 'mixed') return
+          const [verb, key] = v.split('-') as [string, 'min' | 'max' | undefined]
+          if (key) setLimit(axis, key, verb === 'add')
+          else setMode(axis, v)
+        }}
+      />
+    )
+  }
+  const field = (axis: Axis) => {
+    const other: Axis = axis === 'width' ? 'height' : 'width'
+    return (
+      <Num
+        {...p}
+        handle={axis === 'width' ? 'W' : 'H'}
+        label={axis === 'width' ? 'Width' : 'Height'}
+        what={locked ? 'size' : axis}
+        min={1}
+        max={COORD_LIMIT}
+        read={(n) => size(n, axis)}
+        write={(n, value) => {
+          const set: Partial<NodeProps> = { [axis]: { ...n[axis], mode: 'fixed', value } }
+          const b = locked && scalesWith(n, other) ? otherSide(n, axis, value) : null
+          if (b !== null) set[other] = { ...n[other], mode: 'fixed', value: Math.max(1, b) }
+          return { set }
+        }}
+        extra={(value) =>
+          follow(locked ? ['width', 'height'] : [axis])((n, a) =>
+            a === axis
+              ? value(n)
+              : ((scalesWith(n, a) ? otherSide(n, axis, value(n)) : null) ?? size(n, a) ?? 0),
+          )
+        }
+        {...(anyTop ? {} : { trailing: menu(axis) })}
+      />
+    )
+  }
   const limit = (axis: Axis, key: 'min' | 'max') => (
     <Num
+      key={`${axis}-${key}`}
       {...p}
-      handle={key === 'min' ? 'Min' : 'Max'}
-      label={`${key === 'min' ? 'Minimum' : 'Maximum'} ${axis} (0 for none)`}
+      handle={`${key === 'min' ? 'Min' : 'Max'} ${axis === 'width' ? 'W' : 'H'}`}
+      label={`${key === 'min' ? 'Minimum' : 'Maximum'} ${axis}`}
       what={`${key} ${axis}`}
       min={0}
-      max={100_000}
-      read={(n) => n[axis]?.[key] ?? 0}
+      max={COORD_LIMIT}
+      read={(n) => n[axis]?.[key] ?? null}
       write={(n, value) => {
         const next: Sizing = { mode: mode(n[axis]), ...n[axis] }
         if (value > 0) next[key] = value
@@ -242,56 +437,38 @@ export function SizeSection(p: SectionProps) {
       }}
     />
   )
+  // open-pencil: the min / max fields show only once a limit is set (added from the W/H menu).
+  const limits = anyTop
+    ? []
+    : (['width', 'height'] as const).flatMap((axis) =>
+        (['min', 'max'] as const).filter((key) => hasLimit(axis, key)).map((k) => limit(axis, k)),
+      )
+  const pairs = limits.flatMap((_, i) => (i % 2 === 0 ? [limits.slice(i, i + 2)] : []))
   return (
-    <Section
-      title="Size"
-      actions={
-        anyTop ? null : (
-          <IconButton
-            label="Minimum and maximum size"
-            size="small"
-            aria-pressed={limits}
-            onClick={() => setLimits(!limits)}
-          >
-            <Maximize2 size={14} aria-hidden />
-          </IconButton>
-        )
-      }
-    >
-      <FieldsRow>
-        {field('width')}
-        {field('height')}
-      </FieldsRow>
-      {anyTop ? null : (
+    <Section title="Size" collapsible={false}>
+      <FieldGroup caption="Dimensions">
         <FieldsRow>
-          {(['width', 'height'] as const).map((axis) => {
-            const value = shared(p.nodes, (n) => mode(n[axis]))
-            return (
-              <Select
-                key={axis}
-                label={axis === 'width' ? 'Width' : 'Height'}
-                aria-label={`${axis === 'width' ? 'Width' : 'Height'} sizing`}
-                value={value}
-                disabled={p.disabled}
-                options={withMixed(modeOptions(axis), value)}
-                onChange={(v) => setMode(axis, v)}
-              />
-            )
-          })}
+          {field('width')}
+          {field('height')}
+          {/* Penpot measures: the ratio lock in the trailing lane, disabled when sizes differ. */}
+          <IconButton
+            label="Lock aspect ratio"
+            aria-pressed={locked}
+            disabled={p.disabled}
+            // Focusable with its reason (review 2f #4), not a natively disabled button.
+            unavailable={canLock ? undefined : lockReason}
+            onClick={() => {
+              ratioLocks.set(selectionKey, !locked)
+              rerender((x) => x + 1)
+            }}
+          >
+            {locked ? <Link2 size={16} aria-hidden /> : <Unlink2 size={16} aria-hidden />}
+          </IconButton>
         </FieldsRow>
-      )}
-      {limits && !anyTop ? (
-        <>
-          <FieldsRow>
-            {limit('width', 'min')}
-            {limit('width', 'max')}
-          </FieldsRow>
-          <FieldsRow>
-            {limit('height', 'min')}
-            {limit('height', 'max')}
-          </FieldsRow>
-        </>
-      ) : null}
+        {pairs.map((pair) => (
+          <FieldsRow key={pair.map((f) => f.key).join()}>{pair}</FieldsRow>
+        ))}
+      </FieldGroup>
     </Section>
   )
 }
@@ -337,18 +514,19 @@ const stayPut =
       })
     })
 
-type Direction = 'row' | 'column' | 'wrap' | 'grid'
-const DIRECTIONS = [
-  { value: 'row', label: 'Row' },
-  { value: 'column', label: 'Column' },
-  { value: 'wrap', label: 'Wrap' },
-  { value: 'grid', label: 'Grid' },
+type Flow = 'row' | 'column' | 'grid'
+// open-pencil LayoutFlowControl / FigCraft: direction as icons; wrap is a separate toggle.
+const FLOWS = [
+  { value: 'row', label: 'Horizontal', icon: <ArrowRight size={16} aria-hidden /> },
+  { value: 'column', label: 'Vertical', icon: <ArrowDown size={16} aria-hidden /> },
+  { value: 'grid', label: 'Grid', icon: <LayoutGrid size={16} aria-hidden /> },
 ] as const
-const directionOf = (l: Layout | undefined): Direction | 'none' =>
-  !l || l.mode === 'none' ? 'none' : l.mode === 'row' && l.wrap ? 'wrap' : l.mode
+const flowOf = (l: Layout | undefined): Flow | 'none' => (!l || l.mode === 'none' ? 'none' : l.mode)
 
 const toAnchor = (v: string | undefined): AnchorValue['x'] =>
   v === 'center' ? 'center' : v === 'end' ? 'end' : 'start'
+
+type Padding = [number, number, number, number]
 
 export function LayoutSection(p: SectionProps) {
   const services = useServices()
@@ -356,13 +534,22 @@ export function LayoutSection(p: SectionProps) {
   const frames = p.nodes.filter((n) => n.type === 'frame')
   if (frames.length !== p.nodes.length) return null
   const fp = { ...p, nodes: frames }
-  const direction = shared(frames, (n) => directionOf(n.layout))
-  const on = direction !== 'none' && frames.every((n) => isAutoLayout(n))
+  const flow = shared(frames, (n) => flowOf(n.layout))
+  const on = flow !== 'none' && frames.every((n) => isAutoLayout(n))
   const layout = (n: CanvasNode): Layout => n.layout ?? { mode: 'row' }
+  const change =
+    (build: (l: Layout, n: CanvasNode) => Layout): Change =>
+    (n) => ({ set: { layout: build(layout(n), n) } })
   const setLayout = (what: string, build: (l: Layout, n: CanvasNode) => Layout) =>
-    void p.ed.commit((n) => ({ set: { layout: build(layout(n), n) } }), what).catch(ignore)
+    void p.ed.commit(change(build), what).catch(ignore)
+  const wrap = shared(frames, (n) => !!n.layout?.wrap)
   const autoGap = shared(frames, (n) => n.layout?.justify === 'space-between')
   const clip = shared(frames, (n) => n.clip ?? true)
+  const withFlow = (l: Layout, f: Flow): Layout => ({
+    ...l,
+    mode: f,
+    wrap: f === 'row' ? l.wrap : undefined,
+  })
 
   const anchor = shared(frames, (n): AnchorValue => {
     const l = layout(n)
@@ -370,6 +557,7 @@ export function LayoutSection(p: SectionProps) {
     const cross = toAnchor(l.align)
     return l.mode === 'column' ? { x: cross, y: main } : { x: main, y: cross }
   })
+  const padOf = (n: CanvasNode): Padding => [...(layout(n).padding ?? [0, 0, 0, 0])] as Padding
   const pad = (i: number, label: string) => (
     <Num
       {...fp}
@@ -378,14 +566,15 @@ export function LayoutSection(p: SectionProps) {
       what="padding"
       min={0}
       max={10_000}
-      read={(n) => layout(n).padding?.[i] ?? 0}
+      read={(n) => padOf(n)[i] ?? 0}
       write={(n, v) => {
-        const next = [...(layout(n).padding ?? [0, 0, 0, 0])] as [number, number, number, number]
+        const next = padOf(n)
         next[i] = v
         return { set: { layout: { ...layout(n), padding: next } } }
       }}
     />
   )
+  // open-pencil PaddingControls / Penpot: a horizontal · vertical pair by default.
   const padPair = (axis: 'horizontal' | 'vertical') => {
     const [a, b] = axis === 'horizontal' ? [3, 1] : [0, 2]
     return (
@@ -393,9 +582,9 @@ export function LayoutSection(p: SectionProps) {
         {...fp}
         handle={
           axis === 'horizontal' ? (
-            <Scan size={14} aria-hidden />
+            <SeparatorVertical size={14} aria-hidden />
           ) : (
-            <SquareDashed size={14} aria-hidden />
+            <SeparatorHorizontal size={14} aria-hidden />
           )
         }
         label={`${axis === 'horizontal' ? 'Horizontal' : 'Vertical'} padding`}
@@ -403,17 +592,17 @@ export function LayoutSection(p: SectionProps) {
         min={0}
         max={10_000}
         read={(n) => {
-          const pd = layout(n).padding ?? [0, 0, 0, 0]
+          const pd = padOf(n)
           return pd[a] === pd[b] ? (pd[a] ?? 0) : Number.NaN
         }}
         write={(n, v) => {
-          const next = [...(layout(n).padding ?? [0, 0, 0, 0])] as [number, number, number, number]
+          const next = padOf(n)
           next[a] = v
           next[b] = v
           return { set: { layout: { ...layout(n), padding: next } } }
         }}
         writeEach={(n, apply) => {
-          const next = [...(layout(n).padding ?? [0, 0, 0, 0])] as [number, number, number, number]
+          const next = padOf(n)
           next[a] = apply(next[a] as number)
           next[b] = apply(next[b] as number)
           return { set: { layout: { ...layout(n), padding: next } } }
@@ -421,9 +610,12 @@ export function LayoutSection(p: SectionProps) {
       />
     )
   }
+  const flowValue = flow === 'mixed' || flow === 'none' ? null : flow
+  const gapMode = autoGap === 'mixed' ? 'mixed' : autoGap ? 'auto' : 'fixed'
   return (
     <Section
       title="Auto layout"
+      collapsible={false}
       actions={
         on ? (
           <IconButton
@@ -463,60 +655,111 @@ export function LayoutSection(p: SectionProps) {
     >
       {on ? (
         <>
-          <Segmented
-            label="Direction"
-            disabled={p.disabled}
-            options={DIRECTIONS}
-            value={direction === 'mixed' ? null : direction}
-            onChange={(d) =>
-              setLayout('direction', (l) => ({
-                ...l,
-                mode: d === 'wrap' ? 'row' : d,
-                wrap: d === 'wrap' ? true : undefined,
-              }))
-            }
-          />
-          <FieldsRow trailing>
-            <Num
-              {...fp}
-              handle="Gap"
-              label="Gap between items"
-              what="gap"
-              min={0}
-              max={10_000}
-              disabled={p.disabled || autoGap === true}
-              read={(n) => layout(n).gap ?? 0}
-              write={(n, gap) => ({ set: { layout: { ...layout(n), gap } } })}
-            />
-            <Button
-              aria-pressed={autoGap === true}
-              disabled={p.disabled}
-              onClick={() =>
-                setLayout('gap', (l) => ({
-                  ...l,
-                  justify: autoGap === true ? 'start' : 'space-between',
-                }))
-              }
-            >
-              Auto
-            </Button>
-          </FieldsRow>
-          {direction === 'wrap' || direction === 'grid' ? (
+          {/* FigCraft layout_panel.rs: direction fills the row, the wrap toggle in the lane. */}
+          <FieldGroup caption="Direction">
             <FieldsRow>
+              <Wide>
+                <Segmented
+                  label="Direction"
+                  hideLabel
+                  disabled={p.disabled}
+                  options={FLOWS}
+                  value={flowValue}
+                  onPreview={(f) => p.ed.preview(change((l) => withFlow(l, f)))}
+                  onCancel={() => p.ed.cancel()}
+                  onChange={(f) => setLayout('direction', (l) => withFlow(l, f))}
+                />
+              </Wide>
+              <IconButton
+                label="Wrap"
+                aria-pressed={wrap === true}
+                disabled={p.disabled}
+                // Focusable with its reason (review 2f #4), not a natively disabled button.
+                unavailable={flowValue === 'row' ? undefined : 'horizontal layouts only'}
+                onClick={() =>
+                  setLayout('wrap', (l) => ({ ...l, wrap: wrap === true ? undefined : true }))
+                }
+              >
+                <WrapText size={16} aria-hidden />
+              </IconButton>
+            </FieldsRow>
+          </FieldGroup>
+          <FieldGroup caption="Gap">
+            <FieldsRow>
+              {/* open-pencil FlexGapField: the field reads "Auto" for space-between; its menu
+                  switches Fixed / Auto; typing a number makes it fixed again. */}
               <Num
                 {...fp}
-                handle="Row"
-                label="Gap between rows"
-                what="row gap"
+                handle={
+                  flowValue === 'column' ? (
+                    <BetweenVerticalStart size={14} aria-hidden />
+                  ) : (
+                    <BetweenHorizontalStart size={14} aria-hidden />
+                  )
+                }
+                label="Gap between items"
+                what="gap"
                 min={0}
                 max={10_000}
-                read={(n) => layout(n).rowGap ?? layout(n).gap ?? 0}
-                write={(n, rowGap) => ({ set: { layout: { ...layout(n), rowGap } } })}
+                placeholder="Auto"
+                read={(n) => (layout(n).justify === 'space-between' ? null : (layout(n).gap ?? 0))}
+                write={(n, gap) => {
+                  const l = layout(n)
+                  return {
+                    set: {
+                      layout: {
+                        ...l,
+                        gap,
+                        justify: l.justify === 'space-between' ? 'start' : l.justify,
+                      },
+                    },
+                  }
+                }}
+                trailing={
+                  <FieldMenu
+                    label="Gap mode"
+                    value={gapMode}
+                    text={gapMode === 'mixed' ? 'Mixed' : ''}
+                    disabled={p.disabled}
+                    options={[
+                      ...(gapMode === 'mixed' ? [MIXED] : []),
+                      { value: 'fixed', label: 'Fixed' },
+                      { value: 'auto', label: 'Auto (space between)' },
+                    ]}
+                    onChange={(m) => {
+                      if (m === 'mixed') return
+                      setLayout('gap', (l) => ({
+                        ...l,
+                        justify:
+                          m === 'auto'
+                            ? 'space-between'
+                            : l.justify === 'space-between'
+                              ? 'start'
+                              : l.justify,
+                      }))
+                    }}
+                  />
+                }
               />
-              {direction === 'grid' ? (
+              {wrap === true || flowValue === 'grid' ? (
+                // open-pencil: a second (counter-axis) gap field once items wrap.
                 <Num
                   {...fp}
-                  handle="Cols"
+                  handle={<BetweenVerticalStart size={14} aria-hidden />}
+                  label="Gap between rows"
+                  what="row gap"
+                  min={0}
+                  max={10_000}
+                  read={(n) => layout(n).rowGap ?? layout(n).gap ?? 0}
+                  write={(n, rowGap) => ({ set: { layout: { ...layout(n), rowGap } } })}
+                />
+              ) : null}
+            </FieldsRow>
+            {flowValue === 'grid' ? (
+              <FieldsRow>
+                <Num
+                  {...fp}
+                  handle={<LayoutGrid size={14} aria-hidden />}
                   label="Grid columns"
                   what="columns"
                   min={1}
@@ -525,57 +768,64 @@ export function LayoutSection(p: SectionProps) {
                   read={(n) => layout(n).columns ?? 2}
                   write={(n, columns) => ({ set: { layout: { ...layout(n), columns } } })}
                 />
-              ) : null}
-            </FieldsRow>
-          ) : null}
-          <div className={s.split}>
-            <AnchorGrid
-              label="Alignment"
-              value={anchor === 'mixed' ? null : anchor}
-              disabled={p.disabled}
-              onChange={(a) =>
-                setLayout('alignment', (l) => {
-                  const [main, cross] = l.mode === 'column' ? [a.y, a.x] : [a.x, a.y]
-                  return {
-                    ...l,
-                    justify: l.justify === 'space-between' ? 'space-between' : main,
-                    align: cross,
-                  }
-                })
-              }
-            />
-            <div className={s.stack}>
-              {individual ? (
-                <>
-                  <FieldsRow>
+              </FieldsRow>
+            ) : null}
+          </FieldGroup>
+          <FieldGroup caption="Alignment and padding">
+            {/* open-pencil FlexControls: the 3×3 pad beside the padding fields; the "each side"
+                toggle in the lane (Onlook / open-pencil PaddingControls). */}
+            <div className={s.split}>
+              <AnchorGrid
+                label="Alignment"
+                value={anchor === 'mixed' ? null : anchor}
+                disabled={p.disabled}
+                {...(flowValue === 'row' || flowValue === 'column' ? { direction: flowValue } : {})}
+                onChange={(a) =>
+                  setLayout('alignment', (l) => {
+                    const [main, cross] = l.mode === 'column' ? [a.y, a.x] : [a.x, a.y]
+                    return {
+                      ...l,
+                      justify: l.justify === 'space-between' ? 'space-between' : main,
+                      align: cross,
+                    }
+                  })
+                }
+              />
+              <div className={individual ? s.pads : s.stack}>
+                {individual ? (
+                  <>
                     {pad(0, 'Top')}
                     {pad(1, 'Right')}
-                  </FieldsRow>
-                  <FieldsRow>
                     {pad(2, 'Bottom')}
                     {pad(3, 'Left')}
-                  </FieldsRow>
-                </>
-              ) : (
-                <>
-                  {padPair('horizontal')}
-                  {padPair('vertical')}
-                </>
-              )}
-              <Button aria-pressed={individual} onClick={() => setIndividual(!individual)}>
-                Padding for each side
-              </Button>
+                  </>
+                ) : (
+                  <>
+                    {padPair('horizontal')}
+                    {padPair('vertical')}
+                  </>
+                )}
+              </div>
+              <IconButton
+                label="Padding for each side"
+                aria-pressed={individual}
+                onClick={() => setIndividual(!individual)}
+              >
+                <Scan size={16} aria-hidden />
+              </IconButton>
             </div>
-          </div>
+          </FieldGroup>
         </>
       ) : (
         <p className={s.note}>
           Add auto layout to stack the contents in a row, a column or a grid.
         </p>
       )}
-      <Switch
+      {/* Spec 17 §B: Clip content as a checkbox row (open-pencil LayoutSection). */}
+      <Checkbox
         label="Clip content"
         checked={clip === true}
+        mixed={clip === 'mixed'}
         disabled={p.disabled}
         onChange={(checked) =>
           void p.ed.commit(() => ({ set: { clip: checked } }), 'clipping').catch(ignore)
@@ -616,108 +866,126 @@ export function AppearanceSection(p: SectionProps) {
   const blend = shared(p.nodes, (n) => n.blend ?? 'normal')
   const shaped = p.nodes.every((n) => n.type !== 'text')
   const radius = (n: CanvasNode) => n.radius ?? [0, 0, 0, 0]
+  const opacity = {
+    read: (n: CanvasNode) => Math.round((n.opacity ?? 1) * 100),
+    write: (_: CanvasNode, v: number): ReturnType<Change> =>
+      v >= 100 ? { unset: ['opacity'] } : { set: { opacity: v / 100 } },
+  }
   return (
-    <Section title="Appearance">
-      <Slider
-        {...p}
-        label="Opacity"
-        unit="%"
-        min={0}
-        max={100}
-        what="opacity"
-        read={(n) => Math.round((n.opacity ?? 1) * 100)}
-        write={(_, v) => (v >= 100 ? { unset: ['opacity'] } : { set: { opacity: v / 100 } })}
-      />
-      <Select
-        label="Blend"
-        value={blend}
-        disabled={p.disabled}
-        options={withMixed(BLENDS, blend)}
-        onChange={(value) => {
-          if (value === 'mixed') return
-          void p.ed
-            .commit(
-              () =>
-                value === 'normal'
-                  ? { unset: ['blend'] }
-                  : { set: { blend: value as NodeProps['blend'] } },
-              'blend mode',
-            )
-            .catch(ignore)
-        }}
-      />
+    <Section title="Appearance" collapsible={false}>
+      {/* Figma UI3 / open-pencil AppearanceSection: caption, [opacity field] + slider. */}
+      <FieldGroup caption="Opacity">
+        <FieldsRow>
+          <Num
+            {...p}
+            {...opacity}
+            handle={<Blend size={14} aria-hidden />}
+            label="Opacity"
+            unit="%"
+            what="opacity"
+            min={0}
+            max={100}
+            precision={0}
+          />
+          <Slider {...p} {...opacity} bare label="Opacity" min={0} max={100} what="opacity" />
+        </FieldsRow>
+      </FieldGroup>
       {shaped ? (
-        <>
-          <FieldsRow trailing>
-            {corners ? (
-              <span className={s.note}>Corner radius</span>
-            ) : (
-              <Num
-                {...p}
-                handle="R"
-                label="Corner radius"
-                what="corner radius"
-                min={0}
-                max={10_000}
-                read={(n) => {
-                  const r = radius(n)
-                  return r.every((v) => v === r[0]) ? r[0] : Number.NaN
-                }}
-                write={(_, v) =>
-                  v === 0 ? { unset: ['radius'] } : { set: { radius: [v, v, v, v] } }
-                }
-                writeEach={(n, apply) => ({
-                  set: { radius: radius(n).map(apply) as [number, number, number, number] },
-                })}
-              />
-            )}
+        // open-pencil / Penpot border_radius: [R][smoothing] + an "each corner" toggle → 2×2.
+        <FieldGroup caption="Corner radius">
+          <FieldsRow>
+            <Num
+              {...p}
+              handle="R"
+              label="Corner radius"
+              what="corner radius"
+              min={0}
+              max={10_000}
+              read={(n) => {
+                const r = radius(n)
+                return r.every((v) => v === r[0]) ? r[0] : Number.NaN
+              }}
+              write={(_, v) =>
+                v === 0 ? { unset: ['radius'] } : { set: { radius: [v, v, v, v] } }
+              }
+              writeEach={(n, apply) => ({
+                set: { radius: radius(n).map(apply) as Padding },
+              })}
+            />
+            <Num
+              {...p}
+              handle={<Squircle size={14} aria-hidden />}
+              label="Corner smoothing"
+              unit="%"
+              what="corner smoothing"
+              min={0}
+              max={100}
+              precision={0}
+              read={(n) => Math.round((n.cornerSmoothing ?? 0) * 100)}
+              write={(_, v) =>
+                v === 0 ? { unset: ['cornerSmoothing'] } : { set: { cornerSmoothing: v / 100 } }
+              }
+            />
             <IconButton
               label="Radius for each corner"
-              size="small"
               aria-pressed={corners}
               onClick={() => setCorners(!corners)}
             >
-              <Scan size={14} aria-hidden />
+              <Scan size={16} aria-hidden />
             </IconButton>
           </FieldsRow>
-          {corners ? (
-            <FieldsRow columns={2}>
-              {CORNERS.map((name, i) => (
-                <Num
-                  key={name}
-                  {...p}
-                  handle={name
-                    .split(' ')
-                    .map((w) => w[0])
-                    .join('')}
-                  label={`${name} radius`}
-                  what="corner radius"
-                  min={0}
-                  max={10_000}
-                  read={(n) => radius(n)[i] ?? 0}
-                  write={(n, v) => {
-                    const next = [...radius(n)] as [number, number, number, number]
-                    next[i] = v
-                    return { set: { radius: next } }
-                  }}
-                />
-              ))}
-            </FieldsRow>
-          ) : null}
-          <Slider
-            {...p}
-            label="Corner smoothing"
-            unit="%"
-            min={0}
-            max={100}
-            what="corner smoothing"
-            read={(n) => Math.round((n.cornerSmoothing ?? 0) * 100)}
-            write={(_, v) =>
-              v === 0 ? { unset: ['cornerSmoothing'] } : { set: { cornerSmoothing: v / 100 } }
-            }
-          />
-        </>
+          {corners
+            ? [CORNERS.slice(0, 2), CORNERS.slice(2)].map((pair, row) => (
+                <FieldsRow key={pair[0]}>
+                  {pair.map((name, j) => {
+                    const i = row * 2 + j
+                    return (
+                      <Num
+                        key={name}
+                        {...p}
+                        handle={name
+                          .split(' ')
+                          .map((w) => w[0])
+                          .join('')}
+                        label={`${name} radius`}
+                        what="corner radius"
+                        min={0}
+                        max={10_000}
+                        read={(n) => radius(n)[i] ?? 0}
+                        write={(n, v) => {
+                          const next = [...radius(n)] as Padding
+                          next[i] = v
+                          return { set: { radius: next } }
+                        }}
+                      />
+                    )
+                  })}
+                </FieldsRow>
+              ))
+            : null}
+        </FieldGroup>
       ) : null}
+      {/* Figma UI3: caption "Blend mode" over a select that fills the field columns. */}
+      <FieldsRow columns={1}>
+        <Select
+          label="Blend mode"
+          value={blend}
+          disabled={p.disabled}
+          options={withMixed(BLENDS, blend)}
+          onChange={(value) => {
+            if (value === 'mixed') return
+            void p.ed
+              .commit(
+                () =>
+                  value === 'normal'
+                    ? { unset: ['blend'] }
+                    : { set: { blend: value as NodeProps['blend'] } },
+                'blend mode',
+              )
+              .catch(ignore)
+          }}
+        />
+      </FieldsRow>
     </Section>
   )
 }
@@ -751,59 +1019,70 @@ export function LayerSection(p: SectionProps) {
   const tag = shared(p.nodes, (n) => n.tag ?? fallback)
   const hidden = shared(p.nodes, (n) => n.hidden ?? false)
   const locked = shared(p.nodes, (n) => n.locked ?? false)
-  const only1 = p.nodes.length === 1 ? (p.nodes[0] as CanvasNode) : null
-  const name = !only1
-    ? `${p.nodes.length} layers`
-    : only1.type === 'text'
-      ? 'text layer'
-      : typeName(only1.type).toLowerCase()
   const get = (id: string) => services.store.get(id)
   const deletable = p.nodes.filter((n) => !editLocked(get, n.id))
+  // Named after what will actually go: locked layers are skipped, and the label says so.
+  const skipped = p.nodes.length - deletable.length
+  const only1 = p.nodes.length === 1 ? (p.nodes[0] as CanvasNode) : null
+  const deleteLabel = only1
+    ? `Delete ${only1.type === 'text' ? 'text layer' : typeName(only1.type).toLowerCase()}${skipped ? ' (locked)' : ''}`
+    : `Delete ${deletable.length === 0 ? 'layers' : deletable.length === 1 ? '1 layer' : `${deletable.length} layers`}${skipped ? ` (${skipped} locked)` : ''}`
   return (
-    <Section title="Layer">
+    <Section title="Layer" collapsible={false}>
       {tags ? (
-        <Select
-          label="HTML tag"
-          value={tag}
+        <FieldsRow columns={1}>
+          <Select
+            label="HTML tag"
+            value={tag}
+            disabled={p.disabled}
+            options={withMixed(
+              // A tag set outside this list (by code or an import) is shown as it is, not as the first.
+              (tag === 'mixed' || tags.includes(tag) ? tags : [...tags, tag]).map((t) => ({
+                value: t,
+                label: `<${t}>`,
+              })),
+              tag,
+            )}
+            onChange={(value) => {
+              if (value === 'mixed') return
+              void p.ed
+                .commit(
+                  () => (value === fallback ? { unset: ['tag'] } : { set: { tag: value } }),
+                  'tag',
+                )
+                .catch(ignore)
+            }}
+          />
+        </FieldsRow>
+      ) : null}
+      {/* Spec 17 §B: Hidden / Locked as checkbox rows. */}
+      <div className={s.checks}>
+        <Checkbox
+          label="Hidden"
+          checked={hidden === true}
+          mixed={hidden === 'mixed'}
           disabled={p.disabled}
-          options={withMixed(
-            tags.map((t) => ({ value: t, label: `<${t}>` })),
-            tag,
-          )}
-          onChange={(value) => {
-            if (value === 'mixed') return
+          onChange={(checked) =>
             void p.ed
               .commit(
-                () => (value === fallback ? { unset: ['tag'] } : { set: { tag: value } }),
-                'tag',
+                () => (checked ? { set: { hidden: true } } : { unset: ['hidden'] }),
+                'visibility',
               )
               .catch(ignore)
-          }}
+          }
         />
-      ) : null}
-      <Switch
-        label="Hidden"
-        checked={hidden === true}
-        disabled={p.disabled}
-        onChange={(checked) =>
-          void p.ed
-            .commit(
-              () => (checked ? { set: { hidden: true } } : { unset: ['hidden'] }),
-              'visibility',
-            )
-            .catch(ignore)
-        }
-      />
-      <Switch
-        label="Locked"
-        checked={locked === true}
-        disabled={p.disabled}
-        onChange={(checked) =>
-          void p.ed
-            .commit(() => (checked ? { set: { locked: true } } : { unset: ['locked'] }), 'lock')
-            .catch(ignore)
-        }
-      />
+        <Checkbox
+          label="Locked"
+          checked={locked === true}
+          mixed={locked === 'mixed'}
+          disabled={p.disabled}
+          onChange={(checked) =>
+            void p.ed
+              .commit(() => (checked ? { set: { locked: true } } : { unset: ['locked'] }), 'lock')
+              .catch(ignore)
+          }
+        />
+      </div>
       <div className={s.actions}>
         <Button
           disabled={p.disabled || busy !== null || deletable.length === 0}
@@ -814,7 +1093,7 @@ export function LayerSection(p: SectionProps) {
             )
           }
         >
-          <Trash2 size={14} aria-hidden /> Delete {name}
+          <Trash2 size={14} aria-hidden /> {deleteLabel}
         </Button>
       </div>
     </Section>

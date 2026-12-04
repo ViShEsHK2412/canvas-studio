@@ -8,6 +8,7 @@ import {
   hsvOf,
   inSrgb,
   parseColorInput,
+  withAlpha,
 } from './color.ts'
 
 describe('color helpers', () => {
@@ -67,5 +68,16 @@ describe('color helpers', () => {
     expect(fromChannels([255, 128, 0], 'rgb')).toBe('rgb(255 128 0)')
     expect(fromChannels([200, 50, 40], 'hsl')).toBe('hsl(200 50% 40%)')
     expect(fromChannels([70, 0.35, 150], 'oklch')).toBe('oklch(0.7 0.35 150)')
+  })
+  it('withAlpha changes only the alpha, in the notation the color was written in', () => {
+    expect(withAlpha('#00000040', 1)).toBe('#000000')
+    expect(withAlpha('#000000', 0.25)).toBe('#00000040')
+    expect(withAlpha('oklch(0.7 0.25 30)', 0.5)).toBe('oklch(0.7 0.25 30 / 0.5)')
+    expect(withAlpha('oklch(0.7 0.25 30 / 0.5)', 1)).toBe('oklch(0.7 0.25 30)')
+    expect(withAlpha('color(display-p3 1 0 0 / 20%)', 0.4)).toBe('color(display-p3 1 0 0 / 0.4)')
+    expect(withAlpha('rgba(1, 2, 3, 0.5)', 0.3)).toBe('rgba(1, 2, 3, 0.3)')
+    expect(withAlpha('rgba(1, 2, 3, 0.5)', 1)).toBe('rgb(1, 2, 3)')
+    expect(withAlpha('red', 1)).toBe('red')
+    expect(withAlpha('transparent', 1)).toBe('#000000')
   })
 })

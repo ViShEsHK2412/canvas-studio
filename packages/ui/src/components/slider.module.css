@@ -27,6 +27,10 @@
     cursor: not-allowed;
     opacity: 0.5;
   }
+  /* Edits paused (review 2f #7): full contrast, no drag cursor. */
+  .slider[aria-readonly="true"] {
+    cursor: default;
+  }
 
   .fill {
     position: absolute;
@@ -53,6 +57,18 @@
   .slider[data-active] .handle,
   .slider:focus-visible .handle {
     visibility: visible;
+  }
+  /* A bare track (beside a field that shows the value) has no text for the handle to collide with,
+     so its handle stays at rest in --fg-muted: at 100% the track reads as a slider, not an empty
+     disabled field (tldraw / Excalidraw opacity sliders keep their thumb visible, research 15 §2;
+     review 2f #15). */
+  .slider[data-bare] .handle {
+    visibility: visible;
+    background: var(--fg-muted);
+  }
+  .slider[data-bare][data-active] .handle,
+  .slider[data-bare]:focus-visible .handle {
+    background: var(--fg);
   }
   .slider .handle[data-overlap="true"],
   .slider[data-editing] .handle {
@@ -133,19 +149,23 @@
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .slider:hover:not([aria-disabled="true"]) {
+    .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) {
       background: var(--fill-hover);
     }
-    .slider:hover:not([aria-disabled="true"]) .fill {
+    .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) .fill {
       background: var(--fill-track-active);
     }
-    .slider:hover:not([aria-disabled="true"], [data-editing]) .handle:not([data-overlap="true"]) {
+    .slider:hover:not([aria-disabled="true"], [aria-readonly="true"], [data-editing])
+      .handle:not([data-overlap="true"]) {
       visibility: visible;
     }
-    .slider:hover:not([aria-disabled="true"]) .value {
+    .slider[data-bare]:hover:not([aria-disabled="true"], [aria-readonly="true"]) .handle {
+      background: var(--fg);
+    }
+    .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) .value {
       color: var(--fg);
     }
-    .slider:hover:not([aria-disabled="true"]) .label {
+    .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) .label {
       color: var(--fg-2);
     }
   }

@@ -8,6 +8,9 @@ import { Editor } from './ui/Editor.tsx'
 // Dev-only workbenches: excluded from production builds.
 const Playground = import.meta.env.DEV ? lazy(() => import('./dev/Playground.tsx')) : null
 const States = import.meta.env.DEV ? lazy(() => import('./dev/States.tsx')) : null
+const InspectorStates = import.meta.env.DEV
+  ? lazy(() => import('./dev/inspector-states/InspectorStates.tsx'))
+  : null
 
 const subscribeHash = (listener: () => void) => {
   window.addEventListener('hashchange', listener)
@@ -26,6 +29,12 @@ function App() {
     return (
       <Suspense>
         <States />
+      </Suspense>
+    )
+  if (InspectorStates && hash === '#/inspector-states')
+    return (
+      <Suspense>
+        <InspectorStates />
       </Suspense>
     )
   return (

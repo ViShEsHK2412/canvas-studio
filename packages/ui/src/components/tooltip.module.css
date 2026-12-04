@@ -1,0 +1,30 @@
+/* Tooltip (DESIGN §9.13, §6): --surface-2, 1px --line, radius 6, 12/500 --fg-2, instant (§7). */
+@layer components {
+  .tooltip {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    display: flex;
+    align-items: center;
+    /* label, 8px, Kbd (doc 15 §1.4) */
+    gap: 8px;
+    max-width: 240px;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-6);
+    background: var(--surface-2);
+    color: var(--fg-2);
+    font: 500 var(--text-12) / 16px var(--font-sans);
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    /* Hoverable (WCAG 1.4.13): the pointer can rest on it (no pointer-events: none). */
+    user-select: none;
+  }
+  .tooltip:not(:popover-open) {
+    display: none;
+  }
+  .kbd {
+    display: contents;
+  }
+}

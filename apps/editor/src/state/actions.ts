@@ -1,5 +1,6 @@
-import type { Op } from '@canvas/schema'
+import { MAX_OPS_PER_TX, type Op } from '@canvas/schema'
 import { gestureLabel } from '../canvas/gestures.ts'
+import { cancelPendingInsert } from '../canvas/insert.ts'
 import { editLocked } from '../canvas/selection.ts'
 import { announce } from '../ui/announce.tsx'
 import { describeFailure, type Services, useUi } from './app.ts'
@@ -12,7 +13,7 @@ import { CommandFailed } from './connection.ts'
 
 const OFFLINE = "You're offline. Changes can't be made until the server is back."
 
-function ensureOnline({ connection }: Services): boolean {
+export function ensureOnline({ connection }: Services): boolean {
   if (connection.state.kind === 'open') return true
   useUi.getState().toast({ level: 'info', message: OFFLINE })
   return false
@@ -54,11 +55,13 @@ export function createPage(services: Services) {
   })
 }
 
-export function duplicateFrame(services: Services, id: string) {
-  if (services.store.get(id)?.type !== 'frame' || !ensureOnline(services)) return
-  void exclusive('frame.duplicate', async () => {
+/** Resolves to the copy's id (undefined when nothing was duplicated). */
+export async function duplicateFrame(services: Services, id: string): Promise<string | undefined> {
+  if (services.store.get(id)?.type !== 'frame' || !ensureOnline(services)) return undefined
+  return exclusive('frame.duplicate', async () => {
     const result = await services.connection.run<{ id: string }>('frame.duplicate', { id })
     useUi.getState().select(result.id)
+    return result.id
   })
 }
 
@@ -123,7 +126,46 @@ export function reorderLayers(services: Services, ops: Op[]): Promise<void> {
   })
 }
 
+/**
+ * Apply ops as one undo step (paste, cut, duplicate). Waits for a pending nudge first; failures
+ * become a toast. Resolves to whether the change was applied.
+ */
+export async function applyOps(services: Services, ops: Op[], label: string): Promise<boolean> {
+  if (ops.length === 0 || !ensureOnline(services)) return false
+  // Break 2f L2: the server would answer with its raw schema text ("Too big: …").
+  if (ops.length > MAX_OPS_PER_TX) {
+    useUi.getState().toast({ level: 'error', message: tooManyLayers() })
+    return false
+  }
+  await services.nudge.flush()
+  try {
+    await services.connection.run('document.apply', { ops, label })
+    return true
+  } catch (error) {
+    report(error)
+    return false
+  }
+}
+
+/** More layers than one step can change (the server's MAX_OPS_PER_TX), in plain words. */
+export const tooManyLayers = () =>
+  `That changes more than ${MAX_OPS_PER_TX.toLocaleString('en')} layers in one step, so nothing changed. Select fewer layers, or a frame with fewer layers inside, then try again.`
+
 export function undoRedo(services: Services, which: 'undo' | 'redo') {
+  // Break 2f M4: undo while images upload stops that insert; history is left alone.
+  if (which === 'undo') {
+    const stopped = cancelPendingInsert(services)
+    if (stopped > 0) {
+      useUi.getState().toast({
+        level: 'info',
+        message:
+          new Intl.PluralRules('en').select(stopped) === 'one'
+            ? 'Stopped adding the image.'
+            : `Stopped adding ${stopped.toLocaleString('en')} images.`,
+      })
+      return
+    }
+  }
   if (!ensureOnline(services)) return
   const history = services.store.history
   const label = which === 'undo' ? history.undoLabel : history.redoLabel

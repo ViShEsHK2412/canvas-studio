@@ -76,6 +76,9 @@
   .panel {
     min-height: 0;
     overflow-y: auto;
+    /* A lane for the scrollbar, on both sides so the content stays centred: nothing shifts when
+       it appears and it never covers text. */
+    scrollbar-gutter: stable both-edges;
     overscroll-behavior: contain;
     padding: 4px 0;
     background: var(--surface-1);

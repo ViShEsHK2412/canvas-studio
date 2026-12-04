@@ -97,7 +97,8 @@
 
     --dur-hover: 100ms;
     --dur-fade: 100ms;
-    --ease: ease-out;
+    /* Hover and colour changes (animate skill: `ease` is the built-in for these). */
+    --ease: ease;
 
     --shadow-dialog: 0 24px 64px rgb(0 0 0 / 45%);
   }
@@ -143,5 +144,51 @@
 
   .num {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/*
+ * Scrollbars: 8px, square, invisible until you hover the area that scrolls (DESIGN §5, minimal).
+ * Chromium's ::-webkit-scrollbar is used because `scrollbar-width` can't go thinner than "thin"
+ * and, once set, turns these rules off.
+ */
+@layer base {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: transparent;
+  }
+  :hover::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+  }
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    background: var(--fg-faint);
+  }
+  ::-webkit-scrollbar-corner,
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/*
+ * State changes are instant (DESIGN §7, review-animations: keyboard-driven and 100+/day). Only
+ * hover fades; pressed, selected, current, expanded, checked and the active tool switch at once.
+ */
+@layer app {
+  [aria-pressed="true"],
+  [aria-pressed="false"],
+  [aria-selected],
+  [aria-current],
+  [aria-expanded],
+  [aria-checked],
+  :checked,
+  label:has(> :checked),
+  [data-selected],
+  [data-active] {
+    transition: none;
   }
 }

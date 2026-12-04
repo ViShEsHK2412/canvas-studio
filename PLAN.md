@@ -252,11 +252,15 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 - [x] Color: OKLCH picker (culori) + EyeDropper API (packages/ui `ColorField` / `ColorPicker`).
 
 **2f. Text, tools, clipboard, shortcuts**
-- [ ] Inline text: Lexical 0.53 mounted inside the frame only while editing; runs ⇄ Lexical nodes; IME-safe; paste sanitized; one undo step per edit session; agent writes to that node blocked while you type.
-- [ ] Insert tools: Frame (F), Rectangle (R), Text (T), Image (drop/paste file).
-- [ ] Clipboard: copy writes HTML with our JSON embedded (Figma's trick) + `web application/x-canvas-studio+json`; paste routes internal JSON → images → SVG → plain text. (Paste arbitrary HTML as nodes arrives in Phase 3 with the codec parser.)
-- [ ] Shortcuts via the command registry (tinykeys, `event.code`); cheat-sheet dialog. Note: Ctrl+W/T/N/Tab can't be captured in a browser tab.
+- [x] Inline text: Lexical 0.53 mounted inside the frame only while editing; runs ⇄ Lexical nodes; IME-safe; paste sanitized; one undo step per edit session; agent writes to that node blocked while you type. Lexical 0.53.0 runs from the editor's realm against the text element inside the script-free same-origin iframe (no fallback surface needed); the iframe takes the pointer only during the session (wheel is handed back to the canvas). Runs ride on Lexical text nodes as node state (`apps/editor/src/text/`: `runs.ts` model, `lexical.ts`, `textEdit.machine.ts`, `textEdit.ts` = `services.textEdit`). Every keystroke previews; the session ends with one `document.apply` ("Edit text of …"; empty text deletes the layer). Client-side soft lock only: a patch touching the node keeps the typed text on top and toasts once; saving writes the user's text back (server half: Phase 3 "Conflicts").
+- [x] Insert tools: Frame (F), Rectangle (R), Text (T) drawn on the canvas (drag = size, click = default, Shift square, Alt from centre; into the container under the pointer, its flow slot in an auto layout; frames also on the page) plus Ellipse (O) and Hand (H), from the square glass toolbar (DESIGN §9.17: gap-free 40px hits, shape flyout, tooltips with keys); back to Move after one layer unless Q locks the tool (`apps/editor/src/canvas/insert.ts`, `Toolbar.tsx`). Images: grid-placed (Excalidraw ⌈√n⌉ columns), placeholders while uploading, capped at half the view, Ctrl+Z cancels a pending upload.
+- [x] Images: drop, paste or pick files → `POST /api/assets` → `<project>/assets/<sha256>.<ext>` (raster only, checked by magic bytes, 20 MB, token required), served at `/assets/<name>` (proxied by Vite, so frames load them as 'self'). Image layers render an `<img>` (fill / fit / stretch, alt text); Image section in the properties panel.
+- [x] Clipboard: copy writes HTML with our JSON embedded (Figma's trick) + `web application/x-canvas-studio+json`; paste routes internal JSON → images → SVG → plain text. (Paste arbitrary HTML as nodes arrives in Phase 3 with the codec parser.) Plus Ctrl+Shift+V plain paste, paste centred in view when off-screen, smart Ctrl+D offset (tldraw), 5,000-layer limit with a plain message.
+- [x] Shortcuts via the command registry (own 40-line `event.code` matcher instead of tinykeys: tinykeys also matches `event.key`); cheat-sheet dialog with a filter. Note: Ctrl+W/T/N/Tab can't be captured in a browser tab.
 
+
+- [x] Spec-17 UI pass (docs/research/17-merged-ui-spec.md, from open-pencil, Penpot, tldraw, Excalidraw, FigCraft, Graphite, Onlook, Paper): captions on top, one row grid with an action lane, inline Fixed/Hug/Fill menus, ratio lock, rotate 90°, paint rows as one field, Typography with a "…" popover, real tooltips, layers 16px indent/fade/sweep. Workbenches: `#/inspector-states` (65 states) and `#/states`; all pass the layout audit.
+- [ ] Open: flip H/V (no schema prop), blend-mode hover preview (needs a custom select), rotation reflow of auto-layout children (renderer change).
 
 **Deferred from Phase 2:** Smart Selection, Tidy up, Scale tool, grid track spans.
 
@@ -270,6 +274,7 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 - [ ] Streaming: `append_html` with `stream_id` + `seq` (idempotent retries), preview as ghost nodes, commit on `done`, TTL + `abort` *(doop idea)*.
 - [ ] `edit_html`: batched str_replace edits, each `old` must match exactly once, balanced-tags check *(doop idea)*.
 - [ ] Conflicts: writes carry `baseRev`; apply if touched nodes/attributes unchanged since, else reject with current HTML. Soft locks while you drag or type.
+  - Text-edit lock (server half of 2f): the editor sends `lock.acquire {nodeId, reason: 'text'}` when `services.textEdit` becomes active and `lock.release` when it ends (also released on disconnect or a missed 30 s heartbeat). While held, agent writes touching the node (update/move/delete, or delete of an ancestor) are rejected with `locked` and a readable message ("the user is typing in <name>; retry after they finish"); user writes and the session's own commit pass. The client keeps its 2f fallback (keep the typed text, toast once) for writes that raced the lock.
 - [ ] Undo: each tool call = one step (`author: agent`), `undo_turn` groups a turn; selective undo refuses if you edited the same fields since.
 - [ ] **Minimal render service + `get_screenshot`** (moved up from Phase 4) so agents can see from day one; also enables the snapshot LOD tier.
 - [ ] Agent presence (dashed outline + chip), activity feed.

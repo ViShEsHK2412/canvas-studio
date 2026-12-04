@@ -10,7 +10,8 @@ import { ALLOWED_CHILDREN, type CanvasNode } from '@canvas/schema'
 type Lookup = (id: string) => CanvasNode | undefined
 
 export const ROW_HEIGHT = 28
-export const INDENT = 12
+/** 16px per level (spec 17 §F: open-pencil, FigCraft, doop, Graphite, Onlook all use 16). */
+export const INDENT = 16
 
 /** Left inset of a row: full steps for 8 levels, 4px steps for 8 more, then flat (aria-level still counts). */
 export const indentOf = (depth: number) =>

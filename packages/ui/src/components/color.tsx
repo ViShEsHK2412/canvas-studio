@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react'
 import {
+  alphaOf,
   CHANNELS,
   type ColorFormat,
   type ColorValue,
@@ -25,7 +26,7 @@ import {
 } from '../color.ts'
 import { stepMultiplier } from '../numberField.machine.ts'
 import s from './color.module.css'
-import { controlStyles as cs, cx, IconButton, Segmented } from './controls.tsx'
+import { controlStyles as cs, cx, IconButton, Segmented, useReadOnly } from './controls.tsx'
 import { FieldError, NumberField } from './fields.tsx'
 import { Popover } from './popover.tsx'
 
@@ -55,6 +56,11 @@ const sameValue = (a: ColorValue, b: ColorValue) => a.color === b.color && a.opa
 /**
  * Hex text input in a field box, after `prefix` (the swatch or "#"): upper-case, selects all on
  * focus, takes #rgb / #rrggbb / #rrggbbaa or any CSS color. Text it can't read stays, with a message.
+ *
+ * A color hex can't say exactly (outside sRGB, or with its own alpha such as #ff000080 or
+ * `transparent`) is shown as written, never as a lossy hex: an untouched field writes nothing, and
+ * the opacity field next to it keeps editing only the paint's opacity. Its accessible name then
+ * says "color" rather than "hex".
  */
 function HexInput({
   label,
@@ -62,20 +68,25 @@ function HexInput({
   onCommit,
   disabled,
   prefix,
+  bare,
 }: {
-  label: string
+  /** Accessible name for a hex value and for any other color, e.g. "Fill hex" / "Fill color". */
+  label: { hex: string; other: string }
   color: string | 'mixed'
   onCommit: (value: { color: string; opacity?: number }) => void
   disabled?: boolean | undefined
-  prefix: ReactNode
+  prefix?: ReactNode
+  /** Only the input: it sits in a larger field (a paint field). */
+  bare?: boolean
 }) {
+  const readOnly = useReadOnly()
   const [draft, setDraft] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(false)
   const draftRef = useRef<string | null>(null)
   const errorId = useId()
+  const isHex = color === 'mixed' || (!!parseColor(color) && inSrgb(color) && alphaOf(color) >= 1)
   let display = ''
-  if (color !== 'mixed')
-    display = parseColor(color) && inSrgb(color) ? hexOf(color).slice(1) : color
+  if (color !== 'mixed') display = isHex ? hexOf(color).slice(1) : color
   const update = (next: string | null) => {
     draftRef.current = next
     setDraft(next)
@@ -96,47 +107,65 @@ function HexInput({
     update(null)
     onCommit(parsed)
   }
+  const input = (
+    <input
+      className={cx(cs.input, s.hex)}
+      type="text"
+      autoComplete="off"
+      spellCheck={false}
+      aria-label={isHex ? label.hex : label.other}
+      aria-invalid={invalid || undefined}
+      aria-describedby={invalid ? errorId : undefined}
+      disabled={disabled && !readOnly}
+      readOnly={readOnly}
+      title={isHex ? undefined : display}
+      placeholder={color === 'mixed' ? 'Mixed' : undefined}
+      value={draft ?? display}
+      onFocus={(e) => e.currentTarget.select()}
+      onChange={(e) => {
+        setInvalid(false)
+        update(e.currentTarget.value)
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          commit()
+          // tldraw / Excalidraw (spec 17 §C): Enter hands focus back to the canvas; text that
+          // isn't a color stays focused so it can be fixed.
+          const el = e.currentTarget
+          if (draftRef.current === null) el.blur()
+        } else if (e.key === 'Escape' && draftRef.current !== null) {
+          // First Escape drops the edit; the next one may close a surrounding popover.
+          e.preventDefault()
+          update(null)
+          setInvalid(false)
+        }
+      }}
+    />
+  )
   return (
     <>
-      <div
-        className={cs.field}
-        data-disabled={disabled || undefined}
-        data-invalid={invalid || undefined}
-      >
-        {prefix}
-        <input
-          className={cx(cs.input, s.hex)}
-          type="text"
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={label}
-          aria-invalid={invalid || undefined}
-          aria-describedby={invalid ? errorId : undefined}
-          disabled={disabled}
-          placeholder={color === 'mixed' ? 'Mixed' : undefined}
-          value={draft ?? display}
-          onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => {
-            setInvalid(false)
-            update(e.currentTarget.value)
-          }}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              commit()
-              const input = e.currentTarget
-              requestAnimationFrame(() => input.select())
-            } else if (e.key === 'Escape' && draftRef.current !== null) {
-              // First Escape drops the edit; the next one may close a surrounding popover.
-              e.preventDefault()
-              update(null)
-              setInvalid(false)
-            }
-          }}
-        />
-      </div>
-      {invalid ? <FieldError id={errorId}>Enter a hex color, such as 1A2B3C</FieldError> : null}
+      {bare ? (
+        input
+      ) : (
+        <div
+          className={cs.field}
+          data-disabled={(disabled && !readOnly) || undefined}
+          data-readonly={readOnly || undefined}
+          data-invalid={invalid || undefined}
+        >
+          {prefix}
+          {input}
+        </div>
+      )}
+      {invalid ? (
+        <FieldError id={errorId}>
+          {isHex
+            ? 'Enter a hex color, such as 1A2B3C'
+            : 'Enter a hex or CSS color, such as 1A2B3C or oklch(0.7 0.1 200)'}
+        </FieldError>
+      ) : null}
     </>
   )
 }
@@ -371,7 +400,7 @@ export function ColorPicker({ color, opacity, onPreview, onCommit, onCancel }: C
       />
       {format === 'hex' ? (
         <HexInput
-          label="Hex"
+          label={{ hex: 'Hex', other: 'Color' }}
           color={shown.color}
           prefix={
             <span className={cs.handle} aria-hidden>
@@ -460,6 +489,18 @@ export interface ColorFieldProps {
   onCommit: (value: ColorFieldValue) => void
   onCancel?: () => void
   disabled?: boolean
+  /** Row actions after the opacity field (e.g. hide and remove), each in a 28px column. */
+  trailing?: ReactNode
+  /** Shown above the picker in the popover (e.g. the paint type). */
+  pickerTop?: ReactNode
+  /** A paint that isn't one colour (a gradient): the swatch shows this background instead. */
+  swatch?: string
+  /** With `swatch`: the read-only text shown where the hex would be, e.g. "Linear". */
+  valueLabel?: string
+  /** With `swatch`: the popover content replacing the colour picker (e.g. a gradient editor). */
+  panel?: ReactNode
+  /** False inside another popover: the swatch only shows the colour (no nested picker). */
+  pickable?: boolean
 }
 
 type EyeDropperCtor = new () => { open: () => Promise<{ sRGBHex: string }> }
@@ -468,7 +509,11 @@ const EyeDropper =
     ? undefined
     : (window as unknown as { EyeDropper?: EyeDropperCtor }).EyeDropper
 
-/** Swatch (opens the picker) · hex · opacity % · eyedropper (when the browser has one). DESIGN §9.8. */
+/**
+ * One field per paint (FigCraft paints.rs, open-pencil paint field): swatch 16 · value · 1px divider
+ * · opacity 48px with a scrubbable `%`, then the row actions (eye, minus) in the trailing lane. The
+ * paint type and the eyedropper live in the picker (Penpot colorpicker, open-pencil FillPicker).
+ */
 export function ColorField({
   label,
   color,
@@ -477,7 +522,15 @@ export function ColorField({
   onCommit,
   onCancel,
   disabled,
+  trailing,
+  pickerTop,
+  swatch,
+  valueLabel,
+  panel,
+  pickable = true,
 }: ColorFieldProps) {
+  // Edits paused (review 2f #7): colour and opacity stay readable at full contrast.
+  const readOnly = useReadOnly()
   const [open, setOpen] = useState(false)
   const swatchRef = useRef<HTMLButtonElement>(null)
   const pickerColor = color === 'mixed' ? '#ffffff' : color
@@ -488,71 +541,105 @@ export function ColorField({
     opacity: opacity === 'mixed' && v.opacity === pickerOpacity ? 'mixed' : v.opacity,
   })
 
+  const fill = swatch ? (
+    <span style={{ background: swatch }} />
+  ) : color === 'mixed' ? null : (
+    <span style={{ background: color, opacity: opacity === 'mixed' ? 1 : opacity }} />
+  )
+  const swatchButton = !pickable ? (
+    <span className={s.swatch} aria-hidden>
+      {fill}
+    </span>
+  ) : (
+    <button
+      ref={swatchRef}
+      type="button"
+      className={s.swatch}
+      aria-label={`${label}: open color settings`}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      disabled={disabled || readOnly}
+      onClick={() => setOpen(!open)}
+    >
+      {fill}
+    </button>
+  )
   return (
-    <fieldset className={s.row} disabled={disabled} aria-label={label}>
-      <HexInput
-        label={`${label} hex`}
-        color={color}
-        disabled={disabled}
-        prefix={
-          <button
-            ref={swatchRef}
-            type="button"
-            className={s.swatch}
-            aria-label={`${label} color picker`}
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            {color === 'mixed' ? null : (
-              <span style={{ background: color, opacity: opacity === 'mixed' ? 1 : opacity }} />
-            )}
-          </button>
-        }
-        onCommit={(v) => onCommit({ color: v.color, opacity: v.opacity ?? opacity })}
-      />
-      <NumberField
-        handle="%"
-        label={`${label} opacity`}
-        value={opacity === 'mixed' ? 'mixed' : opacity * 100}
-        min={0}
-        max={100}
-        precision={0}
-        disabled={disabled ?? false}
-        onPreview={(v) => onPreview?.({ color, opacity: v / 100 })}
-        onCommit={(v) => onCommit({ color, opacity: v / 100 })}
-        {...(onCancel ? { onCancel } : {})}
-      />
-      {EyeDropper ? (
-        <IconButton
-          label="Pick color from screen"
-          disabled={disabled}
-          onClick={async () => {
-            try {
-              const { sRGBHex } = await new EyeDropper().open()
-              onCommit({ color: sRGBHex, opacity })
-            } catch {
-              // Cancelled with Escape.
-            }
-          }}
-        >
-          <Pipette size={16} aria-hidden />
-        </IconButton>
-      ) : null}
+    <div className={s.line}>
+      <fieldset
+        className={s.paint}
+        disabled={(disabled && !readOnly) || undefined}
+        data-readonly={readOnly || undefined}
+        aria-label={label}
+      >
+        {swatchButton}
+        {swatch ? (
+          <span className={s.valueLabel} title={valueLabel}>
+            {valueLabel}
+          </span>
+        ) : (
+          <HexInput
+            bare
+            label={{ hex: `${label} hex`, other: `${label} color` }}
+            color={color}
+            disabled={disabled}
+            onCommit={(v) => onCommit({ color: v.color, opacity: v.opacity ?? opacity })}
+          />
+        )}
+        <i className={s.divider} aria-hidden />
+        <NumberField
+          bare
+          handleAfter
+          handle="%"
+          label={`${label} opacity`}
+          value={opacity === 'mixed' ? 'mixed' : opacity * 100}
+          min={0}
+          max={100}
+          precision={0}
+          disabled={disabled ?? false}
+          onPreview={(v) => onPreview?.({ color, opacity: v / 100 })}
+          onCommit={(v) => onCommit({ color, opacity: v / 100 })}
+          {...(onCancel ? { onCancel } : {})}
+        />
+      </fieldset>
+      {trailing ? <div className={s.trailing}>{trailing}</div> : null}
       <Popover
         open={open}
         onClose={() => setOpen(false)}
         anchor={swatchRef}
         label={`${label} color`}
       >
-        <ColorPicker
-          color={pickerColor}
-          opacity={pickerOpacity}
-          onPreview={(v) => onPreview?.(fromPicker(v))}
-          onCommit={(v) => onCommit(fromPicker(v))}
-          {...(onCancel ? { onCancel } : {})}
-        />
+        <div className={s.pickerHead}>
+          <div className={s.pickerTop}>{pickerTop}</div>
+          {EyeDropper && !swatch ? (
+            <IconButton
+              label="Pick a color from the screen"
+              disabled={disabled}
+              onClick={async () => {
+                try {
+                  const { sRGBHex } = await new EyeDropper().open()
+                  onCommit({ color: sRGBHex, opacity })
+                } catch {
+                  // Cancelled with Escape.
+                }
+              }}
+            >
+              <Pipette size={16} aria-hidden />
+            </IconButton>
+          ) : null}
+        </div>
+        {swatch ? (
+          panel
+        ) : (
+          <ColorPicker
+            color={pickerColor}
+            opacity={pickerOpacity}
+            onPreview={(v) => onPreview?.(fromPicker(v))}
+            onCommit={(v) => onCommit(fromPicker(v))}
+            {...(onCancel ? { onCancel } : {})}
+          />
+        )}
       </Popover>
-    </fieldset>
+    </div>
   )
 }

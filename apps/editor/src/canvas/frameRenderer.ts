@@ -8,11 +8,13 @@ import type { DocStore } from '../state/docStore.ts'
  */
 export const FRAME_SRCDOC = `<!doctype html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src 'self' data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:">
 <style>
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
 body { font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; color: #000; }
 *, *::before, *::after { box-sizing: border-box; }
+[data-editing] { outline: none; }
+[data-editing] p { margin: 0; }
 </style></head><body></body></html>`
 
 /**
@@ -81,6 +83,11 @@ export class FrameRenderer {
     for (const id of affected) this.patch(id)
   }
 
+  /** Re-apply one node's styles and content now (text editing hands the element back). */
+  refresh(id: string): void {
+    if (this.elements.has(id)) this.patch(id)
+  }
+
   private forget(id: string): void {
     const el = this.elements.get(id)
     this.elements.delete(id)
@@ -118,11 +125,41 @@ export class FrameRenderer {
     el.removeAttribute('style')
     for (const [key, value] of Object.entries(css)) el.style.setProperty(key, value)
     if (node.type === 'text') {
+      // While typing, Lexical owns the element's children (text/textEdit.ts); styles still apply.
+      if (el.hasAttribute('data-editing')) return
       const text = node.text?.characters ?? ''
       if (el.textContent !== text) el.textContent = text
       return
     }
+    if (node.type === 'image') this.applyPicture(el, node)
     this.applyStrokeLayer(el, node)
+  }
+
+  /**
+   * An image layer's picture: an <img> child marked data-picture, always the first child, filling
+   * the box (object-fit from the layer's fit). Served by the server's asset store at /assets/.
+   */
+  private applyPicture(el: HTMLElement, node: CanvasNode): void {
+    let img = el.querySelector<HTMLImageElement>(':scope > img[data-picture]')
+    const src = node.image?.src
+    if (!src) {
+      img?.remove()
+      return
+    }
+    if (!img) {
+      img = this.document.createElement('img')
+      img.setAttribute('data-picture', '')
+      img.draggable = false
+      img.decoding = 'async'
+      el.prepend(img)
+    }
+    const url = `/assets/${src}`
+    if (img.getAttribute('src') !== url) img.setAttribute('src', url)
+    img.alt = node.image?.alt ?? ''
+    const fit = node.image?.fit ?? 'fill'
+    img.style.cssText = `display:block;width:100%;height:100%;pointer-events:none;object-fit:${
+      fit === 'fit' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
+    }`
   }
 
   /**
@@ -152,7 +189,7 @@ export class FrameRenderer {
     if (node.type === 'text') return
     const wanted = new Set(node.children)
     for (const child of [...el.children] as HTMLElement[]) {
-      if (child.hasAttribute('data-stroke')) continue
+      if (child.hasAttribute('data-stroke') || child.hasAttribute('data-picture')) continue
       const childId = child.dataset.id
       if (!childId || !wanted.has(childId)) child.remove()
     }

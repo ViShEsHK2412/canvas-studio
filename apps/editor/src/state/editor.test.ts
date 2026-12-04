@@ -131,7 +131,7 @@ describe('shortcuts', () => {
     expect(key('KeyZ', { ctrlKey: true })).toBe('undo')
     expect(key('KeyZ', { metaKey: true, shiftKey: true })).toBe('redo')
     expect(key('KeyY', { ctrlKey: true })).toBe('redo')
-    expect(key('KeyF')).toBe('newFrame')
+    expect(key('KeyF')).toBe('tool.frame')
     expect(key('KeyF', { repeat: true })).toBeNull()
     expect(key('KeyF', { ctrlKey: true })).toBeNull()
     expect(key('Delete')).toBe('delete')
@@ -147,7 +147,7 @@ describe('shortcuts', () => {
     const body = { tagName: 'BODY' } as unknown as EventTarget
     const inCanvas = { tagName: 'DIV', closest: () => ({}) } as unknown as EventTarget
     const inPanel = { tagName: 'BUTTON', closest: () => null } as unknown as EventTarget
-    expect(key('KeyF', { target: body })).toBe('newFrame')
+    expect(key('KeyF', { target: body })).toBe('tool.frame')
     expect(key('Delete', { target: inCanvas })).toBe('delete')
     expect(key('KeyF', { target: inPanel })).toBeNull()
     expect(key('KeyZ', { ctrlKey: true, target: inPanel })).toBe('undo')

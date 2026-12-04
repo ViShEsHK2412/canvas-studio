@@ -78,6 +78,43 @@ export function alphaOf(css: string): number {
   return parseColor(css)?.alpha ?? 1
 }
 
+/**
+ * The same color with its own alpha set to `alpha` (1 removes it), written in its own notation so
+ * nothing else changes: oklch / lab / color(display-p3 …) stay wide-gamut, rgb()/hsl() keep their
+ * syntax, and only hex and named colors become "#RRGGBB" (+ two alpha digits when not opaque).
+ */
+export function withAlpha(css: string, alpha: number): string {
+  const raw = css.trim()
+  const parsed = parseColor(raw)
+  if (!parsed) return raw
+  const a = clamp(alpha, 0, 1)
+  const solid = a >= 1
+  const fn = /^([a-z-]+)\((.*)\)$/is.exec(raw)
+  if (fn) {
+    const name = fn[1] as string
+    const body = fn[2] as string
+    if (body.includes(',')) {
+      // Legacy comma syntax: rgb(1, 2, 3) / rgba(1, 2, 3, 0.5), and the same for hsl.
+      const channels = body
+        .split(',')
+        .slice(0, 3)
+        .map((part) => part.trim())
+        .join(', ')
+      const base = name.replace(/a$/i, '')
+      return solid ? `${base}(${channels})` : `${base}a(${channels}, ${fixed(a, 3)})`
+    }
+    const channels = body.replace(/\s*\/.*$/s, '').trim()
+    return solid ? `${name}(${channels})` : `${name}(${channels} / ${fixed(a, 3)})`
+  }
+  // A named color with no alpha of its own stays as written when opaque.
+  if (solid && !raw.startsWith('#') && (parsed.alpha ?? 1) >= 1) return raw
+  const hex = formatHex(parsed).toUpperCase()
+  if (solid) return hex
+  return `${hex}${Math.round(a * 255)
+    .toString(16)
+    .padStart(2, '0')}`
+}
+
 /** HSV of the color in sRGB; `hue` stands in where the color has none (grays, black, white). */
 export function hsvOf(css: string, hue = 0): HSV {
   const hsv = toHsvMode(srgb(css))

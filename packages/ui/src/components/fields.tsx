@@ -1,11 +1,13 @@
 import { CircleAlert } from 'lucide-react'
 import {
+  type ChangeEvent,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -19,7 +21,7 @@ import {
   stepMultiplier,
   transition,
 } from '../numberField.machine.ts'
-import { controlStyles as s } from './controls.tsx'
+import { cx, controlStyles as s, useReadOnly } from './controls.tsx'
 
 export function formatNumber(value: number, precision: number): string {
   const factor = 10 ** precision
@@ -54,6 +56,17 @@ export interface NumberFieldProps {
   precision?: number
   unit?: string
   disabled?: boolean
+  /** Text shown when there is no value, e.g. "Auto" (a mixed value always shows "Mixed"). */
+  placeholder?: string
+  /**
+   * Controls inside the field after the value, e.g. a Fixed / Hug / Fill menu
+   * (open-pencil SizeAxisField: the sizing menu lives inside the W/H field).
+   */
+  trailing?: ReactNode
+  /** The handle follows the value, as the scrubbable `%` of a paint's opacity (FigCraft paints.rs). */
+  handleAfter?: boolean
+  /** No box of its own: part of a larger field (the opacity part of a paint field). */
+  bare?: boolean
 }
 
 /**
@@ -75,15 +88,30 @@ export function NumberField({
   precision = 2,
   unit,
   disabled,
+  placeholder,
+  trailing,
+  handleAfter,
+  bare,
 }: NumberFieldProps) {
   const id = useId()
-  const config: NumberFieldConfig = { step, min, max, precision, pxPerStep: 2 }
+  // Edits paused (review 2f #7): the value stays readable and copyable, nothing can change it.
+  const readOnly = useReadOnly()
+  const config: NumberFieldConfig = {
+    step,
+    min,
+    max,
+    precision,
+    pxPerStep: 2,
+    ...(unit ? { unit } : {}),
+  }
   const [state, setState] = useState<NumberFieldState>({ kind: 'idle' })
   const stateRef = useRef(state)
   const [pending, setPending] = useState<number | null>(null)
   const [invalid, setInvalid] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const handleRef = useRef<HTMLSpanElement>(null)
+  /** A pointer lock was requested for this scrub (and may be active). */
+  const locking = useRef(false)
   const arrowTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const latest = useRef({ onCommit, onCommitEach, onPreview, onCancel, config, value })
   latest.current = { onCommit, onCommitEach, onPreview, onCancel, config, value }
@@ -172,7 +200,7 @@ export function NumberField({
   }, [send])
 
   const numeric = pending ?? (typeof value === 'number' ? value : null)
-  const canScrub = !disabled && numeric !== null
+  const canScrub = !disabled && !readOnly && numeric !== null
 
   // Escape cancels a scrub even though focus is not in the field.
   useEffect(() => {
@@ -197,10 +225,14 @@ export function NumberField({
   const onPointerMove = (e: PointerEvent<HTMLSpanElement>) => {
     const kind = stateRef.current.kind
     if (kind !== 'pressed' && kind !== 'scrubbing') return
-    if (kind === 'pressed' && !document.pointerLockElement) {
-      // Lock the pointer once dragging starts so long scrubs never hit the screen edge.
+    if (kind === 'pressed' && !document.pointerLockElement && !locking.current) {
+      // Lock the pointer once dragging starts so long scrubs never hit the screen edge. Getting the
+      // lock releases pointer capture (by spec), so that loss must not end the scrub.
+      locking.current = true
       const lock = handleRef.current?.requestPointerLock?.() as Promise<void> | undefined
-      lock?.catch?.(() => {})
+      lock?.catch?.(() => {
+        locking.current = false
+      })
     }
     send({
       type: 'POINTER_MOVE',
@@ -209,19 +241,46 @@ export function NumberField({
     })
   }
   const endPointer = (type: 'POINTER_UP' | 'POINTER_CANCEL') => {
+    locking.current = false
     const kind = stateRef.current.kind
     if (kind !== 'pressed' && kind !== 'scrubbing') return
     send({ type })
     if (document.pointerLockElement) document.exitPointerLock()
   }
+  /** Capture is lost on purpose when the pointer lock starts; only a real loss cancels. */
+  const onLostCapture = () => {
+    if (locking.current || document.pointerLockElement === handleRef.current) return
+    endPointer('POINTER_CANCEL')
+  }
+
+  // The lock can end without a pointerup reaching us (window switch, the browser's own Escape):
+  // finish the scrub with what it shows, like a release.
+  useEffect(() => {
+    const onLockChange = () => {
+      if (document.pointerLockElement === handleRef.current) {
+        // Graphite: the first movement after the lock starts can jump ~1000px; drop it.
+        send({ type: 'POINTER_LOCKED' })
+        return
+      }
+      if (!locking.current) return
+      locking.current = false
+      const kind = stateRef.current.kind
+      if (kind === 'scrubbing') send({ type: 'POINTER_UP' })
+      else if (kind === 'pressed') send({ type: 'POINTER_CANCEL' })
+    }
+    document.addEventListener('pointerlockchange', onLockChange)
+    return () => document.removeEventListener('pointerlockchange', onLockChange)
+  }, [send])
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (readOnly) return
     if (e.key === 'Enter') {
       e.preventDefault()
       if (arrowTimer.current) flushArrows()
       else send({ type: 'COMMIT' })
-      // Stay in the field, ready for the next edit.
-      requestAnimationFrame(() => inputRef.current?.select())
+      // tldraw / Excalidraw (spec 17 §C): Enter hands focus back to the canvas, so single-key
+      // tools work again. Text that isn't a number keeps focus so it can be fixed.
+      if (stateRef.current.kind !== 'editing') inputRef.current?.blur()
     } else if (e.key === 'Escape') {
       e.preventDefault()
       if (arrowTimer.current) clearTimeout(arrowTimer.current)
@@ -260,64 +319,79 @@ export function NumberField({
   else if (state.kind === 'scrubbing') display = formatNumber(state.value, precision)
   else display = numeric === null ? '' : formatNumber(numeric, precision)
 
+  const handleEl = (
+    <span
+      ref={handleRef}
+      className={s.handle}
+      data-scrub={canScrub || undefined}
+      aria-hidden
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={() => endPointer('POINTER_UP')}
+      onPointerCancel={() => endPointer('POINTER_CANCEL')}
+      onLostPointerCapture={onLostCapture}
+    >
+      {handle}
+    </span>
+  )
+
   return (
     <>
       <div
-        className={s.field}
+        className={cx(s.field, bare && s.bare)}
         data-scrubbing={state.kind === 'scrubbing' || undefined}
         data-invalid={invalid || undefined}
-        data-disabled={disabled || undefined}
+        data-disabled={(disabled && !readOnly) || undefined}
+        data-readonly={readOnly || undefined}
       >
-        <span
-          ref={handleRef}
-          className={s.handle}
-          data-scrub={canScrub || undefined}
-          aria-hidden
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={() => endPointer('POINTER_UP')}
-          onPointerCancel={() => endPointer('POINTER_CANCEL')}
-          onLostPointerCapture={() => endPointer('POINTER_CANCEL')}
-        >
-          {handle}
+        {handleAfter ? null : handleEl}
+        {/* open-pencil NumberField: value left-aligned after the handle, the unit glued to the
+            number by an invisible copy of the text (so it never jumps while typing). */}
+        <span className={s.value}>
+          <input
+            ref={inputRef}
+            id={id}
+            className={`${s.input} ${s.number}`}
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={label}
+            aria-invalid={invalid || undefined}
+            aria-describedby={invalid ? errorId : undefined}
+            disabled={disabled && !readOnly}
+            readOnly={readOnly}
+            placeholder={value === 'mixed' ? 'Mixed' : placeholder}
+            value={display}
+            onFocus={(e) => {
+              if (!readOnly && stateRef.current.kind !== 'editing')
+                send({ type: 'FOCUS', value: numeric })
+              e.currentTarget.select()
+            }}
+            onChange={(e) => {
+              if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
+              send({ type: 'TYPE', draft: e.currentTarget.value })
+            }}
+            onBlur={() => {
+              if (readOnly) return
+              if (arrowTimer.current) {
+                flushArrows()
+                return
+              }
+              // Text that isn't a number stays, with its message, so it can be fixed (Escape restores).
+              if (stateRef.current.kind === 'editing') send({ type: 'COMMIT' })
+            }}
+            onKeyDown={onKeyDown}
+          />
+          {unit && display !== '' ? (
+            <span className={s.suffix} aria-hidden>
+              <span className={s.mirror}>{display}</span>
+              <span className={s.unit}>{unit}</span>
+            </span>
+          ) : null}
         </span>
-        <input
-          ref={inputRef}
-          id={id}
-          className={`${s.input} ${s.number}`}
-          type="text"
-          inputMode="decimal"
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={label}
-          aria-invalid={invalid || undefined}
-          aria-describedby={invalid ? errorId : undefined}
-          disabled={disabled}
-          placeholder={value === 'mixed' ? 'Mixed' : undefined}
-          value={display}
-          onFocus={(e) => {
-            if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
-            e.currentTarget.select()
-          }}
-          onChange={(e) => {
-            if (stateRef.current.kind !== 'editing') send({ type: 'FOCUS', value: numeric })
-            send({ type: 'TYPE', draft: e.currentTarget.value })
-          }}
-          onBlur={() => {
-            if (arrowTimer.current) {
-              flushArrows()
-              return
-            }
-            // Text that isn't a number stays, with its message, so it can be fixed (Escape restores).
-            if (stateRef.current.kind === 'editing') send({ type: 'COMMIT' })
-          }}
-          onKeyDown={onKeyDown}
-        />
-        {unit ? (
-          <span className={s.unit} aria-hidden>
-            {unit}
-          </span>
-        ) : null}
+        {handleAfter ? handleEl : null}
+        {trailing}
       </div>
       {invalid ? <FieldError id={errorId}>Enter a number, such as 24 or 12*2</FieldError> : null}
     </>
@@ -358,11 +432,24 @@ export interface TextFieldProps {
   /** Id of a `<datalist>` of suggestions. */
   list?: string
   onFocus?: () => void
+  /**
+   * Wrap long text over 2 to 5 lines (e.g. an image description). Still one paragraph: Enter
+   * commits, and line breaks pasted in become spaces.
+   */
+  multiline?: boolean
+}
+
+/** The full value as a tooltip, only when the field is too small to show it all. */
+function titleIfClipped(el: HTMLInputElement | HTMLTextAreaElement) {
+  const clipped = el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight
+  if (clipped && el.value) el.title = el.value
+  else el.removeAttribute('title')
 }
 
 /**
- * Single-line text that commits on Enter or blur and restores on Escape. Empty input is never
- * committed. Problems are shown as visible text under the field, never only in a tooltip.
+ * Text that commits on Enter or blur and restores on Escape. Empty input is never committed.
+ * Problems are shown as visible text under the field, never only in a tooltip. `dir="auto"` lets
+ * right-to-left names read right to left; a clipped value shows in full as a tooltip on hover.
  */
 export function TextField({
   label,
@@ -375,10 +462,18 @@ export function TextField({
   allowEmpty,
   list,
   onFocus,
+  multiline,
 }: TextFieldProps) {
+  const readOnly = useReadOnly()
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const errorId = useId()
+  const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  // A value that doesn't fit fades at its end (CSS) and carries its full text as the title, set
+  // after every render and on hover (the panel can be resized), review 2f #13.
+  useLayoutEffect(() => {
+    if (fieldRef.current) titleIfClipped(fieldRef.current)
+  })
   // The ref, not the render closure, is the source of truth: Enter right after typing, or the
   // blur that follows Escape, must see the latest draft (or none).
   const draftRef = useRef<string | null>(null)
@@ -390,7 +485,7 @@ export function TextField({
   const commit = () => {
     const current = draftRef.current
     if (current === null) return
-    const next = current.trim()
+    const next = (multiline ? current.replace(/\s*[\r\n]+\s*/g, ' ') : current).trim()
     if ((next === '' && !allowEmpty) || next === value) {
       updateDraft(null)
       setError(null)
@@ -414,39 +509,55 @@ export function TextField({
     }
   }
 
+  const common = {
+    'aria-label': label,
+    'aria-invalid': error ? true : undefined,
+    'aria-describedby': error ? errorId : undefined,
+    dir: 'auto',
+    placeholder,
+    maxLength,
+    disabled: disabled && !readOnly,
+    readOnly,
+    onFocus,
+    value: draft ?? value,
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      updateDraft(e.currentTarget.value),
+    onBlur: commit,
+    onPointerEnter: (e: PointerEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+      titleIfClipped(e.currentTarget),
+    ref: fieldRef,
+  }
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      commit()
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      updateDraft(null)
+      setError(null)
+      e.currentTarget.blur()
+    }
+  }
+
   return (
     <div className={s.fieldGroup}>
       <div
         className={s.field}
+        data-multiline={multiline || undefined}
         data-invalid={error ? true : undefined}
-        data-disabled={disabled || undefined}
+        data-disabled={(disabled && !readOnly) || undefined}
+        data-readonly={readOnly || undefined}
       >
-        <input
-          className={s.input}
-          type="text"
-          aria-label={label}
-          aria-invalid={error ? true : undefined}
-          aria-describedby={error ? errorId : undefined}
-          placeholder={placeholder}
-          maxLength={maxLength}
-          disabled={disabled}
-          list={list}
-          onFocus={onFocus}
-          value={draft ?? value}
-          onChange={(e) => updateDraft(e.currentTarget.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              commit()
-            } else if (e.key === 'Escape') {
-              e.preventDefault()
-              updateDraft(null)
-              setError(null)
-              e.currentTarget.blur()
-            }
-          }}
-        />
+        {multiline ? (
+          <textarea
+            className={cx(s.input, s.multiline)}
+            rows={2}
+            {...common}
+            onKeyDown={onKeyDown}
+          />
+        ) : (
+          <input className={s.input} type="text" list={list} {...common} onKeyDown={onKeyDown} />
+        )}
       </div>
       {error ? <FieldError id={errorId}>{error}</FieldError> : null}
     </div>

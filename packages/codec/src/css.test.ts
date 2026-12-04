@@ -498,3 +498,22 @@ describe('phase 2e appearance', () => {
     expect(cssFor(text({ font: { maxLines: 1 } }), flow).position).toBe('relative')
   })
 })
+
+describe('image layers (2f)', () => {
+  it('clip their picture to the box and radius', () => {
+    const css = cssFor(
+      {
+        id: 'i',
+        type: 'image',
+        name: 'Photo',
+        parentId: 'f',
+        children: [],
+        radius: [8, 8, 8, 8],
+        image: { src: `${'a'.repeat(64)}.png`, fit: 'fill' },
+      },
+      undefined,
+    )
+    expect(css.overflow).toBe('clip')
+    expect(css['border-radius']).toBe('8px 8px 8px 8px')
+  })
+})

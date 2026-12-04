@@ -97,7 +97,7 @@
   .iconButton.pill {
     border-radius: var(--radius-pill);
   }
-  .iconButton:active:not(:disabled) {
+  .iconButton:active:not(:disabled, [aria-disabled="true"]) {
     background: var(--fill-active);
   }
   .iconButton[aria-pressed="true"],
@@ -113,12 +113,14 @@
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
-  .iconButton:disabled {
+  /* aria-disabled: unavailable but focusable, so its reason can be read (IconButton `unavailable`). */
+  .iconButton:disabled,
+  .iconButton[aria-disabled="true"] {
     color: var(--fg-faint);
     cursor: not-allowed;
   }
   @media (hover: hover) and (pointer: fine) {
-    .iconButton:hover:not(:disabled) {
+    .iconButton:hover:not(:disabled, [aria-disabled="true"]) {
       background: var(--fill-hover-2);
       color: var(--fg);
     }
@@ -140,7 +142,7 @@
   .field[data-scrubbing] {
     background: var(--fill-hover);
   }
-  .field:has(input:focus-visible) {
+  .field:has(input:focus-visible, textarea:focus-visible) {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
@@ -150,13 +152,27 @@
   .field[data-disabled] {
     opacity: 0.5;
   }
+  /* Read-only (edits paused, review 2f #7): the value at its normal contrast, the plain field fill,
+     no hover, focus only for reading and copying. */
+  .field[data-readonly],
+  .field[data-readonly]:focus-within {
+    background: var(--fill-control);
+  }
   @media (hover: hover) and (pointer: fine) {
-    .field:hover {
+    .field:hover:not([data-readonly]) {
       background: var(--fill-hover);
     }
-    .field:hover .handle {
+    .field:hover:not([data-readonly]) .handle {
       color: var(--fg-muted);
     }
+  }
+  /* A long text value fades over its last 20px when not being edited, like Layers names (open-pencil
+     `mask-r-from`, layers.module.css .name); the full value is the title on hover and in the field. */
+  .field > input.input:not(:focus) {
+    mask-image: linear-gradient(to left, transparent, #000 20px);
+  }
+  .field > input.input:not(:focus):dir(rtl) {
+    mask-image: linear-gradient(to right, transparent, #000 20px);
   }
 
   .fieldGroup {
@@ -214,9 +230,114 @@
     font-size: var(--text-12);
     font-weight: 500;
   }
+  /* open-pencil / Penpot / Figma: the value is left-aligned right after the handle. */
   .input.number {
-    text-align: right;
+    text-align: left;
     font-variant-numeric: tabular-nums;
+  }
+  /* The value cell: the input fills it; the unit is drawn right after the text by an invisible copy
+     of that text (open-pencil NumberField mirror), so it never jumps while typing. */
+  .value {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+  }
+  .suffix {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    white-space: pre;
+    pointer-events: none;
+    font-size: var(--text-12);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .mirror {
+    visibility: hidden;
+  }
+  /* Part of a larger field (a paint's opacity): no box of its own. */
+  .field.bare {
+    height: 100%;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .field.bare:focus-within,
+  .field.bare[data-scrubbing] {
+    background: transparent;
+  }
+  .field.bare:has(input:focus-visible) {
+    outline: 0;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .field.bare:hover {
+      background: transparent;
+    }
+  }
+
+  /* ---------- In-field menu (open-pencil SizeAxisField: Fixed / Hug / Fill inside W and H) ----------
+     A native select laid over a text trigger: keyboard, screen readers and touch work unchanged. */
+  .fieldMenu {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
+    margin-right: -2px;
+    padding: 0 4px;
+    border-radius: var(--radius-inner);
+    color: var(--fg-icon);
+    font-size: var(--text-11);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .fieldMenu select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+    appearance: none;
+    border: 0;
+  }
+  .fieldMenu select option {
+    background: var(--surface-1);
+    color: var(--fg-2);
+  }
+  .fieldMenu:has(select:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: 0;
+  }
+  .fieldMenu:not([data-readonly]):has(select:disabled) {
+    color: var(--fg-faint);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .fieldMenu:hover:not(:has(select:disabled)) {
+      background: var(--fill-hover-2);
+      color: var(--fg);
+    }
+  }
+  /* Multi-line text (an image description): wraps, grows from 2 to 5 lines, then scrolls. */
+  .field[data-multiline] {
+    height: auto;
+    align-items: stretch;
+    padding: 6px;
+  }
+  .input.multiline {
+    height: auto;
+    min-height: calc(2lh);
+    max-height: calc(5lh);
+    field-sizing: content;
+    resize: none;
+    line-height: 1.4;
+    font-family: inherit;
+    overflow-wrap: anywhere;
   }
   .input::placeholder {
     color: var(--fg-muted);
@@ -231,32 +352,51 @@
     font-size: var(--text-12);
   }
 
-  /* ---------- Fields row ---------- */
+  /* ---------- Fields row ----------
+     Graphite / FigCraft / Penpot (spec 17 §A): `1fr 1fr 28px`. Every row keeps the 28px trailing
+     action lane, so fields line up from row to row and section to section. 4px inside a row. */
   .fields {
     display: grid;
-    grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+    grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)) 28px;
     grid-auto-flow: row dense;
+    align-items: end;
     gap: var(--row-gap);
   }
-  .fields[data-trailing] {
-    grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)) 28px;
+  /* A control that fills every field column (a select, a segmented control) but not the lane. */
+  .wide {
+    grid-column: 1 / -2;
+    min-width: 0;
   }
 
-  /* ---------- Labeled row ---------- */
-  .row {
-    display: grid;
-    grid-template-columns: 64px minmax(0, 1fr);
-    align-items: center;
-    gap: 8px;
-  }
-  .rowLabel {
-    padding-left: 8px;
-    color: var(--fg-muted);
-    font-size: var(--text-12);
-    font-weight: 500;
+  /* ---------- Caption (label on top) ----------
+     open-pencil PanelFieldGroup, FigCraft caption band, Figma UI3: 11/500 muted, 16px band, 4px
+     above its control. Never beside it. */
+  .caption {
+    display: block;
+    height: 16px;
+    padding-left: 2px;
     overflow: hidden;
+    color: var(--fg-muted);
+    font: 500 var(--text-11) / 16px var(--font-sans);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* Rows of one group: 8px apart; the caption 4px above the first (spec 17 §A gaps). */
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .group > .caption {
+    margin-bottom: -4px;
+  }
+  /* A caption over one control in a cell of a row (Weight over its select, Size over its field). */
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--row-gap);
+    min-width: 0;
   }
 
   /* ---------- Segmented ---------- */
@@ -299,12 +439,76 @@
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
-  .segment:has(input:disabled) {
+  .segmented:not([data-readonly]) .segment:has(input:disabled) {
     color: var(--fg-faint);
   }
   @media (hover: hover) and (pointer: fine) {
     .segment:hover:not(:has(input:checked, input:disabled)) {
       color: var(--fg-2);
+    }
+  }
+
+  /* ---------- Checkbox row (Graphite CheckboxInput: 16px box, radius 2, mixed = 8×2 dash) ----------
+     The box leads, its label follows: never a label beside (before) a control. */
+  .checkRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row-h);
+    padding: 0 6px;
+    border-radius: var(--radius-6);
+    color: var(--fg-2);
+    font-size: var(--text-12);
+    font-weight: 500;
+    user-select: none;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .checkRow:has(input:disabled),
+  .checkRow[data-readonly] {
+    cursor: default;
+  }
+  .checkRow:has(input:disabled) {
+    opacity: 0.5;
+  }
+  .check {
+    appearance: none;
+    position: relative;
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border-radius: 2px;
+    box-shadow: inset 0 0 0 1px var(--fg-subtle);
+  }
+  .check:checked {
+    background: var(--inverse-bg);
+    box-shadow: none;
+  }
+  .check:checked::before {
+    content: "";
+    width: 9px;
+    height: 5px;
+    margin-top: -2px;
+    border: solid var(--inverse-fg);
+    border-width: 0 0 2px 2px;
+    rotate: -45deg;
+  }
+  .check:indeterminate::before {
+    content: "";
+    width: 8px;
+    height: 2px;
+    background: var(--fg);
+  }
+  .check:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .checkRow:hover:not(:has(input:disabled), [data-readonly]) {
+      background: var(--fill-hover);
+      color: var(--fg);
     }
   }
 
@@ -334,7 +538,7 @@
     opacity: 0.5;
   }
   @media (hover: hover) and (pointer: fine) {
-    .switchRow:hover:not(:has(input:disabled)) {
+    .switchRow:hover:not(:has(input:disabled), [data-readonly]) {
       background: var(--fill-hover);
       color: var(--fg-2);
     }
@@ -365,6 +569,11 @@
   .switch:checked::before {
     left: 14px;
     background: var(--inverse-fg);
+  }
+  /* Mixed (the selection disagrees): the thumb waits in the middle. */
+  .switch:indeterminate::before {
+    left: 8px;
+    background: var(--fg-muted);
   }
   .switch:focus-visible {
     outline: none;
@@ -491,6 +700,16 @@
   }
   .anchorCell[aria-checked="true"] span {
     background: var(--fg);
+  }
+  /* FigCraft layout_panel.rs: the active cell is a bar that also shows the direction,
+     4×12 for a column, 12×4 for a row. */
+  .anchor[data-direction="column"] .anchorCell[aria-checked="true"] span {
+    width: 4px;
+    height: 12px;
+  }
+  .anchor[data-direction="row"] .anchorCell[aria-checked="true"] span {
+    width: 12px;
+    height: 4px;
   }
   .anchorCell:focus-visible span {
     outline: 2px solid var(--focus);

@@ -1,0 +1,101 @@
+/*
+ * Keyboard cheat sheet: a filter field, then groups packed in CSS columns (tldraw
+ * `.tlui-shortcuts-dialog__body`: columns + break-inside: avoid), label left, key caps right.
+ */
+@layer app {
+  .filter {
+    margin: 0 0 12px;
+  }
+  .input {
+    box-sizing: border-box;
+    width: 100%;
+    height: var(--row-h);
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--fill-control);
+    color: var(--fg-2);
+    font: 400 var(--text-13) / 1 var(--font-sans);
+  }
+  .input::placeholder {
+    color: var(--fg-muted);
+  }
+  .input:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .scroll {
+    /* The dialog's padding-free edge: focus ring inside, no clipped ring. */
+    border-radius: 6px;
+  }
+  .scroll:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .groups {
+    columns: 2 240px;
+    column-gap: 24px;
+  }
+  .group {
+    min-width: 0;
+    break-inside: avoid;
+    padding-bottom: 16px;
+  }
+  .heading {
+    display: flex;
+    align-items: center;
+    min-height: var(--row-h);
+    margin: 0;
+    color: var(--fg-muted);
+    font: 500 var(--text-12) / 1.4 var(--font-sans);
+  }
+  .list {
+    margin: 0;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 28px;
+    font-size: var(--text-13);
+    color: var(--fg-2);
+  }
+  .row dt {
+    min-width: 0;
+  }
+  .row dd {
+    flex: none;
+    margin: 0;
+  }
+  .keys,
+  .chord {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .or {
+    padding: 0 2px;
+    /* --fg-muted: 6.3:1 on --surface-2; "or" says either chord works, so it is text (review 2f #2;
+       DESIGN §3.2 keeps --fg-subtle off text). */
+    color: var(--fg-muted);
+    font-size: var(--text-11);
+  }
+  .empty {
+    margin: 0;
+    min-height: 28px;
+    color: var(--fg-muted);
+    font-size: var(--text-13);
+  }
+  .srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+}

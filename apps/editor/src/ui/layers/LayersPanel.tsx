@@ -1,8 +1,9 @@
-import type { CanvasNode, Op } from '@canvas/schema'
-import { IconButton, Section } from '@canvas/ui'
+import { type CanvasNode, MAX_OPS_PER_TX, type Op } from '@canvas/schema'
+import { IconButton, Section, useTooltip } from '@canvas/ui'
 import {
   ChevronDown,
   ChevronRight,
+  Circle,
   CircleAlert,
   Columns3,
   Eye,
@@ -30,7 +31,13 @@ import {
 import { gestureLabel } from '../../canvas/gestures.ts'
 import { reparentOps } from '../../canvas/reparent.ts'
 import { editLocked, toggle } from '../../canvas/selection.ts'
-import { createFrame, deleteNodes, layerNames, moveLayers } from '../../state/actions.ts'
+import {
+  createFrame,
+  deleteNodes,
+  layerNames,
+  moveLayers,
+  tooManyLayers,
+} from '../../state/actions.ts'
 import { useConnectionState, useNode, useRun, useServices, useUi } from '../../state/app.ts'
 import { announce } from '../announce.tsx'
 import s from './layers.module.css'
@@ -57,6 +64,8 @@ const DRAG_THRESHOLD = 3
 /** Distance from the viewport edge where a drag scrolls the list. */
 const EDGE = ROW_HEIGHT
 const ROW_PAD = 4
+/** Drag-hover over a collapsed frame this long opens it (spec 17 §F, FigCraft auto-expand). */
+const EXPAND_DELAY = 600
 const MOVE_KEYS: Record<string, MoveKey> = {
   ArrowUp: 'up',
   ArrowDown: 'down',
@@ -118,6 +127,13 @@ interface DragState {
 
 type Toggleable = 'hidden' | 'locked'
 
+/** An eye/lock press being swept across rows (spec 17 §F, FigCraft/Graphite sweep-toggle). */
+interface Sweep {
+  prop: Toggleable
+  value: boolean
+  ids: ReadonlySet<string>
+}
+
 function scrollRowIntoView(el: HTMLElement | null, index: number) {
   if (!el) return
   const top = index * ROW_HEIGHT
@@ -143,6 +159,11 @@ function LayerTree({ pageId }: { pageId: string | null }) {
   const [viewportHeight, setViewportHeight] = useState(0)
   const [indicator, setIndicator] = useState<DropIndicator | null>(null)
   const [dragging, setDragging] = useState(false)
+  /** Rows being dragged, drawn at 30% (spec 17 §F, open-pencil `useLayerDrag`). */
+  const [draggedIds, setDraggedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [sweep, setSweep] = useState<Sweep | null>(null)
+  /** Pending auto-expand while drag-hovering a collapsed frame. */
+  const expandRef = useRef<{ id: string; timer: number } | null>(null)
 
   const viewportRef = useRef<HTMLDivElement>(null)
   /** Range-selection anchor (last plain or Ctrl click). */
@@ -443,7 +464,22 @@ function LayerTree({ pageId }: { pageId: string | null }) {
 
   const updateTarget = (drag: DragState) => {
     drag.target = pointerTarget(drag)
-    setIndicator(drag.target?.indicator ?? null)
+    const indicator = drag.target?.indicator ?? null
+    setIndicator(indicator)
+    // Hovering "into" a collapsed frame for 600ms opens it (FigCraft auto-expand).
+    const row = indicator?.kind === 'inside' ? rowsRef.current[indicator.rowIndex] : undefined
+    const closed = row?.hasChildren && !row.expanded ? row.id : null
+    if (expandRef.current?.id === closed) return
+    if (expandRef.current) window.clearTimeout(expandRef.current.timer)
+    expandRef.current = closed
+      ? {
+          id: closed,
+          timer: window.setTimeout(() => {
+            expandRef.current = null
+            if (dragRef.current?.active) setOpen(closed, true)
+          }, EXPAND_DELAY),
+        }
+      : null
   }
 
   const autoScroll = (drag: DragState) => {
@@ -498,8 +534,11 @@ function LayerTree({ pageId }: { pageId: string | null }) {
       window.removeEventListener('pointercancel', onCancel)
       window.removeEventListener('keydown', onKey, true)
       dragRef.current = null
+      if (expandRef.current) window.clearTimeout(expandRef.current.timer)
+      expandRef.current = null
       setIndicator(null)
       setDragging(false)
+      setDraggedIds(new Set())
     }
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== drag.pointerId) return
@@ -517,6 +556,7 @@ function LayerTree({ pageId }: { pageId: string | null }) {
         if (drag.ids.length === 0) return finish()
         drag.active = true
         setDragging(true)
+        setDraggedIds(new Set(drag.ids))
         drag.raf = requestAnimationFrame(() => autoScroll(drag))
       }
       updateTarget(drag)
@@ -538,6 +578,91 @@ function LayerTree({ pageId }: { pageId: string | null }) {
     }
     drag.cleanup = finish
     dragRef.current = drag
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('keydown', onKey, true)
+  }
+
+  /**
+   * Press on an eye or lock and drag down the rows: every row passed gets the value the first one
+   * flips to, committed as one undo step on release (FigCraft/Graphite sweep-toggle). A press that
+   * never leaves its row is a plain toggle (which follows the selection, as before).
+   */
+  const onToolPointerDown = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    row: LayerRow,
+    prop: Toggleable,
+  ) => {
+    e.stopPropagation()
+    const el = viewportRef.current
+    const node = store.get(row.id)
+    if (e.button !== 0 || !el || !node || dragRef.current) return
+    const value = !node[prop]
+    const ids = new Set([row.id])
+    let last = indexOf.get(row.id) ?? 0
+    const pointerId = e.pointerId
+    // Only rows the pointer crosses on screen (Graphite `drag-toggle.ts`: the sweep takes the
+    // rows it passes over). Past the panel's edge it stops at the last visible row, so rows the
+    // user can't see never change (break 2f M5). The list doesn't auto-scroll for a sweep.
+    const indexAt = (clientY: number) => {
+      const rect = el.getBoundingClientRect()
+      const list = rowsRef.current
+      const y = Math.max(rect.top, Math.min(rect.top + el.clientHeight - 1, clientY))
+      const i = Math.floor((y - rect.top + el.scrollTop) / ROW_HEIGHT)
+      return Math.max(0, Math.min(list.length - 1, i))
+    }
+    const end = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('keydown', onKey, true)
+      setSweep(null)
+    }
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      const at = indexAt(ev.clientY)
+      if (at === last) return
+      // Fill the rows a fast move skipped over.
+      const list = rowsRef.current
+      for (let i = Math.min(at, last); i <= Math.max(at, last); i++) {
+        const id = list[i]?.id
+        if (id) ids.add(id)
+      }
+      last = at
+      setSweep({ prop, value, ids: new Set(ids) })
+    }
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      end()
+      if (ids.size === 1) return toggleProp(row.id, prop)
+      const targets = [...ids].filter((id) => {
+        const n = store.get(id)
+        return !!n && n.type !== 'page' && !!n[prop] !== value
+      })
+      if (targets.length === 0) return
+      if (targets.length > MAX_OPS_PER_TX) {
+        useUi.getState().toast({ level: 'error', message: tooManyLayers() })
+        return
+      }
+      const ops: Op[] = targets.map((t) =>
+        value
+          ? { op: 'update', id: t, set: { [prop]: true } }
+          : { op: 'update', id: t, set: {}, unset: [prop] },
+      )
+      const verb = prop === 'hidden' ? (value ? 'Hide' : 'Show') : value ? 'Lock' : 'Unlock'
+      const names = targets.map((t) => store.get(t)?.name ?? t)
+      void run('document.apply', { ops, label: gestureLabel(verb, names) })
+    }
+    const onCancel = () => end()
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return
+      // Escape abandons the sweep only.
+      ev.preventDefault()
+      ev.stopImmediatePropagation()
+      end()
+    }
+    setSweep({ prop, value, ids: new Set(ids) })
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onCancel)
@@ -588,6 +713,13 @@ function LayerTree({ pageId }: { pageId: string | null }) {
                 row={row}
                 top={i * ROW_HEIGHT}
                 selected={selected.has(row.id)}
+                inSelected={
+                  !selected.has(row.id) &&
+                  selected.size > 0 &&
+                  ancestorsBelowPage(get, row.id).some((a) => selected.has(a))
+                }
+                dragged={draggedIds.has(row.id)}
+                sweep={sweep?.ids.has(row.id) ? sweep : null}
                 tabbable={row.id === tabId}
                 renaming={row.id === renamingId}
                 dropInside={indicator?.kind === 'inside' && indicator.rowIndex === i}
@@ -597,6 +729,7 @@ function LayerTree({ pageId }: { pageId: string | null }) {
                 onStartRename={startRename}
                 onFinishRename={finishRename}
                 onToggleProp={toggleProp}
+                onToolPointerDown={onToolPointerDown}
               />
             )
           })}
@@ -629,6 +762,8 @@ function TypeIcon({ node }: { node: CanvasNode }) {
     }
     case 'rect':
       return <Square size={16} aria-hidden />
+    case 'ellipse':
+      return <Circle size={16} aria-hidden />
     case 'text':
       return <Type size={16} aria-hidden />
     case 'image':
@@ -647,6 +782,9 @@ function LayerRowView({
   row,
   top,
   selected,
+  inSelected,
+  dragged,
+  sweep,
   tabbable,
   renaming,
   dropInside,
@@ -656,10 +794,16 @@ function LayerRowView({
   onStartRename,
   onFinishRename,
   onToggleProp,
+  onToolPointerDown,
 }: {
   row: LayerRow
   top: number
   selected: boolean
+  /** A descendant of a selected layer (spec 17 §F: Penpot `parent-selected`, FigCraft child tint). */
+  inSelected: boolean
+  dragged: boolean
+  /** This row is under an eye/lock sweep: show the value it will get. */
+  sweep: Sweep | null
   tabbable: boolean
   renaming: boolean
   dropInside: boolean
@@ -669,11 +813,16 @@ function LayerRowView({
   onStartRename: (id: string) => void
   onFinishRename: (id: string, value: string | null, keyboard: boolean) => void
   onToggleProp: (id: string, prop: Toggleable) => void
+  onToolPointerDown: (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    row: LayerRow,
+    prop: Toggleable,
+  ) => void
 }) {
   const node = useNode(row.id)
   if (!node) return null
-  const hidden = !!node.hidden
-  const locked = !!node.locked
+  const hidden = sweep?.prop === 'hidden' ? sweep.value : !!node.hidden
+  const locked = sweep?.prop === 'locked' ? sweep.value : !!node.locked
   // The hide and lock buttons are out of the Tab order, so the row says its state.
   const state = [
     hidden ? 'hidden' : row.hiddenAbove && 'hidden by parent',
@@ -693,6 +842,8 @@ function LayerRowView({
       tabIndex={tabbable ? 0 : -1}
       className={s.row}
       data-selected={selected || undefined}
+      data-in-selected={inSelected || undefined}
+      data-dragged={dragged || undefined}
       data-dim={hidden || row.hiddenAbove || undefined}
       data-drop={dropInside || undefined}
       data-top={row.depth === 0 || undefined}
@@ -738,39 +889,84 @@ function LayerRowView({
         </span>
       )}
       <span className={s.tools}>
-        <button
-          type="button"
-          tabIndex={-1}
-          className={s.tool}
-          data-active={hidden || undefined}
-          aria-label={hidden ? `Show ${node.name}` : `Hide ${node.name}`}
-          title={hidden ? 'Show (Ctrl+Shift+H)' : 'Hide (Ctrl+Shift+H)'}
-          onPointerDown={stop}
-          onMouseDown={keepFocus}
-          onClick={() => onToggleProp(row.id, 'hidden')}
+        <RowTool
+          label={hidden ? 'Show' : 'Hide'}
+          name={`${hidden ? 'Show' : 'Hide'} ${node.name}`}
+          shortcut="Ctrl+Shift+H"
+          active={hidden}
+          onPointerDown={(e) => onToolPointerDown(e, row, 'hidden')}
+          onKeyboardClick={() => onToggleProp(row.id, 'hidden')}
         >
           {hidden ? <EyeOff size={14} aria-hidden /> : <Eye size={14} aria-hidden />}
-        </button>
-        <button
-          type="button"
-          tabIndex={-1}
-          className={s.tool}
-          data-active={locked || undefined}
-          data-inherited={(!locked && row.lockedAbove) || undefined}
-          aria-label={locked ? `Unlock ${node.name}` : `Lock ${node.name}`}
-          title={locked ? 'Unlock (Ctrl+Shift+L)' : 'Lock (Ctrl+Shift+L)'}
-          onPointerDown={stop}
-          onMouseDown={keepFocus}
-          onClick={() => onToggleProp(row.id, 'locked')}
+        </RowTool>
+        <RowTool
+          label={locked ? 'Unlock' : 'Lock'}
+          name={`${locked ? 'Unlock' : 'Lock'} ${node.name}`}
+          shortcut="Ctrl+Shift+L"
+          active={locked}
+          inherited={!locked && row.lockedAbove}
+          onPointerDown={(e) => onToolPointerDown(e, row, 'locked')}
+          onKeyboardClick={() => onToggleProp(row.id, 'locked')}
         >
           {locked || row.lockedAbove ? (
             <Lock size={14} aria-hidden />
           ) : (
             <LockOpen size={14} aria-hidden />
           )}
-        </button>
+        </RowTool>
       </span>
     </div>
+  )
+}
+
+/**
+ * A row's eye or lock button, with the shared tooltip (DESIGN §9.13: only ever one tooltip
+ * system; review 2f #12) instead of the native `title`.
+ */
+function RowTool({
+  label,
+  name,
+  shortcut,
+  active,
+  inherited,
+  onPointerDown,
+  onKeyboardClick,
+  children,
+}: {
+  label: string
+  name: string
+  shortcut: string
+  active: boolean
+  inherited?: boolean
+  onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => void
+  onKeyboardClick: () => void
+  children: ReactNode
+}) {
+  const { trigger, tooltip } = useTooltip({ label, shortcut })
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      className={s.tool}
+      data-active={active || undefined}
+      data-inherited={inherited || undefined}
+      aria-label={name}
+      {...trigger}
+      // No tooltip for a button swept over with the pointer held down.
+      onPointerEnter={(e) => {
+        if (e.buttons === 0) trigger.onPointerEnter(e)
+      }}
+      onPointerDown={(e) => {
+        trigger.onPointerDown(e)
+        onPointerDown(e)
+      }}
+      onMouseDown={keepFocus}
+      // Pointer presses are handled on pointer-up (sweep); this is for clicks with no pointer.
+      onClick={(e) => e.detail === 0 && onKeyboardClick()}
+    >
+      {children}
+      {tooltip}
+    </button>
   )
 }
 

@@ -58,6 +58,7 @@ import {
   snapTargets,
   topmost,
 } from './gestures.ts'
+import { type DrawTool, drawOp, insertImages, insertTarget, isTextDrag } from './insert.ts'
 import {
   type BoxHit,
   DRAG_THRESHOLD,
@@ -71,6 +72,7 @@ import { deepestAt, isTopLevel, measureNode, parentAngle } from './measure.ts'
 import { boxToScreen, drawOverlay, EMPTY_OVERLAY, type OverlayState, titleBand } from './overlay.ts'
 import { reparentOps } from './reparent.ts'
 import { editLocked, type PickMode, pathTo, pick, toggle } from './selection.ts'
+import { Toolbar } from './Toolbar.tsx'
 
 /** Above this many siblings the reflow jumps instead of sliding (FEEL.md §7 frame budget). */
 const MAX_SLIDING = 200
@@ -109,6 +111,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const { camera, store } = services
   const page = useNode(pageId)
   const frameIds = page?.children ?? []
+  const tool = useUi((u) => u.tool)
   const viewportRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
   const overlayRef = useRef<HTMLCanvasElement>(null)
@@ -119,11 +122,22 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const pointer = useRef<Vec | null>(null)
   const mods = useRef<Mods>({ shift: false, alt: false, ctrl: false })
   const drag = useRef<Drag>({ kind: 'idle' })
+  /** When the current draw-tool press started (the text tool's drag threshold is timed). */
+  const drawStartedAt = useRef(0)
   const before = useRef(new Map<string, CanvasNode>())
   const space = useRef(false)
   const scheduleRef = useRef<() => void>(() => {})
   const cancelRef = useRef<() => void>(() => {})
   const updateRef = useRef<() => void>(() => {})
+  /** When Tab was last pressed: focus that follows it gets the canvas focus ring. */
+  const lastTab = useRef(0)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') lastTab.current = performance.now()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [])
 
   // ---- camera → DOM (no React) ----
   useEffect(() => {
@@ -795,7 +809,8 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       s.slides.push(
         el.animate([{ translate: `${v.x}px ${v.y}px` }, { translate: '0px 0px' }], {
           duration: 100,
-          easing: 'ease-out',
+          // On-screen movement: ease-in-out, a custom cubic (built-ins are too weak).
+          easing: 'cubic-bezier(0.645, 0.045, 0.355, 1)',
         }),
       )
     }
@@ -1013,7 +1028,141 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   }
 
   cancelRef.current = () => {
-    if (drag.current.kind !== 'idle') finishGesture(false)
+    const d = drag.current
+    if (d.kind === 'drawing') finishDrawing(d, false)
+    else if (d.kind !== 'idle') finishGesture(false)
+  }
+
+  // ---- insert tools (2f): press, drag the box (Shift square, Alt from centre), release ----
+  const startDrawing = (pointerId: number, p: Vec, tool: DrawTool) => {
+    const hit = frameAt(p)
+    const frameId = hit?.body && lodRef.current.live.has(hit.id) ? hit.id : null
+    if (frameId) services.frames.flushAll()
+    // Over a frame that isn't live (far away, parked), a new frame still goes on the page.
+    const over = hit?.body && !frameId ? null : frameId
+    const target = insertTarget(services, pageId, over, world(p), tool)
+    if (!target || !online()) {
+      toIdle()
+      ui().toast({
+        level: 'info',
+        message: !online()
+          ? "You're offline. Layers can be added once the server is back."
+          : tool === 'frame'
+            ? 'This frame is locked, so nothing can be added to it.'
+            : `Draw ${tool === 'text' ? 'text' : 'rectangles'} inside a frame. Press F to draw a frame first.`,
+      })
+      return
+    }
+    drawStartedAt.current = performance.now()
+    drag.current = {
+      kind: 'drawing',
+      pointerId,
+      start: p,
+      origin: world(p),
+      tool,
+      target,
+      dragged: false,
+      op: null,
+    }
+  }
+
+  const drawRect = (d: Extract<Drag, { kind: 'drawing' }>, p: Vec) => {
+    const a = d.origin
+    const b = world(p)
+    let w = b.x - a.x
+    let h = b.y - a.y
+    if (mods.current.shift) {
+      const side = Math.max(Math.abs(w), Math.abs(h))
+      w = Math.sign(w || 1) * side
+      h = Math.sign(h || 1) * side
+    }
+    const x0 = mods.current.alt ? a.x - w : a.x
+    const y0 = mods.current.alt ? a.y - h : a.y
+    const x1 = a.x + w
+    const y1 = a.y + h
+    // Whole pixels while drawing, like every other gesture (FEEL.md §4).
+    return {
+      x: Math.round(Math.min(x0, x1)),
+      y: Math.round(Math.min(y0, y1)),
+      width: Math.round(Math.abs(x1 - x0)),
+      height: Math.round(Math.abs(y1 - y0)),
+    }
+  }
+
+  const updateDrawing = (d: Extract<Drag, { kind: 'drawing' }>, p: Vec) => {
+    if (!d.dragged && Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD) return
+    // tldraw text `Pointing`: fixed-width text only after 150 ms and 24 px sideways; else a click.
+    const elapsed = performance.now() - drawStartedAt.current
+    const zoom = camera.camera.zoom
+    if (!d.dragged && d.tool === 'text' && !isTextDrag(elapsed, (p.x - d.start.x) / zoom, zoom))
+      return
+    d.dragged = true
+    const op = drawOp(services, d.tool, d.target, drawRect(d, p), true)
+    // Keep one id for the whole drag, so the preview updates one layer.
+    if (d.op?.op === 'create' && op.op === 'create') op.node.id = d.op.node.id
+    d.op = op
+    if (!store.setPreview([op])) {
+      finishDrawing(d, false)
+      return
+    }
+    if (op.op === 'create') ui().setSelection([op.node.id])
+    scheduleRef.current()
+  }
+
+  const finishDrawing = (d: Extract<Drag, { kind: 'drawing' }>, commit: boolean) => {
+    toIdle()
+    if (!commit) {
+      store.clearPreview()
+      ui().setSelection([])
+      scheduleRef.current()
+      return
+    }
+    const op =
+      d.op ?? drawOp(services, d.tool, d.target, { ...d.origin, width: 0, height: 0 }, false)
+    if (op.op !== 'create') return
+    const id = op.node.id
+    store.setPreview([op])
+    ui().setSelection([id])
+    // Figma: back to the move tool after one layer, unless the tool is locked (Q; tldraw, Excalidraw).
+    if (!ui().toolLocked) ui().setTool('select')
+    // Excalidraw / tldraw: typing starts on the local layer at once, not after the server replies;
+    // the session saves the layer with its text as one undo step (an empty one is never added).
+    if (d.tool === 'text' && services.textEdit?.begin(id, { selectAll: true, create: op })) {
+      scheduleRef.current()
+      return
+    }
+    store.commitPending()
+    services.connection
+      .run('document.apply', { ops: [op], label: gestureLabel('Add', [op.node.name]) })
+      .then(() => {
+        store.settlePending()
+        // A text layer that wasn't on screen to type in yet goes into typing now.
+        if (d.tool === 'text') services.textEdit?.begin(id, { selectAll: true })
+      })
+      .catch((error: unknown) => {
+        store.clearPreview()
+        ui().setSelection([])
+        ui().toast({ level: 'error', message: describeFailure(error) })
+      })
+    scheduleRef.current()
+  }
+
+  // ---- image files dropped on the canvas ----
+  const onDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if ([...e.dataTransfer.types].includes('Files')) {
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+    }
+  }
+  const onDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const files = [...e.dataTransfer.files]
+    if (files.length === 0) return
+    e.preventDefault()
+    const p = screenPoint(e)
+    const hit = frameAt(p)
+    const frameId = hit?.body && lodRef.current.live.has(hit.id) ? hit.id : null
+    if (frameId) services.frames.flushAll()
+    void insertImages(services, files, world(p), frameId)
   }
 
   const capture = (el: Element, pointerId: number) => {
@@ -1033,7 +1182,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     mods.current = modsOf(e)
     viewportRef.current?.focus({ preventScroll: true })
     services.nudge.flush()
-    if (e.button === 1 || (e.button === 0 && space.current)) {
+    if (e.button === 1 || (e.button === 0 && (space.current || ui().tool === 'hand'))) {
       e.preventDefault()
       capture(e.currentTarget, e.pointerId)
       drag.current = { kind: 'panning', pointerId: e.pointerId, last: p }
@@ -1045,6 +1194,11 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     capture(e.currentTarget, e.pointerId)
     services.nudge.pointerActive = true
     const m = mods.current
+    const tool = ui().tool
+    if (tool !== 'select' && tool !== 'hand') {
+      startDrawing(e.pointerId, p, tool)
+      return
+    }
     const base = {
       kind: 'pressed' as const,
       pointerId: e.pointerId,
@@ -1135,6 +1289,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       drag.current = { ...d, last: p }
       return
     }
+    if (d.kind === 'drawing') {
+      updateDrawing(d, p)
+      return
+    }
     if (d.kind === 'pressed') {
       if (Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD) return
       hover.current = null
@@ -1156,13 +1314,26 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       scheduleRef.current()
       return
     }
+    if (d.kind === 'drawing') {
+      finishDrawing(d, true)
+      return
+    }
     finishGesture(!!(d.kind !== 'panning' && d.kind !== 'marquee'))
   }
 
   // Double-click goes one level deeper (FEEL.md §3).
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || space.current) return
-    const c = candidateAt(screenPoint(e), 'descend')
+    const p = screenPoint(e)
+    const c = candidateAt(p, 'descend')
+    // Double-click on text starts typing at that point (FEEL.md §3, PLAN 2f).
+    const id = c.id ?? ui().selectedId
+    const node = id ? get(id) : undefined
+    if (node?.type === 'text' && !editLocked(get, node.id)) {
+      ui().setSelection([node.id])
+      services.textEdit?.begin(node.id, { at: world(p) })
+      return
+    }
     if (c.id) ui().setSelection([c.id])
   }
 
@@ -1214,6 +1385,16 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onDoubleClick={onDoubleClick}
+      onFocus={(e) => {
+        if (e.target === e.currentTarget && lastTab.current > performance.now() - 300)
+          e.currentTarget.dataset.tabFocus = ''
+      }}
+      onBlur={(e) => {
+        if (e.target === e.currentTarget) delete e.currentTarget.dataset.tabFocus
+      }}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      data-tool={tool === 'select' ? undefined : tool}
       onPointerCancel={() => cancelRef.current()}
       onLostPointerCapture={() => cancelRef.current()}
       // Middle-click must pan, never start the browser's autoscroll.
@@ -1242,6 +1423,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         Scroll or hold Space and drag to pan; Ctrl+scroll to zoom.
       </p>
       <SelectionStatus />
+      <Toolbar />
     </div>
   )
 }

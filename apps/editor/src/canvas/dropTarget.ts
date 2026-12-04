@@ -209,8 +209,22 @@ export function slotIn(
     const child = store.get(id)
     return child && !dragged.has(id) && !child.hidden && child.position !== 'absolute'
   })
+  // Layout boxes, not what's on screen: offsetLeft/Top ignore transforms, so a sibling still
+  // sliding to its new place (the reflow animation) is measured where it will be. Measuring the
+  // moving box made the slot flip back and forth near a midpoint.
+  const frameId = store.doc.frameOf(containerId)
+  const renderer = frameId ? frames.renderer(frameId) : null
+  const parentEl = renderer?.element(containerId) ?? null
   const children: SlotChild[] = []
   for (const id of flow) {
+    const el = renderer?.element(id)
+    if (el && parentEl && el.offsetParent === parentEl) {
+      children.push({
+        id,
+        rect: { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight },
+      })
+      continue
+    }
     const m = measureNode(store, frames, id)
     if (!m) continue
     const o = toLocal(box, m.box.origin)

@@ -1,9 +1,9 @@
-import { isAutoLayout } from '@canvas/codec'
 import type { CanvasNode } from '@canvas/schema'
-import { Section, TextField } from '@canvas/ui'
+import { FieldsRow, ReadOnly, Section, TextField } from '@canvas/ui'
 import { useConnectionState, useServices, useUi } from '../../state/app.ts'
 import { typeName } from '../typeName.ts'
 import { editorFor, useSelectedNodes } from './edit.ts'
+import { ImageSection } from './image.tsx'
 import { EffectsSection, FillSection, StrokeSection } from './paints.tsx'
 import {
   AppearanceSection,
@@ -31,20 +31,22 @@ export function SelectionInspector() {
   const only = nodes.length === 1 ? (nodes[0] as CanvasNode) : null
   const types = new Set(nodes.map((n) => n.type))
   const frames = types.size === 1 && types.has('frame')
+  // Offline, values stay readable at full contrast and can't be edited (review 2f #7).
   return (
-    <>
+    <ReadOnly when={!online}>
       {only ? (
-        <Section title={typeName(only.type)}>
-          <TextField
-            label={`${typeName(only.type)} name`}
-            value={only.name}
-            disabled={!online}
-            onCommit={(name) => ed.commit(() => ({ set: { name } }), 'name').catch(ignore)}
-          />
-          {only.type === 'frame' && isAutoLayout(only) ? null : null}
+        <Section title={typeName(only.type)} collapsible={false}>
+          <FieldsRow columns={1}>
+            <TextField
+              label={`${typeName(only.type)} name`}
+              value={only.name}
+              disabled={!online}
+              onCommit={(name) => ed.commit(() => ({ set: { name } }), 'name').catch(ignore)}
+            />
+          </FieldsRow>
         </Section>
       ) : (
-        <Section title={`${nodes.length} layers selected`}>
+        <Section title={`${nodes.length} layers selected`} collapsible={false}>
           <p className="visually-hidden">Changes here apply to every selected layer.</p>
         </Section>
       )}
@@ -56,7 +58,8 @@ export function SelectionInspector() {
       {types.has('text') ? null : <StrokeSection {...p} />}
       <EffectsSection {...p} />
       <TextSection {...p} />
+      <ImageSection {...p} />
       <LayerSection {...p} />
-    </>
+    </ReadOnly>
   )
 }
