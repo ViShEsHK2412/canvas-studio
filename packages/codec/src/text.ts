@@ -17,6 +17,11 @@
  */
 import type { FeatureTag, FontFeatures, ParagraphStyle } from '@canvas/schema'
 
+// TODO(P6 export, research 21 §1.5 / §2.3): HTML export renders lists as nested <ul>/<ol> (port
+// open-pencil dom-css `blockContent`) and links as <a href target="_blank" rel="noopener
+// noreferrer"> (no target for mailto:), re-validating each href with the LinkUrl allow-list,
+// plus a canvas-vs-export pixel test. There is no export path yet; the canvas draws spans.
+
 type Css = Record<string, string>
 
 // ---- OpenType features ----

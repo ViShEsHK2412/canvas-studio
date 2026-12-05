@@ -16,6 +16,8 @@ import {
   $getSelection,
   $isElementNode,
   $isRangeSelection,
+  $setSelection,
+  type BaseSelection,
   COMMAND_PRIORITY_HIGH,
   createEditor,
   DRAGOVER_COMMAND,
@@ -42,17 +44,22 @@ import {
   $hasRange,
   $patchSelection,
   $readLines,
+  $selectionLink,
   $selectionStyles,
+  $selectLinkAtCaret,
   $setCaretStyle,
   $writeLines,
+  registerLinkEdges,
   registerRunStyles,
 } from './lexical.ts'
+import { linkFromInput } from './links.ts'
 import {
   type BaseStyle,
   type FormatKind,
   foldRuns,
   formatPatch,
   fromLines,
+  linkPatch,
   nameFromText,
   normalText,
   patchStyle,
@@ -129,6 +136,37 @@ export interface TextRange {
   styles: readonly (RunStyle | null)[]
 }
 
+/** The link popover's target: the selected characters of the text being typed. */
+export interface LinkTarget {
+  id: string
+  /** The selection's box in the editor window (client px), for placing the popover. */
+  rect: { left: number; top: number; width: number; height: number }
+  /** Their link (null = none, or several different ones). */
+  url: string | null
+}
+
+/**
+ * The selection's box inside a frame, mapped to the editor window: frames are iframes scaled by
+ * the canvas zoom, so iframe client px times the iframe's on-screen scale, plus its offset.
+ */
+function selectionRect(el: HTMLElement): LinkTarget['rect'] | null {
+  const doc = el.ownerDocument
+  const sel = doc.getSelection()
+  if (!sel || sel.rangeCount === 0) return null
+  const r = sel.getRangeAt(0).getBoundingClientRect()
+  const iframe = doc.defaultView?.frameElement as HTMLIFrameElement | null
+  if (!iframe) return { left: r.left, top: r.top, width: r.width, height: r.height }
+  const f = iframe.getBoundingClientRect()
+  const sx = f.width / (iframe.clientWidth || f.width || 1)
+  const sy = f.height / (iframe.clientHeight || f.height || 1)
+  return {
+    left: f.left + r.left * sx,
+    top: f.top + r.top * sy,
+    width: r.width * sx,
+    height: r.height * sy,
+  }
+}
+
 /**
  * Figma text shortcuts while typing: Ctrl+B bold, Ctrl+I italic, Ctrl+U underline, Ctrl+Shift+X
  * strikethrough (research 02 §8). Matched on `code`, so they work in any keyboard layout.
@@ -189,6 +227,9 @@ export class TextEditing {
   private endedName = ''
   private readonly listeners = new Set<() => void>()
   private rangeSnapshot: TextRange | null = null
+  private linkSnapshot: LinkTarget | null = null
+  /** The selection the link popover applies to (focus is in the popover meanwhile). */
+  private linkSelection: BaseSelection | null = null
 
   constructor(services: Services) {
     this.services = services
@@ -297,6 +338,78 @@ export class TextEditing {
     const weights = familyWeights(font.family)
     this.style((s) => runPatch(key, s, font, weights))
     this.updateRange()
+  }
+
+  /** The open link popover (Ctrl+K while typing), or null. */
+  get linkTarget(): LinkTarget | null {
+    return this.linkSnapshot
+  }
+
+  /**
+   * Ctrl+K while typing (open-pencil keyboard.ts `KeyK: addLink`): open the link popover for the
+   * selected characters. A caret inside a link selects the whole link first; a caret elsewhere
+   * has nothing to link, so nothing opens.
+   */
+  private openLink(): void {
+    const session = this.session
+    if (!session) return
+    const { editor } = session
+    let url: string | null | 'mixed' = null
+    let saved: BaseSelection | null = null
+    editor.update(
+      () => {
+        const found = $selectLinkAtCaret()
+        if (!$hasRange()) return
+        url = found ?? $selectionLink()
+        saved = $getSelection()?.clone() ?? null
+      },
+      { discrete: true },
+    )
+    if (!saved) return
+    const rect = selectionRect(session.el)
+    if (!rect) return
+    this.linkSelection = saved
+    this.linkSnapshot = { id: session.id, rect, url: url === 'mixed' ? null : url }
+    for (const l of this.listeners) l()
+  }
+
+  /** Close the link popover; focus and the selection go back to the text. */
+  closeLink(): void {
+    if (!this.linkSnapshot) return
+    this.linkSnapshot = null
+    for (const l of this.listeners) l()
+    const session = this.session
+    const saved = this.linkSelection
+    this.linkSelection = null
+    if (!session) return
+    this.refocus()
+    if (saved)
+      session.editor.update(() => $setSelection(saved.clone()), {
+        discrete: true,
+        tag: HISTORY_MERGE_TAG,
+      })
+  }
+
+  /**
+   * Set (or, with null, remove) the link of the characters the popover was opened for, inside the
+   * typing session (its one undo step). A new link underlines its range where it isn't already.
+   */
+  setLink(url: string | null): void {
+    const session = this.session
+    const saved = this.linkSelection
+    if (!session || !saved) return
+    const base = baseStyleOf(this.services.store.get(session.id))
+    session.editor.update(
+      () => {
+        $setSelection(saved.clone())
+        $patchSelection(linkPatch(url), base)
+        // Styling split the text nodes; the selection was moved onto the pieces.
+        this.linkSelection = $getSelection()?.clone() ?? null
+      },
+      { discrete: true },
+    )
+    if (this.linkSnapshot) this.linkSnapshot = { ...this.linkSnapshot, url }
+    for (const l of this.listeners) l()
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -470,6 +583,7 @@ export class TextEditing {
       // Break 2f M2: typing stops at the schema's limit, so the save is never refused for it.
       registerMaxLength(editor, MAX_CHARS, full),
       registerRunStyles(editor, () => store.get(id)?.font),
+      registerLinkEdges(editor),
       // Enter starts a paragraph (characters hold '\n'; Figma paragraph spacing goes between them).
       // Plain text would insert a <br>; Shift+Enter is a new paragraph too (no soft breaks yet).
       editor.registerCommand(INSERT_PARAGRAPH_COMMAND, paragraph, COMMAND_PRIORITY_HIGH),
@@ -487,6 +601,13 @@ export class TextEditing {
             return true
           }
           if (!(event.ctrlKey || event.metaKey) || event.altKey) return false
+          // Ctrl+K adds a link while typing. Outside typing it stays the command palette
+          // (shortcuts.ts): the frame's iframe has the key first, and never passes it on.
+          if (event.code === 'KeyK' && !event.shiftKey) {
+            event.preventDefault()
+            queueMicrotask(() => this.openLink())
+            return true
+          }
           const kind = FORMAT_KEYS[event.shiftKey ? `Shift+${event.code}` : event.code]
           if (!kind) return false
           event.preventDefault()
@@ -503,7 +624,15 @@ export class TextEditing {
           const data =
             (event as ClipboardEvent).clipboardData ?? (event as InputEvent).dataTransfer ?? null
           event.preventDefault()
-          insert(sanitizePaste(data?.getData('text/plain') ?? ''))
+          const text = sanitizePaste(data?.getData('text/plain') ?? '')
+          // A link pasted over selected characters links them instead of replacing them
+          // (research 21 §2.1 [verify]): one line that the link field would accept.
+          const url = !text.includes('\n') && $hasRange() ? linkFromInput(text) : undefined
+          if (url) {
+            $patchSelection(linkPatch(url), baseStyleOf(this.services.store.get(id)))
+            return true
+          }
+          insert(text)
           return true
         },
         COMMAND_PRIORITY_HIGH,
@@ -802,6 +931,10 @@ export class TextEditing {
     session.dispose()
     session.detach()
     session.editor.setRootElement(null)
+    const hadLink = this.linkSnapshot !== null
+    this.linkSnapshot = null
+    this.linkSelection = null
+    if (hadLink) for (const l of this.listeners) l()
     this.updateRange()
     // Give keyboard focus back to the canvas if it is still inside the frame.
     if (session.el.ownerDocument.hasFocus()) session.restoreFocus?.focus({ preventScroll: true })

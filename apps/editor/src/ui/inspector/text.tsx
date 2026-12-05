@@ -48,11 +48,14 @@ import {
   numberStyleOf,
   withFeatures,
 } from '../../text/features.ts'
+import { EMPTY_TEXT, linkPatch, styleRange, stylesInRange } from '../../text/runs.ts'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
 import { FontPicker } from './fontPicker.tsx'
 import { primaryFamily, useLocalFonts, weightsOf } from './fonts.ts'
 import s from './inspector.module.css'
+import { LinkField } from './linkPopover.tsx'
+import { useTextRange } from './textStyle.ts'
 
 const ignore = () => {}
 
@@ -193,6 +196,7 @@ export function TextSection(p: SectionProps) {
   const [tab, setTab] = useState<Tab>('basics')
   const moreRef = useRef<HTMLButtonElement>(null)
   const fonts = useLocalFonts()
+  const range = useTextRange(services.textEdit)
   if (!p.nodes.every((n) => n.type === 'text')) return null
   const font = (n: CanvasNode): Font => n.font ?? {}
   const setFont =
@@ -221,6 +225,33 @@ export function TextSection(p: SectionProps) {
   const italic = shared(p.nodes, (n) => font(n).italic ?? false)
   const trim = shared(p.nodes, (n) => font(n).trim ?? false)
   const setFamily = (v: string) => setFont((f) => put(f, 'family', v || undefined))
+
+  // Link (research 21 §2.4): one text layer, or the selected characters while typing in it
+  // (open-pencil LinkField: "of the whole text when none are selected").
+  const layerIds = new Set(p.nodes.map((n) => n.id))
+  const only = layerIds.size === 1 ? p.nodes[0] : undefined
+  const typing = only && range?.id === only.id ? range : null
+  const showLink = !!only && (!typing || typing.selected)
+  const links = new Set(
+    (typing
+      ? typing.styles
+      : stylesInRange(only?.text ?? EMPTY_TEXT, 0, only?.text?.characters.length ?? 0)
+    ).map((st) => st?.link ?? null),
+  )
+  const link = links.size === 1 ? ([...links][0] ?? null) : null
+  const setLink = (url: string | null) => {
+    if (typing) {
+      services.textEdit.style(linkPatch(url))
+      return
+    }
+    void p.ed
+      .commit((n) => {
+        const text = n.text
+        if (!text) return null
+        return { set: { text: styleRange(text, 0, text.characters.length, linkPatch(url)) } }
+      }, 'link')
+      .catch(ignore)
+  }
 
   return (
     // open-pencil TypographySection (research 14 §5): "Typography", so a text layer's panel doesn't
@@ -424,6 +455,11 @@ export function TextSection(p: SectionProps) {
                   />
                 </Captioned>
               </FieldsRow>
+              {showLink ? (
+                <FieldGroup caption="Link">
+                  <LinkField url={link} disabled={p.disabled} onChange={setLink} />
+                </FieldGroup>
+              ) : null}
               <div>
                 <Checkbox
                   label="Italic"

@@ -12,9 +12,11 @@ import {
   $isRangeSelection,
   $isTextNode,
   $setState,
+  COMMAND_PRIORITY_LOW,
   createState,
   type LexicalEditor,
   type LexicalNode,
+  SELECTION_CHANGE_COMMAND,
   TextNode,
 } from 'lexical'
 import { type BaseStyle, type Line, patchStyle, type RunStyle, type StylePatch } from './runs.ts'
@@ -199,4 +201,64 @@ export function $patchSelection(
     return
   }
   $forEachSelectedTextNode(apply)
+}
+
+// ---- links (research 21 §2.4) ----
+
+const linkOf = (node: LexicalNode | null | undefined): string | undefined =>
+  $isTextNode(node) ? $getState(node, runStyleState)?.link : undefined
+
+/**
+ * Ctrl+K with the caret inside a link selects the whole link (its neighbouring text nodes with the
+ * same link, which differ only in other styles). Returns that link, or undefined.
+ */
+export function $selectLinkAtCaret(): string | undefined {
+  const selection = $getSelection()
+  if (!$isRangeSelection(selection) || !selection.isCollapsed()) return undefined
+  const node = selection.anchor.getNode()
+  const url = linkOf(node)
+  if (!url || !$isTextNode(node)) return undefined
+  let first: TextNode = node
+  let last: TextNode = node
+  for (let n = node.getPreviousSibling(); n && linkOf(n) === url; n = n.getPreviousSibling())
+    first = n as TextNode
+  for (let n = node.getNextSibling(); n && linkOf(n) === url; n = n.getNextSibling())
+    last = n as TextNode
+  selection.setTextNodeRange(first, 0, last, last.getTextContentSize())
+  return url
+}
+
+/** The one link over the selected characters: a URL, null for none, 'mixed' when they differ. */
+export function $selectionLink(): string | null | 'mixed' {
+  const links = new Set($selectionStyles().map((s) => s?.link ?? null))
+  return links.size === 1 ? ([...links][0] ?? null) : 'mixed'
+}
+
+/**
+ * Typing at either end of a link doesn't extend it (common editor convention, research 21 §2.1
+ * [verify]): a caret at a link's edge gets the link's style without the link, and without the
+ * underline the link added, as its caret style, so Lexical starts a new text node there.
+ */
+export function registerLinkEdges(editor: LexicalEditor): () => void {
+  return editor.registerCommand(
+    SELECTION_CHANGE_COMMAND,
+    () => {
+      const selection = $getSelection()
+      if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false
+      const node = selection.anchor.getNode()
+      const style = $isTextNode(node) ? $getState(node, runStyleState) : null
+      if (!$isTextNode(node) || !style?.link) return false
+      const offset = selection.anchor.offset
+      const atEnd =
+        offset >= node.getTextContentSize() && linkOf(node.getNextSibling()) !== style.link
+      const atStart = offset === 0 && linkOf(node.getPreviousSibling()) !== style.link
+      if (!atEnd && !atStart) return false
+      const rest: Record<string, unknown> = { ...style }
+      delete rest.link
+      if (rest.decoration === 'underline') delete rest.decoration
+      $setCaretStyle(editor, Object.keys(rest).length ? (rest as RunStyle) : null)
+      return false
+    },
+    COMMAND_PRIORITY_LOW,
+  )
 }
