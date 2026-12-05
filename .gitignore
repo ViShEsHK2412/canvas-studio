@@ -15,3 +15,4 @@ Thumbs.db
 .claude/settings.local.json
 sandbox/
 *.tsbuildinfo
+.claude/worktrees/
