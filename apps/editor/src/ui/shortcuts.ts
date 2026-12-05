@@ -42,6 +42,7 @@ import {
   type KeyEventLike,
   parseChord,
 } from './keys.ts'
+import { useLayerSearch } from './layers/search.ts'
 import { TEXT_KEY_COMMANDS } from './textKeys.ts'
 import { hasTextSelected, TEXT_TOGGLES_READY, toggleSelectedText } from './textToggles.ts'
 
@@ -830,10 +831,21 @@ export const COMMANDS: readonly Command[] = [
 
   // Help
   {
+    id: 'findLayers',
+    label: 'Find layers',
+    group: 'Help',
+    keys: ['Mod+KeyF'],
+    // Figma find / Penpot layers search: opens the search bar in the layers panel.
+    scope: 'anywhere',
+    repeat: false,
+    keywords: 'search filter layer name',
+    run: () => useLayerSearch.getState().show(),
+  },
+  {
     id: 'palette',
     label: 'Search commands and layers',
     group: 'Help',
-    keys: ['Mod+KeyK', 'Mod+Slash', 'Mod+KeyF'],
+    keys: ['Mod+KeyK', 'Mod+Slash'],
     // Figma Actions (Ctrl+K / Ctrl+/), doop CommandPalette.
     scope: 'anywhere',
     repeat: false,

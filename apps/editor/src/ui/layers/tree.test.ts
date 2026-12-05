@@ -11,6 +11,7 @@ import {
   type LayerRow,
   rangeIds,
   reuseRows,
+  searchTree,
 } from './tree.ts'
 
 type Spec = { id: string; type?: NodeType; hidden?: boolean; children?: Spec[] }
@@ -289,5 +290,27 @@ describe('indentOf', () => {
     expect(indentOf(8)).toBe(128)
     expect(indentOf(9)).toBe(132)
     expect(indentOf(30)).toBe(indentOf(16))
+  })
+})
+
+describe('searchTree (layer search)', () => {
+  const none = new Set<never>()
+  it('keeps matches and their ancestors, open, topmost first', () => {
+    const result = searchTree(get, 'p', 'T1', none)
+    expect(ids(result.rows)).toEqual(['f2', 't1'])
+    expect(result.matches).toEqual(['t1'])
+    expect(result.rows[0]).toMatchObject({ context: true, expanded: true })
+    expect(result.rows[1]).toMatchObject({ match: [0, 2] })
+  })
+  it('a match with no matching children stays closed', () => {
+    const result = searchTree(get, 'p', 'f2', none)
+    expect(ids(result.rows)).toEqual(['f2'])
+    expect(result.rows[0]?.expanded).toBe(false)
+  })
+  it('filters by type, alone or with text', () => {
+    expect(searchTree(get, 'p', '', new Set(['rect'])).matches).toEqual(['r1'])
+    expect(searchTree(get, 'p', 'f', new Set(['frame'])).matches).toEqual(['f3', 'f2', 'f1'])
+    expect(searchTree(get, 'p', 'zzz', none).rows).toEqual([])
+    expect(searchTree(get, 'p', '  ', none).rows).toEqual([])
   })
 })

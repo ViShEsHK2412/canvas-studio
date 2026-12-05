@@ -15,6 +15,7 @@ import {
   LockOpen,
   Plus,
   Rows3,
+  Search,
   Square,
   Type,
 } from 'lucide-react'
@@ -42,7 +43,9 @@ import { useConnectionState, useNode, useRun, useServices, useUi } from '../../s
 import { announce } from '../announce.tsx'
 import { SelectionContextMenu } from '../ContextMenu.tsx'
 import { useRenameRequest } from '../figmaKeys.ts'
+import { Highlighted, LayerSearchBar } from './LayerSearch.tsx'
 import s from './layers.module.css'
+import { revealOnCanvas, searching, useLayerSearch } from './search.ts'
 import {
   ancestorsBelowPage,
   type DropIndicator,
@@ -57,7 +60,7 @@ import {
   ROW_HEIGHT,
   rangeIds,
 } from './tree.ts'
-import { useLayerRows } from './useLayerRows.ts'
+import { useLayerRows, useSearchRows } from './useLayerRows.ts'
 
 /** Rows rendered above and below the viewport. */
 const OVERSCAN = 8
@@ -88,21 +91,36 @@ export function LayersPanel({ pageId }: { pageId: string | null }) {
   const services = useServices()
   const busy = useUi((u) => u.busy)
   const online = useConnectionState().kind === 'open'
+  const searchOpen = useLayerSearch((x) => x.open)
   return (
     <div className={s.layers}>
       <Section
         title="Layers"
         actions={
-          <IconButton
-            label="New frame"
-            shortcut="F"
-            size="small"
-            disabled={!online || !pageId || busy !== null}
-            aria-busy={busy === 'frame.create' || undefined}
-            onClick={() => createFrame(services, pageId)}
-          >
-            <Plus size={14} aria-hidden />
-          </IconButton>
+          <>
+            {/* Penpot layers `toggle-search`; Ctrl+F opens it too (Figma find). */}
+            <IconButton
+              label="Search layers"
+              shortcut="Ctrl+F"
+              size="small"
+              aria-pressed={searchOpen}
+              onClick={() =>
+                searchOpen ? useLayerSearch.getState().close() : useLayerSearch.getState().show()
+              }
+            >
+              <Search size={14} aria-hidden />
+            </IconButton>
+            <IconButton
+              label="New frame"
+              shortcut="F"
+              size="small"
+              disabled={!online || !pageId || busy !== null}
+              aria-busy={busy === 'frame.create' || undefined}
+              onClick={() => createFrame(services, pageId)}
+            >
+              <Plus size={14} aria-hidden />
+            </IconButton>
+          </>
         }
       >
         <LayerTree pageId={pageId} />
@@ -154,7 +172,15 @@ function LayerTree({ pageId }: { pageId: string | null }) {
   const selection = useUi((u) => u.selection)
   const setSelection = useUi((u) => u.setSelection)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const rows = useLayerRows(pageId, expanded)
+  const treeRows = useLayerRows(pageId, expanded)
+  const search = useLayerSearch()
+  const isSearching = searching(search)
+  const found = useSearchRows(pageId, isSearching ? search : null)
+  // While searching, the rows are the matches with their ancestors (tree.ts searchTree); the
+  // user's own open/closed state comes back when the search is cleared.
+  const rows = found ? found.rows : treeRows
+  const searchingRef = useRef(isSearching)
+  searchingRef.current = isSearching
   const [focusId, setFocusId] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -557,6 +583,8 @@ function LayerTree({ pageId }: { pageId: string | null }) {
       drag.lastX = ev.clientX
       drag.lastY = ev.clientY
       if (!drag.active) {
+        // No reordering while searching: the rows aren't the whole tree (Penpot `:is-sortable`).
+        if (searchingRef.current) return
         if (Math.hypot(ev.clientX - drag.startX, ev.clientY - drag.startY) < DRAG_THRESHOLD) return
         const current = useUi.getState().selection
         const carried = current.includes(drag.id) ? current : [drag.id]
@@ -702,8 +730,33 @@ function LayerTree({ pageId }: { pageId: string | null }) {
 
   if (!pageId) return <p className={s.hint}>No page selected.</p>
 
+  const matches = found?.matches ?? []
+  const currentMatch = isSearching ? matches[Math.min(search.current, matches.length - 1)] : null
+  /** Excalidraw SearchMenu: go to a match — select it, show its row, bring it on screen. */
+  const goToMatch = (index: number) => {
+    const id = matches[index]
+    if (!id) return
+    search.setCurrent(index)
+    selectOwn([id])
+    const at = rows.findIndex((r) => r.id === id)
+    if (at !== -1) scrollToIndex(at)
+    revealOnCanvas(services, id)
+  }
+
   return (
     <>
+      {search.open ? (
+        <LayerSearchBar
+          matches={matches}
+          onGo={goToMatch}
+          onLeave={() =>
+            viewportRef.current
+              ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+              ?.focus({ preventScroll: true })
+          }
+        />
+      ) : null}
+      {isSearching && rows.length === 0 ? <p className={s.hint}>No layers match.</p> : null}
       <SelectionContextMenu where="layers">
         <div
           ref={viewportRef}
@@ -742,9 +795,12 @@ function LayerTree({ pageId }: { pageId: string | null }) {
                   tabbable={row.id === tabId}
                   renaming={row.id === renamingId}
                   dropInside={indicator?.kind === 'inside' && indicator.rowIndex === i}
+                  current={row.id === currentMatch}
                   onPointerDown={onRowPointerDown}
                   onFocusRow={setFocusId}
-                  onToggleOpen={(id) => setOpen(id, !row.expanded)}
+                  onToggleOpen={(id) => {
+                    if (!isSearching) setOpen(id, !row.expanded)
+                  }}
                   onStartRename={startRename}
                   onFinishRename={finishRename}
                   onToggleProp={toggleProp}
@@ -808,6 +864,7 @@ function LayerRowView({
   tabbable,
   renaming,
   dropInside,
+  current,
   onPointerDown,
   onFocusRow,
   onToggleOpen,
@@ -827,6 +884,8 @@ function LayerRowView({
   tabbable: boolean
   renaming: boolean
   dropInside: boolean
+  /** The current layer-search match. */
+  current: boolean
   onPointerDown: (e: ReactPointerEvent<HTMLDivElement>, row: LayerRow) => void
   onFocusRow: (id: string) => void
   onToggleOpen: (id: string) => void
@@ -866,6 +925,8 @@ function LayerRowView({
       data-dragged={dragged || undefined}
       data-dim={hidden || row.hiddenAbove || undefined}
       data-drop={dropInside || undefined}
+      data-context={row.context || undefined}
+      data-current={current || undefined}
       data-top={row.depth === 0 || undefined}
       data-layer-id={row.id}
       style={{ top, paddingLeft: ROW_PAD + indentOf(row.depth) }}
@@ -906,7 +967,7 @@ function LayerRowView({
         />
       ) : (
         <span className={s.name} title={node.name} dir="auto">
-          {node.name}
+          {row.match ? <Highlighted name={node.name} match={row.match} /> : node.name}
         </span>
       )}
       <span className={s.tools}>

@@ -32,6 +32,10 @@ export interface LayerRow {
   /** An ancestor (below the page) is hidden / locked. */
   hiddenAbove: boolean
   lockedAbove: boolean
+  /** Layer search: the matched part of the name [start, end), or absent. */
+  match?: readonly [number, number]
+  /** Layer search: shown only as the parent of a match (dimmed). */
+  context?: boolean
 }
 
 interface Cursor {
@@ -92,8 +96,69 @@ export function flattenTree(
   return out
 }
 
+/** Node types the search filter offers (Penpot layers filter; our types). */
+export const SEARCH_TYPES = ['frame', 'rect', 'ellipse', 'text', 'image'] as const
+export type SearchType = (typeof SEARCH_TYPES)[number]
+
+export interface SearchResult {
+  rows: LayerRow[]
+  /** Matching layers in display order (topmost first). */
+  matches: string[]
+}
+
+/**
+ * Layer search (research 20 §4; Penpot layers search, Excalidraw SearchMenu): layers on the page
+ * whose name contains `query` (any case) and whose type is in `types` (all when empty), shown with
+ * their ancestors as context, every ancestor open. Hidden layers are searched too.
+ */
+export function searchTree(
+  get: Lookup,
+  pageId: string | null,
+  query: string,
+  types: ReadonlySet<SearchType>,
+): SearchResult {
+  const page = pageId ? get(pageId) : undefined
+  const needle = query.trim().toLowerCase()
+  if (!page || (!needle && types.size === 0)) return { rows: [], matches: [] }
+  const hits = new Map<string, readonly [number, number] | undefined>()
+  const keep = new Set<string>()
+  const open = new Set<string>()
+  const stack: string[] = [...page.children]
+  while (stack.length > 0) {
+    const id = stack.pop() as string
+    const node = get(id)
+    if (!node) continue
+    stack.push(...node.children)
+    if (types.size > 0 && !types.has(node.type as SearchType)) continue
+    const at = needle ? node.name.toLowerCase().indexOf(needle) : 0
+    if (at < 0) continue
+    hits.set(id, needle ? [at, at + needle.length] : undefined)
+    keep.add(id)
+    // Every ancestor below the page stays, open, as context.
+    let cur = node.parentId ? get(node.parentId) : undefined
+    while (cur && cur.id !== page.id && !open.has(cur.id)) {
+      open.add(cur.id)
+      keep.add(cur.id)
+      cur = cur.parentId ? get(cur.parentId) : undefined
+    }
+  }
+  const rows = flattenTree(get, pageId, open)
+    .filter((r) => keep.has(r.id))
+    .map((r) => {
+      const range = hits.get(r.id)
+      const row: LayerRow = { ...r }
+      if (range) row.match = range
+      if (!hits.has(r.id)) row.context = true
+      return row
+    })
+  return { rows, matches: rows.filter((r) => hits.has(r.id)).map((r) => r.id) }
+}
+
 function sameRow(a: LayerRow, b: LayerRow): boolean {
   return (
+    a.match?.[0] === b.match?.[0] &&
+    a.match?.[1] === b.match?.[1] &&
+    a.context === b.context &&
     a.id === b.id &&
     a.depth === b.depth &&
     a.parentId === b.parentId &&
