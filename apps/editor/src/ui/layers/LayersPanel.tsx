@@ -41,6 +41,7 @@ import {
 import { useConnectionState, useNode, useRun, useServices, useUi } from '../../state/app.ts'
 import { announce } from '../announce.tsx'
 import { SelectionContextMenu } from '../ContextMenu.tsx'
+import { useRenameRequest } from '../figmaKeys.ts'
 import s from './layers.module.css'
 import {
   ancestorsBelowPage,
@@ -246,6 +247,16 @@ function LayerTree({ pageId }: { pageId: string | null }) {
 
   // A drag in progress is abandoned if the tree unmounts.
   useEffect(() => () => dragRef.current?.cleanup(), [])
+
+  // Ctrl+R (Figma Rename, ui/figmaKeys.ts): rename the layer once its row exists (the canvas
+  // selection effect above opens its ancestors first).
+  const renameRequest = useRenameRequest((r) => r.id)
+  useEffect(() => {
+    if (!renameRequest || !indexOf.has(renameRequest)) return
+    useRenameRequest.getState().request(null)
+    scrollRowIntoView(viewportRef.current, indexOf.get(renameRequest) as number)
+    startRename(renameRequest)
+  })
 
   const selectOwn = (ids: readonly string[]) => {
     ownSelectionRef.current = [...new Set(ids)]

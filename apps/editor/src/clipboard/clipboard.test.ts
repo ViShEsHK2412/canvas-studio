@@ -122,7 +122,7 @@ describe('command registry', () => {
     expect(key('KeyZ', { ctrlKey: true, shiftKey: true })).toBe('redo')
     expect(key('KeyC', { ctrlKey: true, altKey: true })).toBe('copyProperties')
     expect(key('KeyX', { ctrlKey: true, altKey: true })).toBeNull()
-    expect(key('KeyR', { ctrlKey: true })).toBeNull() // Ctrl+R stays the browser's reload
+    expect(key('KeyR', { ctrlKey: true })).toBe('rename') // Figma; reload only with nothing selected
     const input = { tagName: 'INPUT', type: 'text' } as unknown as EventTarget
     expect(key('KeyV', { ctrlKey: true, target: input })).toBeNull()
     expect(key('KeyT', { target: input })).toBeNull()

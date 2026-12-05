@@ -1,6 +1,7 @@
 import type { CanvasNode } from '@canvas/schema'
 import { describe, expect, it } from 'vitest'
-import { sizeKeyDelta, sizeStepChange, stepSize } from './fontSize.ts'
+import { sizeKeyDelta, stepSize } from './fontSize.ts'
+import { textKeyChange } from './textSteps.ts'
 
 const key = (code: string, mods: { shift?: boolean; alt?: boolean; ctrl?: boolean } = {}) => ({
   code,
@@ -11,10 +12,10 @@ const key = (code: string, mods: { shift?: boolean; alt?: boolean; ctrl?: boolea
 })
 
 describe('font size keys', () => {
-  it('Ctrl+Shift+> / < everywhere, Alt = 10', () => {
+  it('Ctrl+Shift+> / < everywhere; Ctrl+Alt is font weight, not size', () => {
     expect(sizeKeyDelta(key('Period', { shift: true }), false)).toBe(1)
     expect(sizeKeyDelta(key('Comma', { shift: true }), false)).toBe(-1)
-    expect(sizeKeyDelta(key('Period', { shift: true, alt: true }), false)).toBe(10)
+    expect(sizeKeyDelta(key('Period', { shift: true, alt: true }), false)).toBe(0)
   })
   it('Ctrl+= / Ctrl+- only while typing (otherwise they zoom)', () => {
     expect(sizeKeyDelta(key('Equal'), false)).toBe(0)
@@ -42,13 +43,18 @@ describe('font size keys', () => {
         ],
       },
     } as unknown as CanvasNode
-    const change = sizeStepChange(node, 2)
+    const change = textKeyChange(node, { kind: 'size', delta: 2 })
     expect(change?.set.font).toEqual({ size: 14 })
     expect(change?.set.text?.runs[0]?.style.size).toBe(26)
     expect(change?.set.text?.runs[1]?.style).toEqual({ weight: 700 })
-    expect(sizeStepChange({ ...node, type: 'rect' } as CanvasNode, 1)).toBeNull()
     expect(
-      sizeStepChange({ ...node, font: { size: 1 }, text: undefined } as CanvasNode, -1),
+      textKeyChange({ ...node, type: 'rect' } as CanvasNode, { kind: 'size', delta: 1 }),
+    ).toBeNull()
+    expect(
+      textKeyChange({ ...node, font: { size: 1 }, text: undefined } as CanvasNode, {
+        kind: 'size',
+        delta: -1,
+      }),
     ).toBeNull()
   })
 })

@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { cameraActions } from '../canvas/cameraActions.ts'
 import { reorderOps } from '../canvas/dropTarget.ts'
-import { editLocked, firstChild, parentOf, sibling } from '../canvas/selection.ts'
+import { editLocked, parentOf, sibling } from '../canvas/selection.ts'
 import { editable } from '../canvas/structure.ts'
 import { duplicateSelection, placeImages, requestPlainPaste } from '../clipboard/clipboard.ts'
 import {
@@ -20,8 +20,20 @@ import {
 } from '../state/actions.ts'
 import { type Services, type Tool, useServices, useUi } from '../state/app.ts'
 import { announce } from './announce.tsx'
+import {
+  childrenOf,
+  focusPanel,
+  panBy,
+  removePaints,
+  selectInverse,
+  setOpacityDigit,
+  stepFrame,
+  stepPage,
+  swapFillStroke,
+  useRenameRequest,
+} from './figmaKeys.ts'
 import { ALIGN_NAMES, DISTRIBUTE_NAMES, runAlign, runDistribute } from './inspector/align.ts'
-import { shiftA } from './inspector/autoLayout.ts'
+import { removeAutoLayout, shiftA } from './inspector/autoLayout.ts'
 import {
   chordMatches,
   inCanvas,
@@ -30,12 +42,8 @@ import {
   type KeyEventLike,
   parseChord,
 } from './keys.ts'
-import {
-  hasTextSelected,
-  stepSelectedTextSize,
-  TEXT_TOGGLES_READY,
-  toggleSelectedText,
-} from './textToggles.ts'
+import { TEXT_KEY_COMMANDS } from './textKeys.ts'
+import { hasTextSelected, TEXT_TOGGLES_READY, toggleSelectedText } from './textToggles.ts'
 
 export { isShortcutSurface, isTypingTarget }
 
@@ -145,7 +153,7 @@ export const COMMANDS: readonly Command[] = [
     id: 'tool.frame',
     label: 'Frame',
     group: 'Tools',
-    keys: ['KeyF'],
+    keys: ['KeyF', 'KeyA'],
     scope: 'surface',
     repeat: false,
     run: tool('frame'),
@@ -390,30 +398,9 @@ export const COMMANDS: readonly Command[] = [
         hasTextSelected(services) ? toggleSelectedText(services, kind) : false,
     }),
   ),
-  // Figma / Excalidraw font size keys on selected text layers; Alt = 10. While typing, the text
-  // editor handles these and Ctrl+= / Ctrl+- itself (text/fontSize.ts).
-  ...(
-    [
-      ['up', 'Increase font size', 'Mod+Shift+Period', 'Mod+Alt+Shift+Period', 1],
-      ['down', 'Decrease font size', 'Mod+Shift+Comma', 'Mod+Alt+Shift+Comma', -1],
-    ] as const
-  ).flatMap(([dir, label, chord, bigChord, sign]): Command[] =>
-    (
-      [
-        [`text.size.${dir}`, label, chord, sign],
-        [`text.size.${dir}10`, `${label} by 10`, bigChord, sign * 10],
-      ] as const
-    ).map(([id, text, keys, delta]) => ({
-      id,
-      label: text,
-      group: 'Edit',
-      keys: [keys],
-      scope: 'anywhere',
-      keywords: 'text type bigger smaller larger grow shrink',
-      when: hasTextSelected,
-      run: ({ services }) => stepSelectedTextSize(services, delta),
-    })),
-  ),
+  // Figma text keys on selected text layers (size, weight, line height, letter spacing, align).
+  // While typing, the text editor handles the same keys itself (text/textEdit.ts).
+  ...TEXT_KEY_COMMANDS,
 
   {
     id: 'copyProperties',
@@ -454,8 +441,9 @@ export const COMMANDS: readonly Command[] = [
     id: 'bringToFront',
     label: 'Bring to front',
     group: 'Arrange',
-    keys: ['Mod+Alt+BracketRight'],
-    scope: 'anywhere',
+    // Figma: ] (current) and Ctrl+Shift+] (older Windows lists); Ctrl+Alt+] kept.
+    keys: ['BracketRight', 'Mod+Shift+BracketRight', 'Mod+Alt+BracketRight'],
+    scope: 'surface',
     keywords: 'z-order layer top',
     when: hasEditable,
     run: ({ services }) => zOrder(services, 'front'),
@@ -474,8 +462,8 @@ export const COMMANDS: readonly Command[] = [
     id: 'sendToBack',
     label: 'Send to back',
     group: 'Arrange',
-    keys: ['Mod+Alt+BracketLeft'],
-    scope: 'anywhere',
+    keys: ['BracketLeft', 'Mod+Shift+BracketLeft', 'Mod+Alt+BracketLeft'],
+    scope: 'surface',
     keywords: 'z-order layer bottom',
     when: hasEditable,
     run: ({ services }) => zOrder(services, 'back'),
@@ -504,7 +492,7 @@ export const COMMANDS: readonly Command[] = [
     id: 'ungroup',
     label: 'Ungroup',
     group: 'Arrange',
-    keys: ['Mod+Shift+KeyG'],
+    keys: ['Mod+Shift+KeyG', 'Mod+Backspace'],
     scope: 'anywhere',
     keywords: 'unwrap remove frame',
     when: (services) =>
@@ -560,7 +548,138 @@ export const COMMANDS: readonly Command[] = [
     },
   },
 
+  {
+    id: 'removeAutoLayout',
+    label: 'Remove auto layout',
+    group: 'Edit',
+    keys: ['Alt+Shift+KeyA'],
+    scope: 'surface',
+    repeat: false,
+    keywords: 'unwrap flex',
+    when: (services) =>
+      editable(getter(services), sel().selection).some((id) => !!getter(services)(id)?.layout),
+    run: ({ services }) => {
+      void removeAutoLayout(services).catch(() => {})
+    },
+  },
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map(
+    (digit): Command => ({
+      id: `opacity.${digit}`,
+      label: digit === 0 ? 'Opacity 100%' : `Opacity ${digit * 10}%`,
+      group: 'Edit',
+      keys: [`Digit${digit}`, `Numpad${digit}`],
+      scope: 'surface',
+      repeat: false,
+      keywords: 'transparency alpha',
+      when: hasEditable,
+      // Figma: two digits typed quickly set an exact value (5 5 → 55%, 0 0 → 0%).
+      run: ({ services }) => setOpacityDigit(services, digit),
+    }),
+  ),
+  {
+    id: 'swapFillStroke',
+    label: 'Swap fill and stroke',
+    group: 'Edit',
+    keys: ['Shift+KeyX'],
+    scope: 'surface',
+    repeat: false,
+    keywords: 'paint border colour color',
+    when: hasEditable,
+    run: ({ services }) => swapFillStroke(services),
+  },
+  {
+    id: 'removeFill',
+    label: 'Remove fill',
+    group: 'Edit',
+    keys: ['Alt+Slash'],
+    scope: 'surface',
+    repeat: false,
+    keywords: 'paint colour color clear',
+    when: hasEditable,
+    run: ({ services }) => removePaints(services, 'fills'),
+  },
+  {
+    id: 'rename',
+    label: 'Rename',
+    group: 'Edit',
+    keys: ['Mod+KeyR'],
+    // Also blocks the browser's reload, as Figma does.
+    scope: 'anywhere',
+    repeat: false,
+    keywords: 'name layer',
+    when: hasSelection,
+    run: () => {
+      const id = sel().selectedId
+      // Nothing selected: Ctrl+R stays the browser's reload.
+      if (!id) return false
+      useRenameRequest.getState().request(id)
+    },
+  },
+
   // Selection (FEEL.md §3)
+  {
+    id: 'selectInverse',
+    label: 'Select inverse',
+    group: 'Selection',
+    keys: ['Mod+Shift+KeyA'],
+    scope: 'surface',
+    repeat: false,
+    keywords: 'invert others',
+    run: ({ services, pageId }) => selectInverse(services, pageId),
+  },
+  {
+    id: 'nextFrame',
+    label: 'Next frame',
+    group: 'Selection',
+    keys: ['KeyN'],
+    scope: 'surface',
+    keywords: 'zoom artboard',
+    run: ({ services, pageId }) => stepFrame(services, pageId, 1),
+  },
+  {
+    id: 'previousFrame',
+    label: 'Previous frame',
+    group: 'Selection',
+    keys: ['Shift+KeyN'],
+    scope: 'surface',
+    keywords: 'zoom artboard',
+    run: ({ services, pageId }) => stepFrame(services, pageId, -1),
+  },
+  {
+    id: 'nextPage',
+    label: 'Next page',
+    group: 'View',
+    keys: ['PageDown'],
+    scope: 'surface',
+    run: ({ services, pageId }) => stepPage(services, pageId, 1),
+  },
+  {
+    id: 'previousPage',
+    label: 'Previous page',
+    group: 'View',
+    keys: ['PageUp'],
+    scope: 'surface',
+    run: ({ services, pageId }) => stepPage(services, pageId, -1),
+  },
+  {
+    id: 'focusLayers',
+    label: 'Focus the layers panel',
+    group: 'View',
+    keys: ['Alt+Digit1'],
+    scope: 'anywhere',
+    repeat: false,
+    run: () => focusPanel('layers'),
+  },
+  {
+    id: 'focusProperties',
+    label: 'Focus the properties panel',
+    group: 'View',
+    keys: ['Alt+Digit8'],
+    scope: 'anywhere',
+    repeat: false,
+    run: () => focusPanel('properties'),
+  },
+
   {
     id: 'selectAll',
     label: 'Select all in the parent',
@@ -599,15 +718,17 @@ export const COMMANDS: readonly Command[] = [
         textEdit.begin(primary, { selectAll: true })
         return
       }
-      const child = firstChild(get, primary)
-      if (child) ui.setSelection([child])
+      // Figma: Enter selects every child of the selection.
+      const children = childrenOf(services, ui.selection)
+      if (children.length) ui.setSelection(children)
+      else return false
     },
   },
   {
     id: 'exit',
     label: 'Select parent',
     group: 'Selection',
-    keys: ['Shift+Enter', 'Shift+NumpadEnter'],
+    keys: ['Shift+Enter', 'Shift+NumpadEnter', 'Backslash'],
     scope: 'surface',
     when: (services) => {
       const id = sel().selectedId
@@ -712,7 +833,7 @@ export const COMMANDS: readonly Command[] = [
     id: 'palette',
     label: 'Search commands and layers',
     group: 'Help',
-    keys: ['Mod+KeyK', 'Mod+Slash'],
+    keys: ['Mod+KeyK', 'Mod+Slash', 'Mod+KeyF'],
     // Figma Actions (Ctrl+K / Ctrl+/), doop CommandPalette.
     scope: 'anywhere',
     repeat: false,
@@ -722,10 +843,15 @@ export const COMMANDS: readonly Command[] = [
     id: 'shortcuts',
     label: 'Keyboard shortcuts',
     group: 'Help',
-    keys: ['Shift+Slash', 'Mod+Shift+Slash'],
+    keys: ['Mod+Shift+Slash', 'Shift+Slash'],
     // Opening help is harmless from any focused control (text fields still type the "?").
+    // Shift+/ is Figma's "Remove stroke" when something is selected (research 19 conflicts).
     scope: 'anywhere',
-    run: () => useShortcutsHelp.getState().setOpen(true),
+    run: ({ services, event }) => {
+      if (event?.code === 'Slash' && !event.ctrlKey && !event.metaKey && hasEditable(services))
+        return removePaints(services, 'strokes')
+      useShortcutsHelp.getState().setOpen(true)
+    },
   },
 ]
 
@@ -882,7 +1008,11 @@ function nudge(
 ) {
   const ui = sel()
   // Nudges keep previewing as one run; everything else commits the run first.
-  if (ui.selection.length === 0) return
+  // Figma: with nothing selected, the arrows pan the canvas.
+  if (ui.selection.length === 0) {
+    e.preventDefault()
+    return panBy(services, Math.sign(dx), Math.sign(dy), e.shiftKey)
+  }
   e.preventDefault()
   const get = getter(services)
   // Auto-layout children move one slot along the layout instead (2d keyboard path).

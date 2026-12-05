@@ -133,7 +133,7 @@ describe('shortcuts', () => {
     expect(key('KeyY', { ctrlKey: true })).toBe('redo')
     expect(key('KeyF')).toBe('tool.frame')
     expect(key('KeyF', { repeat: true })).toBeNull()
-    expect(key('KeyF', { ctrlKey: true })).toBeNull()
+    expect(key('KeyF', { ctrlKey: true })).toBe('palette') // Figma find
     expect(key('Delete')).toBe('delete')
     expect(key('Escape')).toBe('deselect')
     expect(key('KeyZ', { ctrlKey: true, altKey: true })).toBeNull()

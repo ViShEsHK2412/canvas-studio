@@ -36,7 +36,7 @@ import { gestureLabel } from '../canvas/gestures.ts'
 import { editLocked } from '../canvas/selection.ts'
 import { describeFailure, type Services, useUi } from '../state/app.ts'
 import { isTypingTarget } from '../ui/keys.ts'
-import { DEFAULT_SIZE, sizeKeyDelta, stepSize } from './fontSize.ts'
+import { applyTextKey, familyWeights } from '../ui/textKeys.ts'
 import {
   $caretStyle,
   $hasRange,
@@ -70,6 +70,7 @@ import {
   type TextEditState,
   transition,
 } from './textEdit.machine.ts'
+import { isRunKey, runPatch, type TextKey, textKeyOf } from './textSteps.ts'
 
 /** TextContent.characters limit in the schema. */
 const MAX_CHARS = 100_000
@@ -280,14 +281,20 @@ export class TextEditing {
   }
 
   /**
-   * Size up or down from the keyboard while typing: the selected characters, or with only a caret
-   * the whole text (as the panel's size field does). Each run moves by the step (Figma).
+   * A text key while typing. Size, weight and letter spacing style the selected characters, or
+   * with only a caret the whole text (as the panel does), each run stepping from its own value
+   * (Figma). Line height and align belong to the paragraph, so they go to the layer.
    */
-  private stepSize(delta: number): void {
+  private textKey(key: TextKey): void {
     const session = this.session
     if (!session) return
-    const base = baseStyleOf(this.services.store.get(session.id)).size ?? DEFAULT_SIZE
-    this.style((s) => ({ size: stepSize(s?.size ?? base, delta) }))
+    if (!isRunKey(key)) {
+      applyTextKey(this.services, key)
+      return
+    }
+    const font = this.services.store.get(session.id)?.font ?? {}
+    const weights = familyWeights(font.family)
+    this.style((s) => runPatch(key, s, font, weights))
     this.updateRange()
   }
 
@@ -470,12 +477,12 @@ export class TextEditing {
         KEY_DOWN_COMMAND,
         (event) => {
           if (event.isComposing) return false
-          // Ctrl+= / Ctrl+- / Ctrl+Shift+> / < change the size (text/fontSize.ts); this also keeps
-          // the browser from zooming the whole page, which it would do for a key in the frame.
-          const delta = sizeKeyDelta(event, true)
-          if (delta) {
+          // Figma's text keys (text/textSteps.ts): size (also Ctrl+= / Ctrl+-, which would
+          // otherwise zoom the whole page), weight, line height, letter spacing, align.
+          const key = textKeyOf(event, true)
+          if (key) {
             event.preventDefault()
-            queueMicrotask(() => this.stepSize(delta))
+            queueMicrotask(() => this.textKey(key))
             return true
           }
           if (!(event.ctrlKey || event.metaKey) || event.altKey) return false

@@ -157,6 +157,9 @@ if (typeof navigator !== 'undefined' && query()) {
     .catch(() => {})
 }
 
+/** The installed fonts as known right now (for key handlers outside React). */
+export const localFonts = (): LocalFonts => local
+
 export function useLocalFonts(): LocalFonts {
   return useSyncExternalStore(
     (l) => {

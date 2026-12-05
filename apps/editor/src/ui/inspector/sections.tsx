@@ -436,7 +436,8 @@ export function SizeSection(p: SectionProps) {
       <FieldMenu
         label={`${axis === 'width' ? 'Width' : 'Height'} sizing`}
         value={value}
-        text={value === 'fixed' ? '' : (MODE_NAMES[value] ?? value)}
+        // Mixed modes say nothing here: the field already reads "Mixed", and two of them cut it off.
+        text={value === 'fixed' || value === 'mixed' ? '' : (MODE_NAMES[value] ?? value)}
         disabled={p.disabled}
         options={[...(value === 'mixed' ? [MIXED] : []), ...modeOptions(axis), ...limits]}
         onChange={(v) => {
