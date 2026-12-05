@@ -3,6 +3,7 @@ import { DEG, rotate, round2 } from '@canvas/geometry'
 import {
   type CanvasNode,
   COORD_LIMIT,
+  isSpread,
   type Layout,
   type NodeProps,
   type Sizing,
@@ -25,7 +26,9 @@ import {
 } from '@canvas/ui'
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowRight,
+  ArrowUp,
   BetweenHorizontalStart,
   BetweenVerticalStart,
   Blend,
@@ -693,13 +696,41 @@ export function SizeSection(p: SectionProps) {
 // ---------------------------------------------------------------- Auto layout
 
 type Flow = 'row' | 'column' | 'grid'
+/** What the Direction control shows: the mode, plus Penpot's reversed row and column. */
+type FlowChoice = Flow | 'row-reverse' | 'column-reverse'
 // open-pencil LayoutFlowControl / FigCraft: direction as icons; wrap is a separate toggle.
+// Penpot layout_container.cljs `direction-row-flex`: row, row reverse, column, column reverse.
 const FLOWS = [
   { value: 'row', label: 'Horizontal', icon: <ArrowRight size={16} aria-hidden /> },
+  {
+    value: 'row-reverse',
+    label: 'Horizontal, reversed',
+    icon: <ArrowLeft size={16} aria-hidden />,
+  },
   { value: 'column', label: 'Vertical', icon: <ArrowDown size={16} aria-hidden /> },
+  { value: 'column-reverse', label: 'Vertical, reversed', icon: <ArrowUp size={16} aria-hidden /> },
   { value: 'grid', label: 'Grid', icon: <LayoutGrid size={16} aria-hidden /> },
 ] as const
 const flowOf = (l: Layout | undefined): Flow | 'none' => (!l || l.mode === 'none' ? 'none' : l.mode)
+const choiceOf = (l: Layout | undefined): FlowChoice | 'none' => {
+  const f = flowOf(l)
+  return f !== 'none' && f !== 'grid' && l?.reverse ? `${f}-reverse` : f
+}
+
+/** Gap modes: Figma's Fixed and Auto (space between), plus Penpot's around and evenly. */
+type GapMode = 'fixed' | 'space-between' | 'space-around' | 'space-evenly'
+const GAP_MODES: { value: GapMode; label: string; short: string }[] = [
+  { value: 'fixed', label: 'Fixed', short: '' },
+  { value: 'space-between', label: 'Auto (space between)', short: 'Auto' },
+  { value: 'space-around', label: 'Space around', short: 'Around' },
+  { value: 'space-evenly', label: 'Space evenly', short: 'Evenly' },
+]
+const gapModeOf = (l: Layout | undefined): GapMode =>
+  l && isSpread(l.justify) ? (l.justify as GapMode) : 'fixed'
+
+/** A reversed layout runs right-to-left (or up): the alignment grid mirrors its main axis. */
+const mirror = (a: AnchorValue['x']): AnchorValue['x'] =>
+  a === 'start' ? 'end' : a === 'end' ? 'start' : a
 
 const toAnchor = (v: string | undefined): AnchorValue['x'] =>
   v === 'center' ? 'center' : v === 'end' ? 'end' : 'start'
@@ -724,17 +755,19 @@ export function LayoutSection(p: SectionProps) {
   const setLayout = (what: string, build: (l: Layout, n: CanvasNode) => Layout) =>
     void p.ed.commit(change(build), what).catch(ignore)
   const wrap = shared(frames, (n) => !!n.layout?.wrap)
-  const autoGap = shared(frames, (n) => n.layout?.justify === 'space-between')
+  const gapModeShared = shared(frames, (n) => gapModeOf(n.layout))
   const clip = shared(frames, (n) => n.clip ?? true)
-  const withFlow = (l: Layout, f: Flow): Layout => ({
-    ...l,
-    mode: f,
-    wrap: f === 'row' ? l.wrap : undefined,
-  })
+  const withFlow = (l: Layout, choice: FlowChoice): Layout => {
+    const f = choice.replace('-reverse', '') as Flow
+    const next: Layout = { ...l, mode: f, wrap: f === 'row' ? l.wrap : undefined }
+    if (choice.endsWith('-reverse')) next.reverse = true
+    else delete next.reverse
+    return next
+  }
 
   const anchor = shared(frames, (n): AnchorValue => {
     const l = layout(n)
-    const main = toAnchor(l.justify)
+    const main = l.reverse ? mirror(toAnchor(l.justify)) : toAnchor(l.justify)
     const cross = toAnchor(l.align)
     return l.mode === 'column' ? { x: cross, y: main } : { x: main, y: cross }
   })
@@ -829,7 +862,10 @@ export function LayoutSection(p: SectionProps) {
     )
   }
   const flowValue = flow === 'mixed' || flow === 'none' ? null : flow
-  const gapMode = autoGap === 'mixed' ? 'mixed' : autoGap ? 'auto' : 'fixed'
+  const choice = shared(frames, (n) => choiceOf(n.layout))
+  const choiceValue = choice === 'mixed' || choice === 'none' ? null : choice
+  const gapMode = gapModeShared
+  const gapShort = GAP_MODES.find((m) => m.value === gapMode)?.short || 'Auto'
   return (
     <Section
       title="Auto layout"
@@ -869,7 +905,7 @@ export function LayoutSection(p: SectionProps) {
                   hideLabel
                   disabled={p.disabled}
                   options={FLOWS}
-                  value={flowValue}
+                  value={choiceValue}
                   onPreview={(f) => p.ed.preview(change((l) => withFlow(l, f)))}
                   onCancel={() => p.ed.cancel()}
                   onChange={(f) => setLayout('direction', (l) => withFlow(l, f))}
@@ -906,17 +942,13 @@ export function LayoutSection(p: SectionProps) {
                 what="gap"
                 min={0}
                 max={10_000}
-                placeholder="Auto"
-                read={(n) => (layout(n).justify === 'space-between' ? null : (layout(n).gap ?? 0))}
+                placeholder={gapShort}
+                read={(n) => (isSpread(layout(n).justify) ? null : (layout(n).gap ?? 0))}
                 write={(n, gap) => {
                   const l = layout(n)
                   return {
                     set: {
-                      layout: {
-                        ...l,
-                        gap,
-                        justify: l.justify === 'space-between' ? 'start' : l.justify,
-                      },
+                      layout: { ...l, gap, justify: isSpread(l.justify) ? 'start' : l.justify },
                     },
                   }
                 }}
@@ -928,19 +960,18 @@ export function LayoutSection(p: SectionProps) {
                     disabled={p.disabled}
                     options={[
                       ...(gapMode === 'mixed' ? [MIXED] : []),
-                      { value: 'fixed', label: 'Fixed' },
-                      { value: 'auto', label: 'Auto (space between)' },
+                      ...GAP_MODES.map(({ value, label }) => ({ value, label })),
                     ]}
                     onChange={(m) => {
                       if (m === 'mixed') return
                       setLayout('gap', (l) => ({
                         ...l,
                         justify:
-                          m === 'auto'
-                            ? 'space-between'
-                            : l.justify === 'space-between'
+                          m === 'fixed'
+                            ? isSpread(l.justify)
                               ? 'start'
-                              : l.justify,
+                              : l.justify
+                            : (m as Layout['justify']),
                       }))
                     }}
                   />
@@ -987,12 +1018,10 @@ export function LayoutSection(p: SectionProps) {
                 {...(flowValue === 'row' || flowValue === 'column' ? { direction: flowValue } : {})}
                 onChange={(a) =>
                   setLayout('alignment', (l) => {
-                    const [main, cross] = l.mode === 'column' ? [a.y, a.x] : [a.x, a.y]
-                    return {
-                      ...l,
-                      justify: l.justify === 'space-between' ? 'space-between' : main,
-                      align: cross,
-                    }
+                    const [shown, cross] = l.mode === 'column' ? [a.y, a.x] : [a.x, a.y]
+                    // The grid shows a reversed main axis mirrored; store it in flex terms.
+                    const main = l.reverse ? mirror(shown) : shown
+                    return { ...l, justify: isSpread(l.justify) ? l.justify : main, align: cross }
                   })
                 }
               />

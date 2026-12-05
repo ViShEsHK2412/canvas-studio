@@ -79,7 +79,7 @@ describe('migrate v1 → v2 (text run styles)', () => {
         ]),
       ),
     )
-    expect(file.formatVersion).toBe(2)
+    expect(file.formatVersion).toBe(FORMAT_VERSION)
     expect(file.nodes).toHaveLength(2)
     expect(file.nodes[1]?.text?.runs).toEqual([
       { start: 0, length: 4, style: { weight: 700 } },
@@ -111,7 +111,7 @@ describe('migrate v1 → v2 (text run styles)', () => {
   it('leaves canvas files (pages only) unchanged apart from the version', () => {
     const pageNode = { id: 'p1', type: 'page', name: 'P', parentId: null, children: [] }
     expect(migrate({ formatVersion: 1, pages: [pageNode] })).toEqual({
-      formatVersion: 2,
+      formatVersion: FORMAT_VERSION,
       pages: [pageNode],
     })
   })

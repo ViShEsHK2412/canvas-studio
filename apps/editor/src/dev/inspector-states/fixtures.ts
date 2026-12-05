@@ -398,6 +398,17 @@ export const STATES: Record<string, Fixture> = {
       height: hug,
       layout: { mode: 'row', gap: 32, justify: 'space-between', align: 'center' },
     }),
+    // Penpot extras (research 21 §4): reversed row, space evenly.
+    'layout-reverse-evenly': in1({
+      id: 'footer-links',
+      type: 'frame',
+      name: 'Footer links',
+      x: 120,
+      y: 2300,
+      width: fixed(1200),
+      height: hug,
+      layout: { mode: 'row', gap: 16, justify: 'space-evenly', align: 'end', reverse: true },
+    }),
     'layout-no-clip': in1(pricingCard({ clip: false })),
     'flow-child': {
       roots: [

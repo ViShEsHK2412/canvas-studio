@@ -10,7 +10,7 @@ import {
   toLocal,
   type Vec,
 } from '@canvas/geometry'
-import type { CanvasNode, Layout, Op } from '@canvas/schema'
+import { type CanvasNode, isSpread, type Layout, type Op } from '@canvas/schema'
 import {
   boxLinear,
   contentFrameOfBox,
@@ -218,9 +218,18 @@ export function layoutAlignment(layout: Layout, edge: AlignEdge): Layout | null 
   // Row and grid run horizontally: x is the main axis (justify); a column runs down.
   const main = layout.mode === 'column' ? !horizontal : horizontal
   if (main) {
-    // Auto gap (space between) owns the main axis, as in the 3×3 pad.
-    if (layout.justify === 'space-between') return null
-    return layout.justify === value ? null : { ...layout, justify: value }
+    // A spread gap (between / around / evenly) owns the main axis, as in the 3×3 pad.
+    if (isSpread(layout.justify)) return null
+    // Reversed (Penpot row-reverse): flex start is the right / bottom edge.
+    const flex =
+      layout.reverse && layout.mode !== 'grid'
+        ? value === 'start'
+          ? 'end'
+          : value === 'end'
+            ? 'start'
+            : value
+        : value
+    return layout.justify === flex ? null : { ...layout, justify: flex }
   }
   return layout.align === value ? null : { ...layout, align: value }
 }

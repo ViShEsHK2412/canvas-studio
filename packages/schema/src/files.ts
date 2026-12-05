@@ -7,7 +7,7 @@ import { CanvasNode, NodeId, RunStyle, TextRun } from './node.ts'
  * 2: 2g, run styles are the strict `RunStyle` (family, size, weight, italic, letterSpacing,
  *    decoration, color).
  */
-export const FORMAT_VERSION = 2
+export const FORMAT_VERSION = 3
 
 export const CanvasFile = z.strictObject({
   formatVersion: z.literal(FORMAT_VERSION),
@@ -31,6 +31,10 @@ const migrations: Record<number, Migration> = {
   // v1 → v2: free-form run styles → RunStyle. Canvas files hold only pages, so only frame files'
   // nodes change.
   1: (data) => (Array.isArray(data.nodes) ? { ...data, nodes: data.nodes.map(upgradeNode) } : data),
+  // v2 → v3: only additions (auto layout around / evenly / reverse, and later text lists, links,
+  // OpenType, guides, layout grids). The bump makes an older app say "update the app" instead of
+  // rejecting unknown keys as a damaged file (research 21 §5).
+  2: (data) => data,
 }
 
 type Loose = Record<string, unknown>

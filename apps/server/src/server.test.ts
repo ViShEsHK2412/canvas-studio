@@ -247,7 +247,7 @@ describe('persistence', () => {
     )
   }
 
-  it('loads a v1 frame with old-style text runs intact and saves it as v2', async () => {
+  it('loads a v1 frame with old-style text runs intact and saves it in the current format', async () => {
     const dir = tempProject()
     const paths = projectPaths(dir)
     ensureProject(paths, newId)
@@ -260,12 +260,12 @@ describe('persistence', () => {
     servers.splice(servers.indexOf(server), 1)
     expect(existsSync(paths.rejectedDir)).toBe(false)
     const saved = JSON.parse(readFileSync(join(paths.framesDir, 'fb.json'), 'utf8'))
-    expect(saved.formatVersion).toBe(2)
+    expect(saved.formatVersion).toBe(FORMAT_VERSION)
     expect(saved.nodes[1].text.runs).toEqual([
       { start: 0, length: 4, style: { weight: 700 } },
       { start: 5, length: 4, style: { italic: true, color: '#ff0000' } },
     ])
-    expect(JSON.parse(readFileSync(paths.canvasFile, 'utf8')).formatVersion).toBe(2)
+    expect(JSON.parse(readFileSync(paths.canvasFile, 'utf8')).formatVersion).toBe(FORMAT_VERSION)
     const reloaded = loadProject(paths)
     expect(reloaded.upgraded).toBe(false)
     expect(reloaded.engine.doc.get('p1')?.children).toEqual(['fb'])

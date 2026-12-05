@@ -157,15 +157,26 @@ export const Layout = z.strictObject({
   rowGap: finite.min(0).optional(),
   /** top, right, bottom, left */
   padding: z.tuple([finite.min(0), finite.min(0), finite.min(0), finite.min(0)]).optional(),
-  /** Main-axis distribution. */
-  justify: z.enum(['start', 'center', 'end', 'space-between']).optional(),
+  /**
+   * Main-axis distribution (CSS justify-content: `start` is main-start, so the right edge of a
+   * reversed row). Around / evenly are Penpot's (layout_container.cljs); Figma has only between.
+   */
+  justify: z
+    .enum(['start', 'center', 'end', 'space-between', 'space-around', 'space-evenly'])
+    .optional(),
   /** Cross-axis alignment. */
   align: z.enum(['start', 'center', 'end', 'stretch', 'baseline']).optional(),
   wrap: z.boolean().optional(),
   /** Grid: number of equal columns. */
   columns: z.number().int().min(1).max(48).optional(),
+  /** Children run last-to-first along the main axis (Penpot row-reverse / column-reverse). */
+  reverse: z.boolean().optional(),
 })
 export type Layout = z.infer<typeof Layout>
+
+/** Justify values that spread children out (the gap field then shows the mode, not a number). */
+export const isSpread = (justify: Layout['justify']): boolean =>
+  justify === 'space-between' || justify === 'space-around' || justify === 'space-evenly'
 
 export const Stroke = z.strictObject({
   color: Color,

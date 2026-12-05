@@ -51,6 +51,23 @@ describe('insertionSlot (FEEL.md §6 midpoint rule)', () => {
   })
 })
 
+describe('insertionSlot, reversed (row-reverse / column-reverse)', () => {
+  // Document order a, b, c laid out right to left: c at 0, b at 50, a at 100.
+  const row = [child('a', 100, 0), child('b', 50, 0), child('c', 0, 0)]
+  it('keeps one line and returns document-order indices', () => {
+    expect(insertionSlot(row, { x: 190, y: 10 }, 'row', 10, content, true).index).toBe(0)
+    const mid = insertionSlot(row, { x: 120, y: 10 }, 'row', 10, content, true)
+    expect(mid.index).toBe(1) // after a (which is on the right), before b
+    expect(mid.bar[0].x).toBe(95)
+    expect(insertionSlot(row, { x: 5, y: 10 }, 'row', 10, content, true).index).toBe(3)
+  })
+  it('columns run bottom to top', () => {
+    const col = [child('a', 0, 60), child('b', 0, 30)]
+    expect(insertionSlot(col, { x: 5, y: 85 }, 'column', 10, content, true).index).toBe(0)
+    expect(insertionSlot(col, { x: 5, y: 20 }, 'column', 10, content, true).index).toBe(2)
+  })
+})
+
 describe('sameOrder', () => {
   it('tells a real reorder from dropping back in place', () => {
     expect(sameOrder(['a', 'b', 'c'], ['b'], 'c')).toBe(true)
@@ -81,6 +98,17 @@ describe('reorderOps (keyboard path)', () => {
     expect(reorderOps(get, ['a'], 0, 1)).toBeNull() // across a row
     expect(reorderOps(get, ['a'], -1, 0)).toEqual([]) // already first
     expect(reorderOps(get, ['abs'], 1, 0)).toBeNull() // absolute layers nudge instead
+  })
+  it('in a reversed row, the arrow moves the layer on screen (the other way in order)', () => {
+    const rev = doc([
+      { id: 'p', type: 'frame', layout: { mode: 'row', reverse: true }, children: ['a', 'b'] },
+      { id: 'a', parentId: 'p' },
+      { id: 'b', parentId: 'p' },
+    ])
+    // b is left of a on screen; ArrowRight moves it right, i.e. before a.
+    expect(reorderOps(rev, ['b'], 1, 0)).toEqual([
+      { op: 'move', id: 'b', parentId: 'p', beforeId: 'a' },
+    ])
   })
   it('skips hidden siblings so every press visibly moves the layer', () => {
     const withHidden = doc([

@@ -151,14 +151,19 @@ export function insertionSlot(
   axis: Axis,
   gap: number,
   content: Rect,
+  reversed = false,
 ): { index: number; bar: [Vec, Vec] } {
-  const main = (r: Rect) =>
-    axis === 'row' ? { a: r.x, b: r.x + r.width } : { a: r.y, b: r.y + r.height }
+  // A reversed layout (row-reverse / column-reverse) is solved mirrored along the main axis, where
+  // document order runs forward again; `point` maps the bar back (research 21 §4.5).
+  const s = reversed ? -1 : 1
+  const span = (a: number, b: number) => (reversed ? { a: -b, b: -a } : { a, b })
+  const main = (r: Rect) => (axis === 'row' ? span(r.x, r.x + r.width) : span(r.y, r.y + r.height))
   const cross = (r: Rect) =>
     axis === 'row' ? { a: r.y, b: r.y + r.height } : { a: r.x, b: r.x + r.width }
-  const pm = axis === 'row' ? p.x : p.y
+  const pm = s * (axis === 'row' ? p.x : p.y)
   const pc = axis === 'row' ? p.y : p.x
-  const point = (m: number, c: number): Vec => (axis === 'row' ? { x: m, y: c } : { x: c, y: m })
+  const point = (m: number, c: number): Vec =>
+    axis === 'row' ? { x: s * m, y: c } : { x: c, y: s * m }
   const contentMain = main(content)
   const contentCross = cross(content)
   if (children.length === 0) {
@@ -259,6 +264,7 @@ export function slotIn(
     mainAxis(container),
     container.layout?.gap ?? 0,
     content,
+    container.layout?.reverse === true && container.layout.mode !== 'grid',
   )
   const toWorld = (v: Vec) => fromContent(space, v)
   // Anchor to the flow child after the slot; at the end, append (absolute siblings keep their order).
@@ -327,7 +333,9 @@ export function reorderOps(
   const parent = parentId ? get(parentId) : undefined
   if (!parent || !isAutoLayout(parent)) return null
   if (!nodes.every((n) => n && n.parentId === parentId && n.position !== 'absolute')) return null
-  const step = mainAxis(parent) === 'row' ? Math.sign(dx) : Math.sign(dy)
+  // Reversed: the arrow moves the layer on screen, which is the other way in document order.
+  const flip = parent.layout?.reverse && parent.layout.mode !== 'grid' ? -1 : 1
+  const step = flip * (mainAxis(parent) === 'row' ? Math.sign(dx) : Math.sign(dy))
   if (step === 0) return null
   const selected = new Set(ids)
   const order = parent.children.filter((id) => selected.has(id))

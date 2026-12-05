@@ -34,6 +34,8 @@ const JUSTIFY: Record<NonNullable<Layout['justify']>, string> = {
   center: 'center',
   end: 'flex-end',
   'space-between': 'space-between',
+  'space-around': 'space-around',
+  'space-evenly': 'space-evenly',
 }
 const ALIGN: Record<NonNullable<Layout['align']>, string> = {
   start: 'flex-start',
@@ -99,7 +101,7 @@ function layoutCss(layout: Layout | undefined, css: Css) {
     return
   }
   css.display = 'flex'
-  css['flex-direction'] = layout.mode
+  css['flex-direction'] = layout.reverse ? `${layout.mode}-reverse` : layout.mode
   if (layout.wrap) css['flex-wrap'] = 'wrap'
   // Main-axis gap is the column gap in a row and the row gap in a column.
   const main = layout.gap ?? 0
