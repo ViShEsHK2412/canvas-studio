@@ -1,6 +1,7 @@
 export * from './camera.ts'
 export * from './constraints.ts'
 export * from './lod.ts'
+export * from './rulers.ts'
 export * from './snap.ts'
 export * from './transform.ts'
 export * from './wheel.ts'

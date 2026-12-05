@@ -81,7 +81,15 @@ import {
   parentLinear,
   toLinear,
 } from './measure.ts'
-import { boxToScreen, drawOverlay, EMPTY_OVERLAY, type OverlayState, titleBand } from './overlay.ts'
+import {
+  boxToScreen,
+  drawOverlay,
+  EMPTY_OVERLAY,
+  type OverlayState,
+  onRuler,
+  type RulerState,
+  titleBand,
+} from './overlay.ts'
 import { reparentOps } from './reparent.ts'
 import { editLocked, type PickMode, pathTo, pick, toggle } from './selection.ts'
 import {
@@ -475,7 +483,24 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         state.hoverParent = null
       }
     }
+    if (ui().rulers) state.rulers = rulerState(ids)
     return state
+  }
+
+  /**
+   * What the rulers show (research 20 §1): the selection's bounds, counted from the page, or from
+   * the top-level frame holding the whole selection so the numbers match the panel's X and Y
+   * (Penpot rulers.cljs offset-x/-y; open-pencil rulers.ts `origin`).
+   */
+  const rulerState = (ids: readonly string[]): RulerState => {
+    const frames = new Set(ids.map((id) => store.doc.frameOf(id)))
+    const [frameId] = frames
+    const frame = frames.size === 1 && frameId && !ids.includes(frameId) ? get(frameId) : undefined
+    return {
+      origin: frame ? { x: frame.x ?? 0, y: frame.y ?? 0 } : { x: 0, y: 0 },
+      selection: ids.length > 0 ? boundsOf(services, ids) : null,
+      marks: [],
+    }
   }
 
   const chipText = (d: Drag, box: Box): string => {
@@ -1353,10 +1378,12 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       return
     }
     if (e.button === 2) {
-      contextPress(p)
+      if (!(ui().rulers && onRuler(p))) contextPress(p)
       return
     }
     if (e.button !== 0) return
+    // The rulers are not canvas: a press there never selects or draws (Penpot new-guide-area).
+    if (ui().rulers && onRuler(p)) return
     capture(e.currentTarget, e.pointerId)
     services.nudge.pointerActive = true
     const m = mods.current
@@ -1513,6 +1540,15 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     mods.current = modsOf(e)
     const d = drag.current
     if (d.kind === 'idle') {
+      if (ui().rulers && onRuler(p)) {
+        e.currentTarget.style.cursor = 'default'
+        if (bandHover.current || hover.current) {
+          bandHover.current = null
+          hover.current = null
+          scheduleRef.current()
+        }
+        return
+      }
       updateBandHover(p)
       setCursor(e.currentTarget, p)
       const over = camera.moving ? null : candidateAt(p, mods.current.ctrl ? 'deep' : 'click').id

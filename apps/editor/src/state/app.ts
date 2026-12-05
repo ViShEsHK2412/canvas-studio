@@ -26,6 +26,12 @@ interface UiState {
   /** The primary selection (last selected), for single-node UI. */
   selectedId: string | null
   toasts: ToastItem[]
+  /**
+   * Shift+R: rulers on the top and left edges of the canvas (research 20 §1). A view preference,
+   * not a document change: no undo, remembered per browser.
+   */
+  rulers: boolean
+  toggleRulers: () => void
   /** Name of the create/delete action in flight; buttons show busy and ignore repeats. */
   busy: string | null
   setBusy: (name: string | null) => void
@@ -40,6 +46,22 @@ let toastSeq = 0
 const TOAST_MS = 4000
 const MAX_TOASTS = 4
 
+/** View preferences kept per browser (localStorage can be missing or throw: private windows). */
+const RULERS_KEY = 'canvas-studio:rulers'
+function readFlag(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key)
+    return v === null ? fallback : v === '1'
+  } catch {
+    return fallback
+  }
+}
+function writeFlag(key: string, on: boolean): void {
+  try {
+    localStorage.setItem(key, on ? '1' : '0')
+  } catch {}
+}
+
 export const useUi = create<UiState>((set, get) => ({
   tool: 'select',
   setTool: (tool) => set({ tool }),
@@ -49,6 +71,12 @@ export const useUi = create<UiState>((set, get) => ({
   selection: [],
   selectedId: null,
   toasts: [],
+  rulers: readFlag(RULERS_KEY, false),
+  toggleRulers: () => {
+    const rulers = !get().rulers
+    writeFlag(RULERS_KEY, rulers)
+    set({ rulers })
+  },
   busy: null,
   setBusy: (busy) => set({ busy }),
   select: (id) => set({ selection: id ? [id] : [], selectedId: id }),

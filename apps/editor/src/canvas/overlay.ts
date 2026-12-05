@@ -7,8 +7,22 @@ import {
   type Measure,
   quadBounds,
   type Rect,
+  RULER_BADGE_EXCLUSION,
+  RULER_BADGE_HEIGHT,
+  RULER_BADGE_PADDING,
+  RULER_BADGE_RADIUS,
+  RULER_HIGHLIGHT_ALPHA,
+  RULER_MAJOR_TICK,
+  RULER_MINOR_TICK,
+  RULER_SIZE,
+  RULER_TEXT_BASELINE,
   rectToScreen,
+  rulerEdgeLabel,
+  rulerLabel,
+  rulerTicks,
   type Size,
+  screenToWorld,
+  separatedBadgeCenters,
   type Vec,
   worldToScreen,
 } from '@canvas/geometry'
@@ -43,6 +57,27 @@ export interface OverlayState {
   bands: { quad: Vec[]; active: boolean }[]
   /** The active band's name and value, by the band. */
   bandChip: { text: string; at: Vec } | null
+  /** Shift+R rulers (research 20 §1), drawn last; null when they are off. */
+  rulers: RulerState | null
+}
+
+/** A value printed on a ruler at a screen position (a guide's position, research 20 §2.1). */
+export interface RulerMark {
+  axis: 'x' | 'y'
+  /** The number shown (owner-relative). */
+  value: number
+  /** Screen position along the ruler. */
+  at: number
+  /** A chip (selected or dragged guide) or plain text (hovered guide). */
+  chip: boolean
+}
+
+export interface RulerState {
+  /** World point the rulers count from: the page, or the top-level frame holding the selection. */
+  origin: Vec
+  /** The selection's axis-aligned world bounds. */
+  selection: Rect | null
+  marks: RulerMark[]
 }
 
 export const EMPTY_OVERLAY: OverlayState = {
@@ -61,6 +96,7 @@ export const EMPTY_OVERLAY: OverlayState = {
   dropTarget: null,
   bands: [],
   bandChip: null,
+  rulers: null,
 }
 
 /** A world box in screen space. */
@@ -78,7 +114,14 @@ const TITLE_FONT = '500 12px "Inter Variable", Inter, system-ui, sans-serif'
 export const MIN_TITLE_FRAME_WIDTH = 24
 
 /** Token colours read once from the design system (DESIGN §3), with safe fallbacks. */
-let tokens: { fg: string; muted: string; bg: string } | null = null
+let tokens: {
+  fg: string
+  muted: string
+  bg: string
+  surface: string
+  hairline: string
+  faint: string
+} | null = null
 function colors() {
   if (!tokens) {
     const css = getComputedStyle(document.documentElement)
@@ -87,6 +130,9 @@ function colors() {
       fg: read('--fg', '#fafafa'),
       muted: read('--fg-muted', '#a3a3a3'),
       bg: read('--bg-canvas', '#0a0a0a'),
+      surface: read('--surface-1', '#171717'),
+      hairline: read('--hairline', '#262626'),
+      faint: read('--fg-faint', '#525252'),
     }
   }
   return tokens
@@ -332,6 +378,196 @@ function drawGuides(
   }
 }
 
+/**
+ * Ruler guides are Figma red (the user's call; open-pencil guides/draw.ts GUIDE_COLOR
+ * 0.85, 0.29, 0.2): idle at 78%, hovered, selected and dragged at full strength.
+ */
+export const GUIDE_RED = 'rgb(217 74 51)'
+export const GUIDE_IDLE_ALPHA = 0.78
+
+/**
+ * A ruler badge (open-pencil rulers.ts `drawRulerBadge`): h 14, padding 3, radius 2, centred on
+ * `at` along its ruler; the left ruler's reads bottom to top.
+ */
+function rulerBadge(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  at: number,
+  axis: 'x' | 'y',
+  fill: string,
+) {
+  const R = RULER_SIZE
+  const h = RULER_BADGE_HEIGHT
+  const w = ctx.measureText(text).width + RULER_BADGE_PADDING * 2
+  ctx.save()
+  if (axis === 'y') {
+    ctx.translate(R / 2, at)
+    ctx.rotate(-Math.PI / 2)
+  } else ctx.translate(at, R / 2)
+  ctx.fillStyle = fill
+  ctx.beginPath()
+  ctx.roundRect(-w / 2, -h / 2, w, h, RULER_BADGE_RADIUS)
+  ctx.fill()
+  ctx.fillStyle = '#ffffff'
+  ctx.fillText(text, -w / 2 + RULER_BADGE_PADDING, R * RULER_TEXT_BASELINE - R / 2)
+  ctx.restore()
+}
+
+const RULER_FONT = '500 11px "Inter Variable", Inter, system-ui, sans-serif'
+
+/** Badge width for a label, for parting the two edge badges (open-pencil `drawEdgeBadges`). */
+const badgeWidth = (ctx: CanvasRenderingContext2D, text: string) =>
+  ctx.measureText(text).width + RULER_BADGE_PADDING * 2
+
+/**
+ * Rulers on the top and left edges (research 20 §1, open-pencil rulers.ts `drawRulers`): 20px
+ * overlaid on the canvas (it doesn't shrink), ticks every step / 5, labels on majors, the
+ * selection's extent as a 30% band with its edge values in badges, and guide positions.
+ */
+function drawRulers(ctx: CanvasRenderingContext2D, size: Size, camera: Camera, state: RulerState) {
+  const R = RULER_SIZE
+  const { width: vw, height: vh } = size
+  if (vw <= R || vh <= R) return
+  const c = colors()
+  ctx.save()
+  ctx.font = RULER_FONT
+  ctx.textBaseline = 'alphabetic'
+  ctx.textAlign = 'start'
+  ctx.fillStyle = c.surface
+  ctx.fillRect(0, 0, vw, R)
+  ctx.fillRect(0, R, R, vh - R)
+  // The inner edge: a 1px hairline on the canvas side of each ruler.
+  ctx.fillStyle = c.hairline
+  ctx.fillRect(R - 1, R - 1, vw - R + 1, 1)
+  ctx.fillRect(R - 1, R - 1, 1, vh - R + 1)
+
+  const sel = state.selection
+  const sx = sel
+    ? [
+        worldToScreen(camera, { x: sel.x, y: 0 }).x,
+        worldToScreen(camera, { x: sel.x + sel.width, y: 0 }).x,
+      ]
+    : null
+  const sy = sel
+    ? [
+        worldToScreen(camera, { x: 0, y: sel.y }).y,
+        worldToScreen(camera, { x: 0, y: sel.y + sel.height }).y,
+      ]
+    : null
+  const topLeft = screenToWorld(camera, { x: 0, y: 0 })
+  const bottomRight = screenToWorld(camera, { x: vw, y: vh })
+
+  for (const axis of ['x', 'y'] as const) {
+    const edges = axis === 'x' ? sx : sy
+    // Labels near a badge or a guide's value would collide with it (RULER_BADGE_EXCLUSION).
+    const busy = [...(edges ?? []), ...state.marks.filter((m) => m.axis === axis).map((m) => m.at)]
+    const length = axis === 'x' ? vw : vh
+    const origin = axis === 'x' ? state.origin.x : state.origin.y
+    const ticks = rulerTicks(
+      camera.zoom,
+      axis === 'x' ? topLeft.x : topLeft.y,
+      axis === 'x' ? bottomRight.x : bottomRight.y,
+      origin,
+    )
+    ctx.save()
+    ctx.beginPath()
+    if (axis === 'x') ctx.rect(R, 0, vw - R, R)
+    else ctx.rect(0, R, R, vh - R)
+    ctx.clip()
+    ctx.fillStyle = c.faint
+    for (const t of ticks) {
+      const world = t.value + origin
+      const at = axis === 'x' ? world * camera.zoom + camera.x : world * camera.zoom + camera.y
+      if (at < R || at > length) continue
+      const len = R * (t.major ? RULER_MAJOR_TICK : RULER_MINOR_TICK)
+      const p = Math.round(at)
+      if (axis === 'x') ctx.fillRect(p, R - len, 1, len)
+      else ctx.fillRect(R - len, p, len, 1)
+    }
+    ctx.fillStyle = c.muted
+    for (const t of ticks) {
+      if (!t.major) continue
+      const world = t.value + origin
+      const at = axis === 'x' ? world * camera.zoom + camera.x : world * camera.zoom + camera.y
+      if (at < R || at > length + 40) continue
+      if (busy.some((b) => Math.abs(at - b) < RULER_BADGE_EXCLUSION)) continue
+      if (axis === 'x')
+        ctx.fillText(rulerLabel(t.value), Math.round(at) + 2, R * RULER_TEXT_BASELINE)
+      else {
+        ctx.save()
+        ctx.translate(R * RULER_TEXT_BASELINE, Math.round(at) - 2)
+        ctx.rotate(-Math.PI / 2)
+        ctx.fillText(rulerLabel(t.value), 0, 0)
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+  }
+
+  // The selection's extent and its edge values (open-pencil `drawEdgeBadges`).
+  if (sel && sx && sy) {
+    ctx.save()
+    ctx.globalAlpha = RULER_HIGHLIGHT_ALPHA
+    ctx.fillStyle = SELECTION
+    const x1 = Math.max(R, sx[0] as number)
+    const y1 = Math.max(R, sy[0] as number)
+    if ((sx[1] as number) > x1) ctx.fillRect(x1, 0, (sx[1] as number) - x1, R)
+    if ((sy[1] as number) > y1) ctx.fillRect(0, y1, R, (sy[1] as number) - y1)
+    ctx.restore()
+    for (const axis of ['x', 'y'] as const) {
+      const [a, b] = (axis === 'x' ? sx : sy) as [number, number]
+      const o = axis === 'x' ? state.origin.x : state.origin.y
+      const labels = [
+        rulerEdgeLabel((axis === 'x' ? sel.x : sel.y) - o),
+        rulerEdgeLabel((axis === 'x' ? sel.x + sel.width : sel.y + sel.height) - o),
+      ] as const
+      const centers = separatedBadgeCenters(
+        [Math.max(R, a), b],
+        [badgeWidth(ctx, labels[0]), badgeWidth(ctx, labels[1])],
+      )
+      ctx.save()
+      ctx.beginPath()
+      if (axis === 'x') ctx.rect(R, 0, vw - R, R)
+      else ctx.rect(0, R, R, vh - R)
+      ctx.clip()
+      rulerBadge(ctx, labels[0], centers[0], axis, SELECTION)
+      rulerBadge(ctx, labels[1], centers[1], axis, SELECTION)
+      ctx.restore()
+    }
+  }
+
+  // A hovered guide's value as red text; a selected or dragged one as a red chip
+  // (open-pencil `drawGuideRulerPositions`, Penpot guides.cljs guide-pill).
+  for (const m of state.marks) {
+    const label = String(Math.round(m.value * 100) / 100 + 0)
+    ctx.save()
+    ctx.beginPath()
+    if (m.axis === 'x') ctx.rect(R, 0, vw - R, R)
+    else ctx.rect(0, R, R, vh - R)
+    ctx.clip()
+    if (m.chip) rulerBadge(ctx, label, m.at, m.axis, GUIDE_RED)
+    else {
+      ctx.fillStyle = GUIDE_RED
+      const w = ctx.measureText(label).width
+      if (m.axis === 'x') ctx.fillText(label, m.at - w / 2, R * RULER_TEXT_BASELINE)
+      else {
+        ctx.translate(R * RULER_TEXT_BASELINE, m.at + w / 2)
+        ctx.rotate(-Math.PI / 2)
+        ctx.fillText(label, 0, 0)
+      }
+    }
+    ctx.restore()
+  }
+
+  // The corner square covers where the rulers cross.
+  ctx.fillStyle = c.surface
+  ctx.fillRect(0, 0, R - 1, R - 1)
+  ctx.restore()
+}
+
+/** Is a screen point on a ruler (or their corner)? */
+export const onRuler = (p: Vec) => p.x < RULER_SIZE || p.y < RULER_SIZE
+
 /** Draw frame names, hover and selection in screen space, crisp at any DPR. */
 export function drawOverlay(
   canvas: HTMLCanvasElement,
@@ -413,4 +649,6 @@ export function drawOverlay(
     ctx.fillRect(m.x, m.y, m.width, m.height)
     blueRect(ctx, m, 1)
   }
+  // Last, so frame names, chips and handles slide under them (research 20 §1.2).
+  if (state.rulers) drawRulers(ctx, size, camera, state.rulers)
 }

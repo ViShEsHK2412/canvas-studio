@@ -828,6 +828,22 @@ export const COMMANDS: readonly Command[] = [
     when: hasSelection,
     run: ({ services }) => cameraActions(services).fitSelection(),
   },
+  {
+    id: 'toggleRulers',
+    label: 'Rulers',
+    group: 'View',
+    // Figma View → Rulers (Shift+R); open-pencil view commands. A preference, so no undo step.
+    keys: ['Shift+KeyR'],
+    scope: 'surface',
+    repeat: false,
+    duringGesture: true,
+    keywords: 'show hide ruler measure',
+    run: () => {
+      const ui = useUi.getState()
+      ui.toggleRulers()
+      announce(ui.rulers ? 'Rulers hidden' : 'Rulers shown')
+    },
+  },
 
   // Help
   {
