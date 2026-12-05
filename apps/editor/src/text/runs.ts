@@ -9,7 +9,14 @@
  * (and shown through the node's CSS), so runs survive an edit exactly.
  */
 
-import type { Font, RunStyle as SchemaRunStyle } from '@canvas/schema'
+import { cleanFeatures, featureOn } from '@canvas/codec'
+import type {
+  FeatureTag,
+  Font,
+  FontFeatures,
+  ParagraphStyle,
+  RunStyle as SchemaRunStyle,
+} from '@canvas/schema'
 
 export type RunStyle = Readonly<SchemaRunStyle>
 
@@ -22,6 +29,8 @@ export interface TextRun {
 export interface TextContent {
   characters: string
   runs: TextRun[]
+  /** List state per paragraph (schema TextContent.paragraphs); left out when there is none. */
+  paragraphs?: ParagraphStyle[] | undefined
 }
 
 export interface Segment {
@@ -38,13 +47,76 @@ export const EMPTY_TEXT: TextContent = { characters: '', runs: [] }
 const isEmptyStyle = (style: RunStyle | null | undefined) =>
   !style || Object.values(style).every((v) => v === undefined)
 
+/** Equal style values: plain values by identity, feature maps by their tags and switches. */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
+  const x = a as Record<string, unknown>
+  const y = b as Record<string, unknown>
+  const kx = Object.keys(x).filter((k) => x[k] !== undefined)
+  const ky = Object.keys(y).filter((k) => y[k] !== undefined)
+  return kx.length === ky.length && kx.every((k) => x[k] === y[k])
+}
+
 /** Same keys and values, order ignored. */
 export function sameStyle(a: RunStyle | null, b: RunStyle | null): boolean {
   if (isEmptyStyle(a) && isEmptyStyle(b)) return true
   if (!a || !b) return false
   const ka = defined(a)
   if (ka.length !== defined(b).length) return false
-  return ka.every((k) => a[k] === b[k])
+  return ka.every((k) => sameValue(a[k], b[k]))
+}
+
+/**
+ * The feature switches a range needs on top of the node's (`base`) to show `want` (both stored
+ * minimal: a tag left out has its default). Undefined when the node already shows `want`.
+ */
+export function featureDiff(
+  want: FontFeatures | undefined,
+  base: FontFeatures | undefined,
+): FontFeatures | undefined {
+  const out: FontFeatures = {}
+  const tags = new Set([...Object.keys(want ?? {}), ...Object.keys(base ?? {})]) as Set<FeatureTag>
+  for (const tag of [...tags].sort()) {
+    const on = featureOn(want, tag)
+    if (on !== featureOn(base, tag)) out[tag] = on
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** What a range shows: the node's features with the range's own over them, minimal. */
+export const shownFeatures = (
+  base: FontFeatures | undefined,
+  own: FontFeatures | undefined,
+): FontFeatures | undefined => cleanFeatures({ ...base, ...own })
+
+/** One paragraph style in its normal form: `{}` when plain, level left out at 1. */
+export function normalParagraph(p: ParagraphStyle | null | undefined): ParagraphStyle {
+  if (!p?.list) return {}
+  const level = Math.max(1, Math.min(5, Math.round(p.level ?? 1)))
+  return level > 1 ? { list: p.list, level } : { list: p.list }
+}
+
+/**
+ * Paragraph styles for `count` paragraphs: at most one per paragraph, trailing plain entries
+ * trimmed, undefined when none is left (text without lists has no `paragraphs` key).
+ */
+export function trimParagraphs(
+  paragraphs: readonly ParagraphStyle[] | undefined,
+  count: number,
+): ParagraphStyle[] | undefined {
+  if (!paragraphs?.length) return undefined
+  const out = paragraphs.slice(0, count).map(normalParagraph)
+  while (out.length && !out.at(-1)?.list) out.pop()
+  return out.length ? out : undefined
+}
+
+const withParagraphs = (
+  text: TextContent,
+  paragraphs: readonly ParagraphStyle[] | undefined,
+): TextContent => {
+  const trimmed = trimParagraphs(paragraphs, text.characters.split('\n').length)
+  return trimmed ? { ...text, paragraphs: trimmed } : text
 }
 
 type Key = keyof SchemaRunStyle
@@ -98,9 +170,13 @@ export function toLines(content: TextContent | undefined): Line[] {
  * Join lines back into characters + runs. Adjacent equal styles merge, also across the '\n'
  * between lines when only newlines sit between them, so styling 12,000 lines at once makes one
  * run, not one per line (break 2g M3; open-pencil `StyleRun`s span line breaks too, and toLines
- * already cuts runs at '\n'). Unstyled text has no run.
+ * already cuts runs at '\n'). Unstyled text has no run. `paragraphs` (one list state per line)
+ * passes through, trimmed (research 21 §1.6).
  */
-export function fromLines(lines: readonly Line[]): TextContent {
+export function fromLines(
+  lines: readonly Line[],
+  paragraphs?: readonly ParagraphStyle[],
+): TextContent {
   let characters = ''
   const runs: TextRun[] = []
   // True while nothing but newlines has been added since the last run ended.
@@ -125,14 +201,19 @@ export function fromLines(lines: readonly Line[]): TextContent {
       }
     }
   })
-  return { characters, runs }
+  return withParagraphs({ characters, runs }, paragraphs)
 }
+
+/** The content in its normal form (runs merged, paragraphs trimmed): what a round trip gives. */
+export const normalText = (content: TextContent | undefined): TextContent =>
+  fromLines(toLines(content), content?.paragraphs)
 
 /** Normalised equality (runs compared after a round trip, so equivalent runs compare equal). */
 export function sameText(a: TextContent | undefined, b: TextContent | undefined): boolean {
-  const x = fromLines(toLines(a))
-  const y = fromLines(toLines(b))
+  const x = normalText(a)
+  const y = normalText(b)
   if (x.characters !== y.characters || x.runs.length !== y.runs.length) return false
+  if (JSON.stringify(x.paragraphs ?? []) !== JSON.stringify(y.paragraphs ?? [])) return false
   return x.runs.every((r, i) => {
     const s = y.runs[i] as TextRun
     return r.start === s.start && r.length === s.length && sameStyle(r.style, s.style)
@@ -170,7 +251,10 @@ export function planCommit(start: TextContent, end: TextContent, conflict: boole
 
 // ---- per-range styling (Figma: panel edits and Ctrl+B / I / U apply to the selected characters) ----
 
-/** The style keys a range can carry; all but `color` are Font keys too. */
+/**
+ * The style keys the panel edits per range; all but `color` are Font keys too. (`link` is a
+ * range key with no Font counterpart; the link popover sets it.)
+ */
 export const RUN_KEYS = [
   'family',
   'size',
@@ -178,14 +262,18 @@ export const RUN_KEYS = [
   'italic',
   'letterSpacing',
   'decoration',
+  'features',
   'color',
 ] as const satisfies readonly Key[]
 export const RUN_FONT_KEYS = RUN_KEYS.filter((k) => k !== 'color') as readonly Exclude<
   Key,
-  'color'
+  'color' | 'link'
 >[]
 
-/** A change to a range's style: a value sets the key, `undefined` gives it back to the node. */
+/**
+ * A change to a range's style: a value sets the key, `undefined` gives it back to the node.
+ * `features` is what the range should show (patchStyle stores only its difference from the node).
+ */
 export type StylePatch = { -readonly [K in Key]?: SchemaRunStyle[K] | undefined }
 
 /** What a range shows where it sets nothing: the node's font plus its solid text colour. */
@@ -210,7 +298,11 @@ export function patchStyle(
   const next: Record<string, unknown> = { ...(style ?? {}) }
   for (const key of Object.keys(patch) as Key[]) {
     const value = patch[key]
-    if (value === undefined || value === baseValue(base, key)) delete next[key]
+    if (key === 'features') {
+      const own = value === undefined ? undefined : featureDiff(patch.features, base.features)
+      if (own) next.features = own
+      else delete next.features
+    } else if (value === undefined || value === baseValue(base, key)) delete next[key]
     else next[key] = value
   }
   for (const key of Object.keys(next)) if (next[key] === undefined) delete next[key]
@@ -231,7 +323,7 @@ export function styleRange(
   const text = content.characters
   const a = snap(text, Math.max(0, Math.min(from, to)))
   const b = snap(text, Math.min(text.length, Math.max(from, to)))
-  if (a >= b) return fromLines(toLines(content))
+  if (a >= b) return normalText(content)
   const cut = (lines: Line[]) => {
     // Split segments at a and b (lines are joined by one '\n' each).
     let at = 0
@@ -256,7 +348,22 @@ export function styleRange(
       return out
     })
   }
-  return fromLines(cut(toLines(content)))
+  return fromLines(cut(toLines(content)), content.paragraphs)
+}
+
+/**
+ * Set a link on characters [from, to) (or remove it with null). Creating a link underlines the
+ * range where it isn't already (open-pencil / Figma look: links draw in the text's own colour and
+ * decoration); removing it takes that underline away again (research 21 §2.1, [verify]).
+ */
+export function linkPatch(url: string | null): (style: RunStyle | null) => StylePatch {
+  return (style) => {
+    if (url) return style?.decoration ? { link: url } : { link: url, decoration: 'underline' }
+    if (!style?.link) return {}
+    return style.decoration === 'underline'
+      ? { link: undefined, decoration: undefined }
+      : { link: undefined }
+  }
 }
 
 /**
@@ -295,7 +402,7 @@ export function stylesInRange(content: TextContent, from: number, to: number): (
  * layer), drop run keys equal to the font, and return both. Colour stays in runs (fills are paints).
  */
 export function foldRuns(content: TextContent, font: Font = {}): { text: TextContent; font: Font } {
-  const text = fromLines(toLines(content))
+  const text = normalText(content)
   if (text.characters.length === 0 || text.runs.length === 0) return { text, font }
   const nextFont: Record<string, unknown> = { ...font }
   const covered = (r: TextRun[]) => {
@@ -307,27 +414,41 @@ export function foldRuns(content: TextContent, font: Font = {}): { text: TextCon
     }
     return !/[^\n]/.test(text.characters.slice(at))
   }
+  let foldedFeatures = false
   for (const key of RUN_FONT_KEYS) {
     const values = text.runs.map((r) => r.style[key])
     const first = values[0]
-    if (first === undefined || values.some((v) => v !== first) || !covered(text.runs)) continue
-    if (first === DEFAULTS[key]) delete nextFont[key]
+    if (first === undefined || values.some((v) => !sameValue(v, first)) || !covered(text.runs))
+      continue
+    if (key === 'features') {
+      // Runs hold their difference from the node's features: fold what they show.
+      const shown = shownFeatures(font.features, first as FontFeatures)
+      if (shown) nextFont.features = shown
+      else delete nextFont.features
+      foldedFeatures = true
+    } else if (first === DEFAULTS[key]) delete nextFont[key]
     else nextFont[key] = first
   }
   const base = nextFont as BaseStyle
   const runs: TextRun[] = []
   for (const r of text.runs) {
-    const style = patchStyle(r.style, {}, base)
+    const { features: _, ...rest } = r.style
+    const own = foldedFeatures ? rest : r.style
+    const style = patchStyle(own, {}, base)
     const cleaned = style ? patchStyle(style, pickEqual(style, base), base) : null
     if (cleaned) runs.push({ ...r, style: cleaned })
   }
-  return { text: fromLines(toLines({ characters: text.characters, runs })), font: nextFont as Font }
+  return {
+    text: fromLines(toLines({ characters: text.characters, runs }), content.paragraphs),
+    font: nextFont as Font,
+  }
 }
 
 /** The keys of `style` whose value the base already shows, as a patch that removes them. */
 function pickEqual(style: RunStyle, base: BaseStyle): StylePatch {
   const patch: StylePatch = {}
-  for (const key of defined(style)) if (style[key] === baseValue(base, key)) patch[key] = undefined
+  for (const key of defined(style))
+    if (key !== 'features' && style[key] === baseValue(base, key)) patch[key] = undefined
   return patch
 }
 

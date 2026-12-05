@@ -295,6 +295,46 @@ const FontWeight = z.number().int().min(1).max(1000)
 const LetterSpacing = finite.min(-1).max(5)
 const Decoration = z.enum(['none', 'underline', 'strike'])
 
+const SS = Array.from({ length: 20 }, (_, i) => `ss${String(i + 1).padStart(2, '0')}` as const)
+/**
+ * OpenType feature tags the panel can switch (Figma Type settings → Details; open-pencil
+ * `packages/vue/src/controls/typography/features.ts`, MIT). Features a font applies by itself
+ * (ccmp, locl, mark…) are never offered, so they are not here.
+ */
+export const FeatureTag = z.enum([
+  'liga',
+  'calt',
+  'kern',
+  'dlig',
+  'hlig',
+  'case',
+  'cpsp',
+  'pnum',
+  'tnum',
+  'lnum',
+  'onum',
+  'frac',
+  'zero',
+  'sups',
+  'subs',
+  'ordn',
+  'salt',
+  'swsh',
+  'titl',
+  ...SS,
+])
+export type FeatureTag = z.infer<typeof FeatureTag>
+/**
+ * OpenType switches (Figma Type details, open-pencil `fontFeatures`). Only stored when they differ
+ * from the font's default: `liga` / `calt` / `kern` are stored as false, the rest as true.
+ * A partial record: a record with an enum key would require every tag.
+ */
+export const FontFeatures = z.partialRecord(FeatureTag, z.boolean())
+export type FontFeatures = z.infer<typeof FontFeatures>
+
+/** Figma nests list items at most this deep (open-pencil MAX_LIST_INDENTATION). */
+export const MAX_LIST_LEVEL = 5
+
 /** The type style of a whole text node; `text.runs` override parts of it per range. */
 export const Font = z.strictObject({
   family: FontFamily.optional(),
@@ -319,8 +359,33 @@ export const Font = z.strictObject({
   maxLines: z.number().int().min(1).max(1000).optional(),
   /** Vertical trim: cut the box to cap height / baseline (`text-box`). */
   trim: z.boolean().optional(),
+  /** px between two list items (Figma / open-pencil `listSpacing`). Paragraph spacing applies elsewhere. */
+  listSpacing: finite.min(0).max(1000).optional(),
+  /** List markers hang outside the text box (Figma / open-pencil `hangingList`). */
+  hangingList: z.boolean().optional(),
+  /** OpenType switches for the whole layer (CSS `font-feature-settings`, `font-kerning`). */
+  features: FontFeatures.optional(),
 })
 export type Font = z.infer<typeof Font>
+
+/** Links Figma accepts (open-pencil `packages/core/src/text/links.ts` LINK_URL), without tel:. */
+const LINK_URL = /^(?:https?:\/\/[^\s/?#]+\S*|mailto:\S+)$/
+const FOLLOWABLE = new Set(['http:', 'https:', 'mailto:'])
+// The WHATWG URL parser (browsers and Node have it; this package is typed without DOM or Node).
+const ParseUrl = (globalThis as unknown as { URL: new (v: string) => { protocol: string } }).URL
+/** A link target: http, https or mailto only, at most 2048 characters, nothing that hides text. */
+export const LinkUrl = z
+  .string()
+  .max(2048, 'links can be at most 2048 characters')
+  .regex(LINK_URL, 'links are http(s):// or mailto: addresses')
+  .refine((v) => !UNSAFE_TEXT.test(v), 'links cannot contain control or text-direction characters')
+  .refine((v) => {
+    try {
+      return FOLLOWABLE.has(new ParseUrl(v).protocol)
+    } catch {
+      return false
+    }
+  }, 'not a valid link')
 
 /**
  * The style of a range of characters: what Figma, open-pencil (`StyleRun`) and Penpot style per
@@ -336,6 +401,13 @@ export const RunStyle = z.strictObject({
   decoration: Decoration.optional(),
   /** A solid text colour for the range (the node's fills paint the rest). */
   color: Color.optional(),
+  /**
+   * Where the range links to (Figma `hyperlink` of type URL, open-pencil `hyperlink`). The canvas
+   * draws it as plain styled text; only export renders an <a>.
+   */
+  link: LinkUrl.optional(),
+  /** OpenType switches for the range, merged over the node's (`runCss` emits the merged list). */
+  features: FontFeatures.optional(),
 })
 export type RunStyle = z.infer<typeof RunStyle>
 
@@ -368,10 +440,42 @@ export type ImageContent = z.infer<typeof ImageContent>
 /** Most style runs one text layer can hold. */
 export const MAX_TEXT_RUNS = 10_000
 
-export const TextContent = z.strictObject({
-  characters: z.string().max(100_000),
-  runs: z.array(TextRun).max(MAX_TEXT_RUNS).default([]),
-})
+/**
+ * One paragraph's list state (Figma `textData.lines[i]`, open-pencil `TextParagraphStyle`, Penpot
+ * paragraph `:list-style-type`). `{}` is a plain paragraph.
+ */
+export const ParagraphStyle = z
+  .strictObject({
+    list: z.enum(['bullet', 'number']).optional(),
+    /** Nesting, 1..5. Only list items have one; when it is left out, a list item is level 1. */
+    level: z.number().int().min(1).max(MAX_LIST_LEVEL).optional(),
+  })
+  .refine((p) => p.level === undefined || p.list !== undefined, 'only list items have a level')
+export type ParagraphStyle = z.infer<typeof ParagraphStyle>
+
+export const TextContent = z
+  .strictObject({
+    characters: z.string().max(100_000),
+    runs: z.array(TextRun).max(MAX_TEXT_RUNS).default([]),
+    /**
+     * Per paragraph (characters split at newlines), by index. Missing entries are plain, and a
+     * trailing run of `{}` is trimmed, so text without lists has no `paragraphs` at all. Setting
+     * `characters` without `paragraphs` drops the list state.
+     */
+    paragraphs: z.array(ParagraphStyle).max(100_001).optional(),
+  })
+  .superRefine((t, ctx) => {
+    if (!t.paragraphs) return
+    let count = 1
+    for (const ch of t.characters) if (ch === '\n') count++
+    if (t.paragraphs.length > count)
+      ctx.addIssue({
+        code: 'custom',
+        message: 'more paragraph styles than paragraphs',
+        path: ['paragraphs'],
+      })
+  })
+export type TextContent = z.infer<typeof TextContent>
 
 /** Props that ops may set. Structural fields (id, type, parentId, children) are excluded. */
 export const NodeProps = z.strictObject({

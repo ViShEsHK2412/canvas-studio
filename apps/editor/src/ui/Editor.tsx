@@ -31,6 +31,7 @@ import { Announcer } from './announce.tsx'
 import { CommandPalette } from './CommandPalette.tsx'
 import s from './editor.module.css'
 import { SelectionInspector } from './inspector/Inspector.tsx'
+import { LinkPopover } from './inspector/linkPopover.tsx'
 import { LayersPanel, NavigatorColumn } from './layers/index.ts'
 import { ShortcutsDialog } from './ShortcutsDialog.tsx'
 import { useShortcuts } from './shortcuts.ts'
@@ -90,6 +91,7 @@ export function Editor() {
       <Toasts items={toasts} onDismiss={dismiss} />
       <ShortcutsDialog />
       <CommandPalette />
+      {ready ? <LinkPopover /> : null}
       <Announcer />
     </div>
   )

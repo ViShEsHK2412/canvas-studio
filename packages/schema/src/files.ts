@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CanvasNode, NodeId, RunStyle, TextRun } from './node.ts'
+import { CanvasNode, NodeId, RunStyle, TextContent, TextRun } from './node.ts'
 
 /**
  * Bump when the on-disk shape changes, and add a migration below.
@@ -126,13 +126,26 @@ export function dropInvalidRuns(data: Loose): { data: Loose; dropped: string[] }
   const dropped: string[] = []
   if (!Array.isArray(data.nodes)) return { data, dropped }
   const nodes = data.nodes.map((node) => {
-    if (!isObject(node) || !isObject(node.text) || !Array.isArray(node.text.runs)) return node
-    const runs = node.text.runs.filter((run, i) => {
-      const ok = TextRun.safeParse(run).success
-      if (!ok) dropped.push(`node ${String(node.id)}: dropped text run ${i} (invalid style)`)
-      return ok
-    })
-    return runs.length === node.text.runs.length ? node : { ...node, text: { ...node.text, runs } }
+    if (!isObject(node) || !isObject(node.text)) return node
+    let text = node.text
+    if (Array.isArray(text.runs)) {
+      const runs = text.runs.filter((run, i) => {
+        const ok = TextRun.safeParse(run).success
+        if (!ok) dropped.push(`node ${String(node.id)}: dropped text run ${i} (invalid style)`)
+        return ok
+      })
+      if (runs.length !== text.runs.length) text = { ...text, runs }
+    }
+    // Bad list state (hand-edited, or more entries than paragraphs) costs the lists, not the frame.
+    if (text.paragraphs !== undefined && typeof text.characters === 'string') {
+      const probe = { characters: text.characters, paragraphs: text.paragraphs }
+      if (!TextContent.safeParse(probe).success) {
+        dropped.push(`node ${String(node.id)}: dropped list styles (invalid paragraphs)`)
+        const { paragraphs: _, ...rest } = text
+        text = rest
+      }
+    }
+    return text === node.text ? node : { ...node, text }
   })
   return { data: { ...data, nodes }, dropped }
 }

@@ -108,7 +108,7 @@ export function recolor(key: string, v: ColorFieldValue): Change {
         const alpha = v.opacity === 'mixed' ? alphaOf(was) : v.opacity * alphaOf(base)
         return { ...r, style: { ...r.style, color: withAlpha(base, alpha) } }
       })
-      set.text = fromLines(toLines({ characters: text.characters, runs }))
+      set.text = fromLines(toLines({ characters: text.characters, runs }), text.paragraphs)
     }
     return set.fills || set.strokes || set.text ? { set } : null
   }

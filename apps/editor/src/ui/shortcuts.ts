@@ -45,7 +45,12 @@ import {
 } from './keys.ts'
 import { useLayerSearch } from './layers/search.ts'
 import { TEXT_KEY_COMMANDS } from './textKeys.ts'
-import { hasTextSelected, TEXT_TOGGLES_READY, toggleSelectedText } from './textToggles.ts'
+import {
+  hasTextSelected,
+  TEXT_TOGGLES_READY,
+  toggleSelectedList,
+  toggleSelectedText,
+} from './textToggles.ts'
 
 export { isShortcutSurface, isTypingTarget }
 
@@ -400,6 +405,27 @@ export const COMMANDS: readonly Command[] = [
       // No text layer selected (or not wired yet): the key stays with the browser.
       run: ({ services }) =>
         hasTextSelected(services) ? toggleSelectedText(services, kind) : false,
+    }),
+  ),
+  // Figma list shortcuts on selected text layers (open-pencil text-edit/keyboard.ts Digit8 /
+  // Digit7). While typing, the text editor handles them for the selected paragraphs.
+  ...(
+    [
+      ['bullet', 'Bulleted list', 'Mod+Shift+Digit8', 'list bullets unordered'],
+      ['number', 'Numbered list', 'Mod+Shift+Digit7', 'list numbers ordered'],
+    ] as const
+  ).map(
+    ([kind, label, chord, keywords]): Command => ({
+      id: `text.list.${kind}`,
+      label,
+      group: 'Edit',
+      keys: [chord],
+      scope: 'anywhere',
+      repeat: false,
+      keywords,
+      when: hasTextSelected,
+      run: ({ services }) =>
+        hasTextSelected(services) ? toggleSelectedList(services, kind) : false,
     }),
   ),
   // Figma text keys on selected text layers (size, weight, line height, letter spacing, align).

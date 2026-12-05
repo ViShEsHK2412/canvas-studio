@@ -16,6 +16,8 @@ import {
   $getSelection,
   $isElementNode,
   $isRangeSelection,
+  $setSelection,
+  type BaseSelection,
   COMMAND_PRIORITY_HIGH,
   createEditor,
   DRAGOVER_COMMAND,
@@ -25,6 +27,7 @@ import {
   HISTORY_MERGE_TAG,
   INSERT_LINE_BREAK_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
+  KEY_BACKSPACE_COMMAND,
   KEY_DOWN_COMMAND,
   KEY_ESCAPE_COMMAND,
   KEY_TAB_COMMAND,
@@ -38,22 +41,38 @@ import { describeFailure, type Services, useUi } from '../state/app.ts'
 import { isTypingTarget } from '../ui/keys.ts'
 import { applyTextKey, familyWeights } from '../ui/textKeys.ts'
 import {
+  $backspaceAtItemStart,
   $caretStyle,
+  $enterOnEmptyItem,
   $hasRange,
+  $indentList,
+  $insertParagraphKeepingList,
   $patchSelection,
   $readLines,
+  $readParagraphs,
+  $selectionLink,
+  $selectionList,
   $selectionStyles,
+  $selectLinkAtCaret,
   $setCaretStyle,
+  $setList,
+  $toggleList,
   $writeLines,
+  registerLinkEdges,
+  registerListMarks,
   registerRunStyles,
 } from './lexical.ts'
+import { linkFromInput } from './links.ts'
+import type { ListKind, ListValue } from './lists.ts'
 import {
   type BaseStyle,
   type FormatKind,
   foldRuns,
   formatPatch,
   fromLines,
+  linkPatch,
   nameFromText,
+  normalText,
   patchStyle,
   planCommit,
   type RunStyle,
@@ -126,6 +145,41 @@ export interface TextRange {
   selected: boolean
   /** Distinct run styles over the selection (or over all text for a caret); null = node style. */
   styles: readonly (RunStyle | null)[]
+  /** The list kind of the paragraphs the selection touches. */
+  list: ListValue
+  /** Some paragraph of the text is a list item (List spacing applies). */
+  anyList: boolean
+}
+
+/** The link popover's target: the selected characters of the text being typed. */
+export interface LinkTarget {
+  id: string
+  /** The selection's box in the editor window (client px), for placing the popover. */
+  rect: { left: number; top: number; width: number; height: number }
+  /** Their link (null = none, or several different ones). */
+  url: string | null
+}
+
+/**
+ * The selection's box inside a frame, mapped to the editor window: frames are iframes scaled by
+ * the canvas zoom, so iframe client px times the iframe's on-screen scale, plus its offset.
+ */
+function selectionRect(el: HTMLElement): LinkTarget['rect'] | null {
+  const doc = el.ownerDocument
+  const sel = doc.getSelection()
+  if (!sel || sel.rangeCount === 0) return null
+  const r = sel.getRangeAt(0).getBoundingClientRect()
+  const iframe = doc.defaultView?.frameElement as HTMLIFrameElement | null
+  if (!iframe) return { left: r.left, top: r.top, width: r.width, height: r.height }
+  const f = iframe.getBoundingClientRect()
+  const sx = f.width / (iframe.clientWidth || f.width || 1)
+  const sy = f.height / (iframe.clientHeight || f.height || 1)
+  return {
+    left: f.left + r.left * sx,
+    top: f.top + r.top * sy,
+    width: r.width * sx,
+    height: r.height * sy,
+  }
 }
 
 /**
@@ -138,6 +192,9 @@ const FORMAT_KEYS: Record<string, FormatKind> = {
   KeyU: 'underline',
   'Shift+KeyX': 'strike',
 }
+
+/** Figma's list shortcuts while typing: Ctrl+Shift+8 bulleted, Ctrl+Shift+7 numbered. */
+const LIST_KEYS: Record<string, ListKind> = { Digit8: 'bullet', Digit7: 'number' }
 
 interface Session {
   id: string
@@ -188,6 +245,9 @@ export class TextEditing {
   private endedName = ''
   private readonly listeners = new Set<() => void>()
   private rangeSnapshot: TextRange | null = null
+  private linkSnapshot: LinkTarget | null = null
+  /** The selection the link popover applies to (focus is in the popover meanwhile). */
+  private linkSelection: BaseSelection | null = null
 
   constructor(services: Services) {
     this.services = services
@@ -250,7 +310,14 @@ export class TextEditing {
     if (session) {
       next = session.editor.getEditorState().read(() => {
         const selected = $hasRange()
-        return { id: session.id, selected, styles: $selectionStyles(!selected) }
+        const { list, any } = $selectionList()
+        return {
+          id: session.id,
+          selected,
+          styles: $selectionStyles(!selected),
+          list,
+          anyList: any,
+        }
       })
     }
     const prev = this.rangeSnapshot
@@ -296,6 +363,89 @@ export class TextEditing {
     const weights = familyWeights(font.family)
     this.style((s) => runPatch(key, s, font, weights))
     this.updateRange()
+  }
+
+  /**
+   * The panel's List control while typing: the paragraphs the selection touches take the kind
+   * (null = plain), inside the session's one undo step. False when idle.
+   */
+  setList(kind: ListKind | null): boolean {
+    const session = this.session
+    if (!session) return false
+    session.editor.update(() => $setList(kind), { discrete: true })
+    return true
+  }
+
+  /** The open link popover (Ctrl+K while typing), or null. */
+  get linkTarget(): LinkTarget | null {
+    return this.linkSnapshot
+  }
+
+  /**
+   * Ctrl+K while typing (open-pencil keyboard.ts `KeyK: addLink`): open the link popover for the
+   * selected characters. A caret inside a link selects the whole link first; a caret elsewhere
+   * has nothing to link, so nothing opens.
+   */
+  private openLink(): void {
+    const session = this.session
+    if (!session) return
+    const { editor } = session
+    let url: string | null | 'mixed' = null
+    let saved: BaseSelection | null = null
+    editor.update(
+      () => {
+        const found = $selectLinkAtCaret()
+        if (!$hasRange()) return
+        url = found ?? $selectionLink()
+        saved = $getSelection()?.clone() ?? null
+      },
+      { discrete: true },
+    )
+    if (!saved) return
+    const rect = selectionRect(session.el)
+    if (!rect) return
+    this.linkSelection = saved
+    this.linkSnapshot = { id: session.id, rect, url: url === 'mixed' ? null : url }
+    for (const l of this.listeners) l()
+  }
+
+  /** Close the link popover; focus and the selection go back to the text. */
+  closeLink(): void {
+    if (!this.linkSnapshot) return
+    this.linkSnapshot = null
+    for (const l of this.listeners) l()
+    const session = this.session
+    const saved = this.linkSelection
+    this.linkSelection = null
+    if (!session) return
+    this.refocus()
+    if (saved)
+      session.editor.update(() => $setSelection(saved.clone()), {
+        discrete: true,
+        tag: HISTORY_MERGE_TAG,
+      })
+  }
+
+  /**
+   * Set (or, with null, remove) the link of the characters the popover was opened for, inside the
+   * typing session (its one undo step). A new link underlines its range where it isn't already.
+   */
+  setLink(url: string | null): void {
+    const session = this.session
+    const saved = this.linkSelection
+    if (!session || !saved) return
+    const base = baseStyleOf(this.services.store.get(session.id))
+    session.editor.update(
+      () => {
+        $setSelection(saved.clone())
+        $patchSelection(linkPatch(url), base)
+        // Styling split the text nodes; the selection was moved onto the pieces.
+        this.linkSelection = $getSelection()?.clone() ?? null
+      },
+      { discrete: true },
+    )
+    if (this.linkSnapshot) this.linkSnapshot = { ...this.linkSnapshot, url }
+    for (const l of this.listeners) l()
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -409,7 +559,7 @@ export class TextEditing {
     const el = this.elementFor(id)
     const frameId = store.doc.frameOf(id)
     if (!node || !el || !frameId) throw new Error(`text layer ${id} is not on screen`)
-    const start = fromLines(toLines(node.text))
+    const start = normalText(node.text)
     const opts = this.pending
     this.pending = {}
     const initial = opts.text ?? start
@@ -420,7 +570,7 @@ export class TextEditing {
     })
     editor.update(
       () => {
-        $writeLines(toLines(initial))
+        $writeLines(toLines(initial), initial.paragraphs)
         const paragraph = $getRoot().getFirstChild()
         if (!$isElementNode(paragraph)) return
         if (opts.selectAll) paragraph.select(0, paragraph.getChildrenSize())
@@ -448,15 +598,15 @@ export class TextEditing {
         .slice(0, room)
         .split('\n')
         .forEach((line, i) => {
+          // Pasted lines continue the list item they land in (research 21 §1.6).
+          if (i > 0) $insertParagraphKeepingList()
           const at = $getSelection()
-          if (!$isRangeSelection(at)) return
-          if (i > 0) at.insertParagraph()
-          if (line) at.insertText(line)
+          if (line && $isRangeSelection(at)) at.insertText(line)
         })
     }
+    // Enter in a list item continues the list; on an empty item it steps out instead.
     const paragraph = () => {
-      const selection = $getSelection()
-      if ($isRangeSelection(selection)) selection.insertParagraph()
+      if (!$enterOnEmptyItem()) $insertParagraphKeepingList()
       return true
     }
     const block = (event: Event | null) => {
@@ -468,7 +618,9 @@ export class TextEditing {
       registerHistory(editor, createEmptyHistoryState(), 300),
       // Break 2f M2: typing stops at the schema's limit, so the save is never refused for it.
       registerMaxLength(editor, MAX_CHARS, full),
-      registerRunStyles(editor),
+      registerRunStyles(editor, () => store.get(id)?.font),
+      registerLinkEdges(editor),
+      registerListMarks(editor),
       // Enter starts a paragraph (characters hold '\n'; Figma paragraph spacing goes between them).
       // Plain text would insert a <br>; Shift+Enter is a new paragraph too (no soft breaks yet).
       editor.registerCommand(INSERT_PARAGRAPH_COMMAND, paragraph, COMMAND_PRIORITY_HIGH),
@@ -486,6 +638,20 @@ export class TextEditing {
             return true
           }
           if (!(event.ctrlKey || event.metaKey) || event.altKey) return false
+          // Ctrl+K adds a link while typing. Outside typing it stays the command palette
+          // (shortcuts.ts): the frame's iframe has the key first, and never passes it on.
+          if (event.code === 'KeyK' && !event.shiftKey) {
+            event.preventDefault()
+            queueMicrotask(() => this.openLink())
+            return true
+          }
+          // Figma Ctrl+Shift+8 / 7: bulleted / numbered list over the paragraphs in the selection.
+          const list = event.shiftKey ? LIST_KEYS[event.code] : undefined
+          if (list) {
+            event.preventDefault()
+            $toggleList(list)
+            return true
+          }
           const kind = FORMAT_KEYS[event.shiftKey ? `Shift+${event.code}` : event.code]
           if (!kind) return false
           event.preventDefault()
@@ -502,7 +668,15 @@ export class TextEditing {
           const data =
             (event as ClipboardEvent).clipboardData ?? (event as InputEvent).dataTransfer ?? null
           event.preventDefault()
-          insert(sanitizePaste(data?.getData('text/plain') ?? ''))
+          const text = sanitizePaste(data?.getData('text/plain') ?? '')
+          // A link pasted over selected characters links them instead of replacing them
+          // (research 21 §2.1 [verify]): one line that the link field would accept.
+          const url = !text.includes('\n') && $hasRange() ? linkFromInput(text) : undefined
+          if (url) {
+            $patchSelection(linkPatch(url), baseStyleOf(this.services.store.get(id)))
+            return true
+          }
+          insert(text)
           return true
         },
         COMMAND_PRIORITY_HIGH,
@@ -511,7 +685,18 @@ export class TextEditing {
         KEY_TAB_COMMAND,
         (event) => {
           event.preventDefault()
-          insert('\t')
+          // In a list item Tab nests it and Shift+Tab unnests it; elsewhere Tab types a tab
+          // (open-pencil keyboard.ts).
+          if (!$indentList(event.shiftKey ? -1 : 1)) insert('\t')
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+      editor.registerCommand(
+        KEY_BACKSPACE_COMMAND,
+        (event) => {
+          if (!$backspaceAtItemStart()) return false
+          event.preventDefault()
           return true
         },
         COMMAND_PRIORITY_HIGH,
@@ -558,7 +743,7 @@ export class TextEditing {
         // again once nothing else is previewing.
         const node = store.get(id)
         if (session?.last && touched?.has(id) && !store.hasPreview && node)
-          if (!sameText(fromLines(toLines(node.text)), session.last)) session.last = null
+          if (!sameText(node.text, session.last)) session.last = null
         if (touched === null || touched.has(id)) this.scheduleCheck()
       }),
     ]
@@ -741,7 +926,7 @@ export class TextEditing {
   }
 
   private read(session: Session): TextContent {
-    return fromLines(session.editor.getEditorState().read($readLines))
+    return session.editor.getEditorState().read(() => fromLines($readLines(), $readParagraphs()))
   }
 
   private preview(): void {
@@ -801,6 +986,10 @@ export class TextEditing {
     session.dispose()
     session.detach()
     session.editor.setRootElement(null)
+    const hadLink = this.linkSnapshot !== null
+    this.linkSnapshot = null
+    this.linkSelection = null
+    if (hadLink) for (const l of this.listeners) l()
     this.updateRange()
     // Give keyboard focus back to the canvas if it is still inside the frame.
     if (session.el.ownerDocument.hasFocus()) session.restoreFocus?.focus({ preventScroll: true })

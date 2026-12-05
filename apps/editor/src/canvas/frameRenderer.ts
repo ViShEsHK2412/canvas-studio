@@ -1,4 +1,12 @@
-import { cssFor, cssText, runCss, strokeOverlayCss, TEXT_RULES } from '@canvas/codec'
+import {
+  cssFor,
+  cssText,
+  listMarks,
+  paragraphAttrs,
+  runCss,
+  strokeOverlayCss,
+  TEXT_RULES,
+} from '@canvas/codec'
 import type { CanvasNode } from '@canvas/schema'
 import type { DocStore } from '../state/docStore.ts'
 import { toLines } from '../text/runs.ts'
@@ -147,16 +155,26 @@ export class FrameRenderer {
    * leaving typing then moves nothing, and mixed styles show outside editing too.
    */
   private applyText(el: HTMLElement, node: CanvasNode): void {
-    const key = JSON.stringify(node.text ?? null)
+    // Runs with OpenType features merge them over the node's (codec runCss), so those count too.
+    const key = JSON.stringify([node.text ?? null, node.font?.features ?? null])
     if (this.textKeys.get(el) === key && el.firstChild) return
     this.textKeys.set(el, key)
     const doc = this.document
-    const paragraphs = toLines(node.text).map((line) => {
+    const marks = listMarks(node.text)
+    const paragraphs = toLines(node.text).map((line, i) => {
       const p = doc.createElement('p')
+      // List items (research 21 §1.4): flat <p>s, the DOM Lexical edits too.
+      const { attrs, css: pcss } = paragraphAttrs(marks[i] ?? null)
+      for (const [name, value] of Object.entries(attrs)) p.setAttribute(name, value)
+      const pstyle = cssText(pcss)
+      if (pstyle) p.setAttribute('style', pstyle)
       for (const seg of line) {
         const span = doc.createElement('span')
-        const css = cssText(runCss(seg.style ?? undefined))
+        const css = cssText(runCss(seg.style ?? undefined, node.font))
         if (css) span.setAttribute('style', css)
+        // A link stays a span: frames are iframes, so a click must never navigate (research 21
+        // §2.3). Only export renders an <a>.
+        if (seg.style?.link) span.setAttribute('data-link', '')
         span.textContent = seg.text
         p.append(span)
       }

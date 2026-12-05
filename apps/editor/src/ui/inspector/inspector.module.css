@@ -146,6 +146,30 @@
     min-width: 0;
   }
 
+  /* Link input with its Open / Remove buttons (open-pencil LinkField): the field takes the rest. */
+  .linkRow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-columns: 28px;
+    grid-auto-flow: column;
+    gap: var(--row-gap);
+    align-items: start;
+    min-width: 0;
+  }
+
+  /* The Ctrl+K link popover: as wide as the text options popover. */
+  .linkPopover {
+    width: 264px;
+    padding: 12px;
+  }
+
+  /* Where the Ctrl+K popover hangs from: the selected characters' box, never hit by the pointer. */
+  .linkAnchor {
+    position: fixed;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
   /* The "…" text options popover: 264px (FigCraft Type settings), DESIGN §9.11 surface. */
   .popover {
     display: flex;

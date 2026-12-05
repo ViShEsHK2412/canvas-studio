@@ -1,4 +1,5 @@
-import type { CanvasNode, Font } from '@canvas/schema'
+import { featureOn } from '@canvas/codec'
+import type { CanvasNode, FeatureTag, Font } from '@canvas/schema'
 import {
   Captioned,
   Checkbox,
@@ -23,22 +24,50 @@ import {
   AlignVerticalJustifyStart,
   ArrowDownUp,
   ArrowLeftRight,
+  BetweenVerticalStart,
   Ellipsis,
+  List,
+  ListIndentDecrease,
   ListOrdered,
+  Minus,
   MoveHorizontal,
   MoveVertical,
   Pilcrow,
+  Rows3,
   Square,
 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { measureNode } from '../../canvas/measure.ts'
 import type { Services } from '../../state/app.ts'
 import { useServices } from '../../state/app.ts'
+import {
+  FEATURE_SWITCHES,
+  type FeatureChanges,
+  NUMBER_POSITIONS,
+  NUMBER_STYLES,
+  type NumberPosition,
+  type NumberStyle,
+  numberPositionChanges,
+  numberPositionOf,
+  numberStyleChanges,
+  numberStyleOf,
+  withFeatures,
+} from '../../text/features.ts'
+import {
+  type ListKind,
+  type ListValue,
+  listSetChange,
+  listValue,
+  paragraphsOf,
+} from '../../text/lists.ts'
+import { EMPTY_TEXT, linkPatch, styleRange, stylesInRange } from '../../text/runs.ts'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
 import { FontPicker } from './fontPicker.tsx'
 import { primaryFamily, useLocalFonts, weightsOf } from './fonts.ts'
 import s from './inspector.module.css'
+import { LinkField } from './linkPopover.tsx'
+import { useTextRange } from './textStyle.ts'
 
 const ignore = () => {}
 
@@ -115,6 +144,19 @@ const RESIZING = [
   { value: 'fixed', label: 'Fixed size', icon: <Square size={14} aria-hidden /> },
 ] as const
 
+/** open-pencil `listOptions` (no checklist: FigJam only); Penpot list-options*. */
+const LISTS = [
+  { value: 'none', label: 'No list', icon: <Minus size={16} aria-hidden /> },
+  { value: 'bullet', label: 'Bulleted list', icon: <List size={16} aria-hidden /> },
+  { value: 'number', label: 'Numbered list', icon: <ListOrdered size={16} aria-hidden /> },
+] as const
+
+const TABS = [
+  { value: 'basics', label: 'Basics' },
+  { value: 'details', label: 'Details' },
+] as const
+type Tab = (typeof TABS)[number]['value']
+
 type Resizing = 'auto' | 'height' | 'fixed'
 export const resizingOf = (n: CanvasNode): Resizing =>
   n.width?.mode === 'fixed' || n.width?.mode === 'fill'
@@ -163,15 +205,18 @@ function usedFamilies(services: Services): string[] {
 /**
  * Typography (open-pencil TypographySection, Penpot text menu, Figma UI3 Typography). Rows: font ·
  * weight + size · line height + letter spacing · horizontal align + "…" · vertical align +
- * resizing. "…" holds what is used less (case, decoration, paragraph spacing, max lines, italic,
- * trim), like Penpot's "more options". With characters selected while typing, the panel shows and
- * styles just them (textStyle.ts).
+ * resizing. "…" holds what is used less, like Penpot's "more options", in Figma's two tabs:
+ * Basics (case, decoration, list, paragraph and list spacing, max lines, link, italic, trim) and
+ * Details (OpenType features). With characters selected while typing, the panel shows and styles
+ * just them (textStyle.ts).
  */
 export function TextSection(p: SectionProps) {
   const services = useServices()
   const [more, setMore] = useState(false)
+  const [tab, setTab] = useState<Tab>('basics')
   const moreRef = useRef<HTMLButtonElement>(null)
   const fonts = useLocalFonts()
+  const range = useTextRange(services.textEdit)
   if (!p.nodes.every((n) => n.type === 'text')) return null
   const font = (n: CanvasNode): Font => n.font ?? {}
   const setFont =
@@ -200,6 +245,45 @@ export function TextSection(p: SectionProps) {
   const italic = shared(p.nodes, (n) => font(n).italic ?? false)
   const trim = shared(p.nodes, (n) => font(n).trim ?? false)
   const setFamily = (v: string) => setFont((f) => put(f, 'family', v || undefined))
+
+  // Link (research 21 §2.4): one text layer, or the selected characters while typing in it
+  // (open-pencil LinkField: "of the whole text when none are selected").
+  const layerIds = new Set(p.nodes.map((n) => n.id))
+  const only = layerIds.size === 1 ? p.nodes[0] : undefined
+  const typing = only && range?.id === only.id ? range : null
+  const showLink = !!only && (!typing || typing.selected)
+  const links = new Set(
+    (typing
+      ? typing.styles
+      : stylesInRange(only?.text ?? EMPTY_TEXT, 0, only?.text?.characters.length ?? 0)
+    ).map((st) => st?.link ?? null),
+  )
+  const link = links.size === 1 ? ([...links][0] ?? null) : null
+  const setLink = (url: string | null) => {
+    if (typing) {
+      services.textEdit.style(linkPatch(url))
+      return
+    }
+    void p.ed
+      .commit((n) => {
+        const text = n.text
+        if (!text) return null
+        return { set: { text: styleRange(text, 0, text.characters.length, linkPatch(url)) } }
+      }, 'link')
+      .catch(ignore)
+  }
+
+  // Lists (research 21 §1.7): the selected paragraphs while typing in the layer, else all of the
+  // text of every selected layer.
+  const layers = p.nodes.filter((n, i) => p.nodes.findIndex((m) => m.id === n.id) === i)
+  const allParagraphs = layers.flatMap((n) => paragraphsOf(n.text))
+  const listShown: ListValue = typing ? typing.list : listValue(allParagraphs)
+  const anyList = typing ? typing.anyList : allParagraphs.some((q) => !!q.list)
+  const hanging = shared(p.nodes, (n) => font(n).hangingList ?? false)
+  const setList = (kind: ListKind | null) => {
+    if (typing) services.textEdit.setList(kind)
+    else void p.ed.commit(listSetChange(kind), 'list').catch(ignore)
+  }
 
   return (
     // open-pencil TypographySection (research 14 §5): "Typography", so a text layer's panel doesn't
@@ -339,76 +423,223 @@ export function TextSection(p: SectionProps) {
       </FieldsRow>
       <Popover open={more} onClose={() => setMore(false)} anchor={moreRef} label="Text options">
         <div className={s.popover}>
+          {/* Figma UI3 Type settings: Basics / Details tabs (research 21 §3.5, [verify] names). */}
           <Segmented
-            label="Case"
-            disabled={p.disabled}
-            options={CASE}
-            value={textCase === 'mixed' ? null : textCase}
-            onChange={(v) =>
-              commit((f) => put(f, 'case', v === 'none' ? undefined : v), 'text case')
-            }
+            label="Text options tab"
+            hideLabel
+            options={TABS}
+            value={tab}
+            onChange={setTab}
           />
-          <Segmented
-            label="Decoration"
-            disabled={p.disabled}
-            options={DECORATION}
-            value={decoration === 'mixed' ? null : decoration}
-            onChange={(v) =>
-              // Explicit 'none', so a range can drop its layer's underline (defaults are cleaned
-              // up layer-wide in textStyle.ts).
-              commit((f) => put(f, 'decoration', v), 'text decoration')
-            }
-          />
-          {/* No trailing lane in the popover: both fields end on the Case / Decoration edge. */}
-          <FieldsRow lane={false}>
-            <Captioned caption="Paragraph spacing">
-              <Num
-                {...p}
-                handle={<Pilcrow size={14} aria-hidden />}
-                label="Paragraph spacing"
-                unit="px"
-                what="paragraph spacing"
-                min={0}
-                max={1000}
-                read={(n) => font(n).paragraphSpacing ?? 0}
-                write={(n, v) =>
-                  setFont((f) => put(f, 'paragraphSpacing', v === 0 ? undefined : v))(n)
+          {tab === 'details' ? (
+            <DetailsTab nodes={p.nodes} disabled={p.disabled} commit={commit} put={put} />
+          ) : (
+            <>
+              <Segmented
+                label="Case"
+                disabled={p.disabled}
+                options={CASE}
+                value={textCase === 'mixed' ? null : textCase}
+                onChange={(v) =>
+                  commit((f) => put(f, 'case', v === 'none' ? undefined : v), 'text case')
                 }
               />
-            </Captioned>
-            <Captioned caption="Maximum lines">
-              <Num
-                {...p}
-                handle={<ListOrdered size={14} aria-hidden />}
-                label="Maximum lines"
-                placeholder="No limit"
-                what="maximum lines"
-                min={0}
-                max={1000}
-                precision={0}
-                read={(n) => font(n).maxLines ?? null}
-                write={(n, v) => setFont((f) => put(f, 'maxLines', v === 0 ? undefined : v))(n)}
+              <Segmented
+                label="Decoration"
+                disabled={p.disabled}
+                options={DECORATION}
+                value={decoration === 'mixed' ? null : decoration}
+                onChange={(v) =>
+                  // Explicit 'none', so a range can drop its layer's underline (defaults are cleaned
+                  // up layer-wide in textStyle.ts).
+                  commit((f) => put(f, 'decoration', v), 'text decoration')
+                }
               />
-            </Captioned>
-          </FieldsRow>
-          <div>
-            <Checkbox
-              label="Italic"
-              checked={italic === true}
-              mixed={italic === 'mixed'}
-              disabled={p.disabled}
-              onChange={(on) => commit((f) => put(f, 'italic', on), 'italic')}
-            />
-            <Checkbox
-              label="Trim to cap height"
-              checked={trim === true}
-              mixed={trim === 'mixed'}
-              disabled={p.disabled}
-              onChange={(on) => commit((f) => put(f, 'trim', on || undefined), 'text trim')}
-            />
-          </div>
+              {/* open-pencil "Lists and paragraphs" (listOptions + hanging-lists IconButton);
+                  Penpot list-options* radio. Applies to the selected paragraphs while typing. */}
+              <FieldGroup caption="List">
+                <FieldsRow>
+                  <Wide>
+                    <Segmented
+                      label="List"
+                      hideLabel
+                      disabled={p.disabled}
+                      options={LISTS}
+                      value={listShown === 'mixed' ? null : listShown}
+                      onChange={(v) => setList(v === 'none' ? null : v)}
+                    />
+                  </Wide>
+                  <IconButton
+                    label="Hanging list"
+                    aria-pressed={hanging === true}
+                    disabled={p.disabled}
+                    onClick={() =>
+                      commit(
+                        (f) => put(f, 'hangingList', hanging === true ? undefined : true),
+                        'hanging list',
+                      )
+                    }
+                  >
+                    <ListIndentDecrease size={16} aria-hidden />
+                  </IconButton>
+                </FieldsRow>
+              </FieldGroup>
+              {/* No trailing lane in the popover: both fields end on the Case / Decoration edge. */}
+              <FieldsRow lane={false}>
+                <Captioned caption="Paragraph spacing">
+                  <Num
+                    {...p}
+                    handle={<Pilcrow size={14} aria-hidden />}
+                    label="Paragraph spacing"
+                    unit="px"
+                    what="paragraph spacing"
+                    min={0}
+                    max={1000}
+                    read={(n) => font(n).paragraphSpacing ?? 0}
+                    write={(n, v) =>
+                      setFont((f) => put(f, 'paragraphSpacing', v === 0 ? undefined : v))(n)
+                    }
+                  />
+                </Captioned>
+                {/* open-pencil paragraphFields: list spacing is off while no paragraph is a list. */}
+                <Captioned caption="List spacing">
+                  <Num
+                    {...p}
+                    disabled={p.disabled || !anyList}
+                    handle={<BetweenVerticalStart size={14} aria-hidden />}
+                    label="List spacing"
+                    unit="px"
+                    what="list spacing"
+                    min={0}
+                    max={1000}
+                    read={(n) => font(n).listSpacing ?? 0}
+                    write={(n, v) =>
+                      setFont((f) => put(f, 'listSpacing', v === 0 ? undefined : v))(n)
+                    }
+                  />
+                </Captioned>
+              </FieldsRow>
+              <FieldsRow lane={false}>
+                <Captioned caption="Maximum lines">
+                  <Num
+                    {...p}
+                    handle={<Rows3 size={14} aria-hidden />}
+                    label="Maximum lines"
+                    placeholder="No limit"
+                    what="maximum lines"
+                    min={0}
+                    max={1000}
+                    precision={0}
+                    read={(n) => font(n).maxLines ?? null}
+                    write={(n, v) => setFont((f) => put(f, 'maxLines', v === 0 ? undefined : v))(n)}
+                  />
+                </Captioned>
+              </FieldsRow>
+              {showLink ? (
+                <FieldGroup caption="Link">
+                  <LinkField url={link} disabled={p.disabled} onChange={setLink} />
+                </FieldGroup>
+              ) : null}
+              <div>
+                <Checkbox
+                  label="Italic"
+                  checked={italic === true}
+                  mixed={italic === 'mixed'}
+                  disabled={p.disabled}
+                  onChange={(on) => commit((f) => put(f, 'italic', on), 'italic')}
+                />
+                <Checkbox
+                  label="Trim to cap height"
+                  checked={trim === true}
+                  mixed={trim === 'mixed'}
+                  disabled={p.disabled}
+                  onChange={(on) => commit((f) => put(f, 'trim', on || undefined), 'text trim')}
+                />
+              </div>
+            </>
+          )}
         </div>
       </Popover>
     </Section>
+  )
+}
+
+type FontCommit = (build: (f: Font, n: CanvasNode) => Font, what: string) => void
+type FontPut = <K extends keyof Font>(f: Font, key: K, value: Font[K] | undefined) => Font
+
+/** A Select's options with "Mixed" first while the selection disagrees. */
+const withMixed = (value: string, options: readonly { value: string; label: string }[]) =>
+  value === 'mixed' ? [{ value: 'mixed', label: 'Mixed' }, ...options] : options
+
+/**
+ * Type settings → Details (Figma UI3; open-pencil `FontFeaturesPopover.vue` layout, research 21
+ * §3.5 Phase A): a fixed set of OpenType features, without reading which ones the font has.
+ * Checkboxes, not open-pencil's switches, like Italic and Trim in Basics. While characters are
+ * selected the switches style just them (textStyle.ts routes `features` to the range).
+ */
+function DetailsTab({
+  nodes,
+  disabled,
+  commit,
+  put,
+}: {
+  nodes: readonly CanvasNode[]
+  disabled: boolean
+  commit: FontCommit
+  put: FontPut
+}) {
+  const features = (n: CanvasNode) => n.font?.features
+  const change = (changes: FeatureChanges) =>
+    commit((f) => put(f, 'features', withFeatures(f.features, changes)), 'OpenType features')
+  const style = shared(nodes, (n) => numberStyleOf(features(n)))
+  const position = shared(nodes, (n) => numberPositionOf(features(n)))
+  const toggle = (tag: FeatureTag, label: string) => {
+    const on = shared(nodes, (n) => featureOn(features(n), tag))
+    return (
+      <Checkbox
+        key={tag}
+        label={label}
+        checked={on === true}
+        mixed={on === 'mixed'}
+        disabled={disabled}
+        onChange={(next) => change({ [tag]: next })}
+      />
+    )
+  }
+  return (
+    <>
+      <p className={s.note}>Fonts without a feature ignore it.</p>
+      <FieldGroup caption="Numbers">
+        <FieldsRow lane={false}>
+          <Select
+            label="Style"
+            value={style}
+            disabled={disabled}
+            options={withMixed(style, NUMBER_STYLES)}
+            onChange={(v) => {
+              if (v !== 'mixed') change(numberStyleChanges(v as NumberStyle))
+            }}
+          />
+          <Select
+            label="Position"
+            value={position}
+            disabled={disabled}
+            options={withMixed(position, NUMBER_POSITIONS)}
+            onChange={(v) => {
+              if (v !== 'mixed') change(numberPositionChanges(v as NumberPosition))
+            }}
+          />
+        </FieldsRow>
+        <div className={s.checks}>
+          {toggle('frac', 'Fractions')}
+          {toggle('zero', 'Slashed zero')}
+        </div>
+      </FieldGroup>
+      {FEATURE_SWITCHES.map((section) => (
+        <FieldGroup key={section.caption} caption={section.caption}>
+          <div className={s.checks}>{section.items.map((i) => toggle(i.tag, i.label))}</div>
+        </FieldGroup>
+      ))}
+    </>
   )
 }
