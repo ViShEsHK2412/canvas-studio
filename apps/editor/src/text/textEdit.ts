@@ -27,6 +27,7 @@ import {
   HISTORY_MERGE_TAG,
   INSERT_LINE_BREAK_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
+  KEY_BACKSPACE_COMMAND,
   KEY_DOWN_COMMAND,
   KEY_ESCAPE_COMMAND,
   KEY_TAB_COMMAND,
@@ -40,19 +41,29 @@ import { describeFailure, type Services, useUi } from '../state/app.ts'
 import { isTypingTarget } from '../ui/keys.ts'
 import { applyTextKey, familyWeights } from '../ui/textKeys.ts'
 import {
+  $backspaceAtItemStart,
   $caretStyle,
+  $enterOnEmptyItem,
   $hasRange,
+  $indentList,
+  $insertParagraphKeepingList,
   $patchSelection,
   $readLines,
+  $readParagraphs,
   $selectionLink,
+  $selectionList,
   $selectionStyles,
   $selectLinkAtCaret,
   $setCaretStyle,
+  $setList,
+  $toggleList,
   $writeLines,
   registerLinkEdges,
+  registerListMarks,
   registerRunStyles,
 } from './lexical.ts'
 import { linkFromInput } from './links.ts'
+import type { ListKind, ListValue } from './lists.ts'
 import {
   type BaseStyle,
   type FormatKind,
@@ -134,6 +145,10 @@ export interface TextRange {
   selected: boolean
   /** Distinct run styles over the selection (or over all text for a caret); null = node style. */
   styles: readonly (RunStyle | null)[]
+  /** The list kind of the paragraphs the selection touches. */
+  list: ListValue
+  /** Some paragraph of the text is a list item (List spacing applies). */
+  anyList: boolean
 }
 
 /** The link popover's target: the selected characters of the text being typed. */
@@ -177,6 +192,9 @@ const FORMAT_KEYS: Record<string, FormatKind> = {
   KeyU: 'underline',
   'Shift+KeyX': 'strike',
 }
+
+/** Figma's list shortcuts while typing: Ctrl+Shift+8 bulleted, Ctrl+Shift+7 numbered. */
+const LIST_KEYS: Record<string, ListKind> = { Digit8: 'bullet', Digit7: 'number' }
 
 interface Session {
   id: string
@@ -292,7 +310,14 @@ export class TextEditing {
     if (session) {
       next = session.editor.getEditorState().read(() => {
         const selected = $hasRange()
-        return { id: session.id, selected, styles: $selectionStyles(!selected) }
+        const { list, any } = $selectionList()
+        return {
+          id: session.id,
+          selected,
+          styles: $selectionStyles(!selected),
+          list,
+          anyList: any,
+        }
       })
     }
     const prev = this.rangeSnapshot
@@ -338,6 +363,17 @@ export class TextEditing {
     const weights = familyWeights(font.family)
     this.style((s) => runPatch(key, s, font, weights))
     this.updateRange()
+  }
+
+  /**
+   * The panel's List control while typing: the paragraphs the selection touches take the kind
+   * (null = plain), inside the session's one undo step. False when idle.
+   */
+  setList(kind: ListKind | null): boolean {
+    const session = this.session
+    if (!session) return false
+    session.editor.update(() => $setList(kind), { discrete: true })
+    return true
   }
 
   /** The open link popover (Ctrl+K while typing), or null. */
@@ -534,7 +570,7 @@ export class TextEditing {
     })
     editor.update(
       () => {
-        $writeLines(toLines(initial))
+        $writeLines(toLines(initial), initial.paragraphs)
         const paragraph = $getRoot().getFirstChild()
         if (!$isElementNode(paragraph)) return
         if (opts.selectAll) paragraph.select(0, paragraph.getChildrenSize())
@@ -562,15 +598,15 @@ export class TextEditing {
         .slice(0, room)
         .split('\n')
         .forEach((line, i) => {
+          // Pasted lines continue the list item they land in (research 21 §1.6).
+          if (i > 0) $insertParagraphKeepingList()
           const at = $getSelection()
-          if (!$isRangeSelection(at)) return
-          if (i > 0) at.insertParagraph()
-          if (line) at.insertText(line)
+          if (line && $isRangeSelection(at)) at.insertText(line)
         })
     }
+    // Enter in a list item continues the list; on an empty item it steps out instead.
     const paragraph = () => {
-      const selection = $getSelection()
-      if ($isRangeSelection(selection)) selection.insertParagraph()
+      if (!$enterOnEmptyItem()) $insertParagraphKeepingList()
       return true
     }
     const block = (event: Event | null) => {
@@ -584,6 +620,7 @@ export class TextEditing {
       registerMaxLength(editor, MAX_CHARS, full),
       registerRunStyles(editor, () => store.get(id)?.font),
       registerLinkEdges(editor),
+      registerListMarks(editor),
       // Enter starts a paragraph (characters hold '\n'; Figma paragraph spacing goes between them).
       // Plain text would insert a <br>; Shift+Enter is a new paragraph too (no soft breaks yet).
       editor.registerCommand(INSERT_PARAGRAPH_COMMAND, paragraph, COMMAND_PRIORITY_HIGH),
@@ -606,6 +643,13 @@ export class TextEditing {
           if (event.code === 'KeyK' && !event.shiftKey) {
             event.preventDefault()
             queueMicrotask(() => this.openLink())
+            return true
+          }
+          // Figma Ctrl+Shift+8 / 7: bulleted / numbered list over the paragraphs in the selection.
+          const list = event.shiftKey ? LIST_KEYS[event.code] : undefined
+          if (list) {
+            event.preventDefault()
+            $toggleList(list)
             return true
           }
           const kind = FORMAT_KEYS[event.shiftKey ? `Shift+${event.code}` : event.code]
@@ -641,7 +685,18 @@ export class TextEditing {
         KEY_TAB_COMMAND,
         (event) => {
           event.preventDefault()
-          insert('\t')
+          // In a list item Tab nests it and Shift+Tab unnests it; elsewhere Tab types a tab
+          // (open-pencil keyboard.ts).
+          if (!$indentList(event.shiftKey ? -1 : 1)) insert('\t')
+          return true
+        },
+        COMMAND_PRIORITY_HIGH,
+      ),
+      editor.registerCommand(
+        KEY_BACKSPACE_COMMAND,
+        (event) => {
+          if (!$backspaceAtItemStart()) return false
+          event.preventDefault()
           return true
         },
         COMMAND_PRIORITY_HIGH,
@@ -871,7 +926,7 @@ export class TextEditing {
   }
 
   private read(session: Session): TextContent {
-    return fromLines(session.editor.getEditorState().read($readLines))
+    return session.editor.getEditorState().read(() => fromLines($readLines(), $readParagraphs()))
   }
 
   private preview(): void {

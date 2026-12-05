@@ -24,11 +24,16 @@ import {
   AlignVerticalJustifyStart,
   ArrowDownUp,
   ArrowLeftRight,
+  BetweenVerticalStart,
   Ellipsis,
+  List,
+  ListIndentDecrease,
   ListOrdered,
+  Minus,
   MoveHorizontal,
   MoveVertical,
   Pilcrow,
+  Rows3,
   Square,
 } from 'lucide-react'
 import { useRef, useState } from 'react'
@@ -48,6 +53,13 @@ import {
   numberStyleOf,
   withFeatures,
 } from '../../text/features.ts'
+import {
+  type ListKind,
+  type ListValue,
+  listSetChange,
+  listValue,
+  paragraphsOf,
+} from '../../text/lists.ts'
 import { EMPTY_TEXT, linkPatch, styleRange, stylesInRange } from '../../text/runs.ts'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
@@ -132,6 +144,13 @@ const RESIZING = [
   { value: 'fixed', label: 'Fixed size', icon: <Square size={14} aria-hidden /> },
 ] as const
 
+/** open-pencil `listOptions` (no checklist: FigJam only); Penpot list-options*. */
+const LISTS = [
+  { value: 'none', label: 'No list', icon: <Minus size={16} aria-hidden /> },
+  { value: 'bullet', label: 'Bulleted list', icon: <List size={16} aria-hidden /> },
+  { value: 'number', label: 'Numbered list', icon: <ListOrdered size={16} aria-hidden /> },
+] as const
+
 const TABS = [
   { value: 'basics', label: 'Basics' },
   { value: 'details', label: 'Details' },
@@ -186,9 +205,10 @@ function usedFamilies(services: Services): string[] {
 /**
  * Typography (open-pencil TypographySection, Penpot text menu, Figma UI3 Typography). Rows: font ·
  * weight + size · line height + letter spacing · horizontal align + "…" · vertical align +
- * resizing. "…" holds what is used less (case, decoration, paragraph spacing, max lines, italic,
- * trim), like Penpot's "more options". With characters selected while typing, the panel shows and
- * styles just them (textStyle.ts).
+ * resizing. "…" holds what is used less, like Penpot's "more options", in Figma's two tabs:
+ * Basics (case, decoration, list, paragraph and list spacing, max lines, link, italic, trim) and
+ * Details (OpenType features). With characters selected while typing, the panel shows and styles
+ * just them (textStyle.ts).
  */
 export function TextSection(p: SectionProps) {
   const services = useServices()
@@ -251,6 +271,18 @@ export function TextSection(p: SectionProps) {
         return { set: { text: styleRange(text, 0, text.characters.length, linkPatch(url)) } }
       }, 'link')
       .catch(ignore)
+  }
+
+  // Lists (research 21 §1.7): the selected paragraphs while typing in the layer, else all of the
+  // text of every selected layer.
+  const layers = p.nodes.filter((n, i) => p.nodes.findIndex((m) => m.id === n.id) === i)
+  const allParagraphs = layers.flatMap((n) => paragraphsOf(n.text))
+  const listShown: ListValue = typing ? typing.list : listValue(allParagraphs)
+  const anyList = typing ? typing.anyList : allParagraphs.some((q) => !!q.list)
+  const hanging = shared(p.nodes, (n) => font(n).hangingList ?? false)
+  const setList = (kind: ListKind | null) => {
+    if (typing) services.textEdit.setList(kind)
+    else void p.ed.commit(listSetChange(kind), 'list').catch(ignore)
   }
 
   return (
@@ -423,6 +455,35 @@ export function TextSection(p: SectionProps) {
                   commit((f) => put(f, 'decoration', v), 'text decoration')
                 }
               />
+              {/* open-pencil "Lists and paragraphs" (listOptions + hanging-lists IconButton);
+                  Penpot list-options* radio. Applies to the selected paragraphs while typing. */}
+              <FieldGroup caption="List">
+                <FieldsRow>
+                  <Wide>
+                    <Segmented
+                      label="List"
+                      hideLabel
+                      disabled={p.disabled}
+                      options={LISTS}
+                      value={listShown === 'mixed' ? null : listShown}
+                      onChange={(v) => setList(v === 'none' ? null : v)}
+                    />
+                  </Wide>
+                  <IconButton
+                    label="Hanging list"
+                    aria-pressed={hanging === true}
+                    disabled={p.disabled}
+                    onClick={() =>
+                      commit(
+                        (f) => put(f, 'hangingList', hanging === true ? undefined : true),
+                        'hanging list',
+                      )
+                    }
+                  >
+                    <ListIndentDecrease size={16} aria-hidden />
+                  </IconButton>
+                </FieldsRow>
+              </FieldGroup>
               {/* No trailing lane in the popover: both fields end on the Case / Decoration edge. */}
               <FieldsRow lane={false}>
                 <Captioned caption="Paragraph spacing">
@@ -440,10 +501,29 @@ export function TextSection(p: SectionProps) {
                     }
                   />
                 </Captioned>
+                {/* open-pencil paragraphFields: list spacing is off while no paragraph is a list. */}
+                <Captioned caption="List spacing">
+                  <Num
+                    {...p}
+                    disabled={p.disabled || !anyList}
+                    handle={<BetweenVerticalStart size={14} aria-hidden />}
+                    label="List spacing"
+                    unit="px"
+                    what="list spacing"
+                    min={0}
+                    max={1000}
+                    read={(n) => font(n).listSpacing ?? 0}
+                    write={(n, v) =>
+                      setFont((f) => put(f, 'listSpacing', v === 0 ? undefined : v))(n)
+                    }
+                  />
+                </Captioned>
+              </FieldsRow>
+              <FieldsRow lane={false}>
                 <Captioned caption="Maximum lines">
                   <Num
                     {...p}
-                    handle={<ListOrdered size={14} aria-hidden />}
+                    handle={<Rows3 size={14} aria-hidden />}
                     label="Maximum lines"
                     placeholder="No limit"
                     what="maximum lines"
