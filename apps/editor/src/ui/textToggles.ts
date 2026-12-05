@@ -1,5 +1,6 @@
 import type { Services } from '../state/app.ts'
 import { useUi } from '../state/app.ts'
+import { sizeStepChange } from '../text/fontSize.ts'
 import type { FormatKind } from '../text/runs.ts'
 import { editorFor } from './inspector/edit.ts'
 import { FORMAT_WHAT, formatChange } from './inspector/textStyle.ts'
@@ -19,6 +20,29 @@ export function hasTextSelected(services: Services): boolean {
 
 /** The whole-layer toggle exists (textStyle.ts `formatChange`), so menus and the palette offer it. */
 export const TEXT_TOGGLES_READY = true
+
+/**
+ * Ctrl+Shift+> / < on selected text layers outside typing (Figma): every selected text layer and
+ * each of its sized runs moves by `delta`, in one undo step. False leaves the key alone.
+ */
+export function stepSelectedTextSize(services: Services, delta: number): boolean {
+  if (services.textEdit.active || !hasTextSelected(services)) return false
+  // Presses that arrive before the last one is applied add up into one step: each commit reads
+  // the document, so two in the same tick would both start from the old size and one would be lost.
+  if (pendingDelta === 0) {
+    queueMicrotask(() => {
+      const total = pendingDelta
+      pendingDelta = 0
+      if (!total) return
+      void editorFor(services)
+        .commit((n) => sizeStepChange(n, total), 'font size')
+        .catch(() => {})
+    })
+  }
+  pendingDelta += delta
+  return true
+}
+let pendingDelta = 0
 
 /**
  * Toggle a style on every selected text layer, with the same rule as typing (`formatPatch`:

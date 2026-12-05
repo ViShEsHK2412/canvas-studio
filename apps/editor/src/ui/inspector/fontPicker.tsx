@@ -1,8 +1,19 @@
 import { Combobox } from '@base-ui/react/combobox'
 import { useReadOnly } from '@canvas/ui'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, TriangleAlert } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import s from './fontPicker.module.css'
+import {
+  addRecentFont,
+  COMMON_FAMILIES,
+  FAMILY,
+  GENERIC_FAMILIES,
+  isInstalled,
+  type LocalStatus,
+  loadLocalFonts,
+  recentFonts,
+  useLocalFonts,
+} from './fonts.ts'
 
 /**
  * Font family picker: a searchable list with a live preview of each family (Penpot font selector:
@@ -10,61 +21,11 @@ import s from './fontPicker.module.css'
  * to move, hover/arrow previews on the canvas, Enter picks). Behaviour is Base UI Combobox
  * (`@base-ui/react`, MIT): listbox ARIA, keyboard, filtering, positioning.
  *
- * Lists: families the document already uses, a default list, then the computer's own fonts
- * (Chrome Local Font Access `queryLocalFonts`, asked for the first time the list opens). A name
- * that isn't listed can still be typed and applied with Enter (a CSS font stack such as
- * "Inter, sans-serif").
+ * Installed fonts only (fonts.ts). Groups, as Figma and Penpot order them: Recent, In this file,
+ * then every font on this computer (or, until font access is allowed, the common ones you have),
+ * then the CSS generic families. A layer whose font isn't installed shows Figma's missing-font
+ * warning. A name that isn't listed can still be typed and applied with Enter.
  */
-
-/** Families most systems have, plus the CSS generic families (always available). */
-export const DEFAULT_FAMILIES = [
-  'system-ui',
-  'sans-serif',
-  'serif',
-  'monospace',
-  'Arial',
-  'Helvetica',
-  'Inter',
-  'Roboto',
-  'Segoe UI',
-  'Georgia',
-  'Times New Roman',
-  'Verdana',
-  'Tahoma',
-  'Trebuchet MS',
-  'Courier New',
-] as const
-
-/** The schema's family rule (Font.family): letters and digits in any script, spaces, , ' " - _. */
-export const FAMILY = /^[\p{L}\p{M}\p{N}_\s,'"-]{1,120}$/u
-
-/** Rows shown at once: the list filters as you type, so a long local list stays fast. */
-const LIMIT = 200
-
-/**
- * Break 2g L7: local families the schema can't store (vendor names with `.`, `&`, `+`, `(` or `@`,
- * such as "Font Awesome 6 Free (Solid)" or `@`-prefixed vertical CJK faces) are left out of the
- * list, so picking one never ends in "That value isn't allowed". The rule stays narrow because the
- * family is written into CSS.
- */
-export function usableFamilies(families: Iterable<string>): string[] {
-  return [...new Set(families)].filter((f) => FAMILY.test(f)).sort((a, b) => a.localeCompare(b))
-}
-
-let localFamilies: Promise<string[]> | null = null
-/** Local fonts (Chrome asks for permission the first time; elsewhere or refused: none). */
-export function loadLocalFamilies(): Promise<string[]> {
-  const query = (window as unknown as { queryLocalFonts?: () => Promise<{ family: string }[]> })
-    .queryLocalFonts
-  if (!query) return Promise.resolve([])
-  localFamilies ??= query()
-    .then((fonts) => usableFamilies(fonts.map((f) => f.family)))
-    .catch(() => {
-      localFamilies = null
-      return []
-    })
-  return localFamilies
-}
 
 interface Group {
   value: string
@@ -72,20 +33,19 @@ interface Group {
 }
 
 /** Groups without repeats: a family is listed once, in its first group. */
-export function fontGroups(used: readonly string[], local: readonly string[]): Group[] {
+export function fontGroups(lists: readonly (readonly [string, readonly string[]])[]): Group[] {
   const seen = new Set<string>()
-  const take = (list: readonly string[]) =>
-    list.filter((f) => {
-      const key = f.toLowerCase()
-      if (!f || seen.has(key)) return false
-      seen.add(key)
-      return true
-    })
-  return [
-    { value: 'In this file', items: take(used) },
-    { value: 'Default', items: take(DEFAULT_FAMILIES) },
-    { value: 'On this computer', items: take(local) },
-  ].filter((g) => g.items.length > 0)
+  return lists
+    .map(([value, list]) => ({
+      value,
+      items: list.filter((f) => {
+        const key = f.toLowerCase()
+        if (!f || seen.has(key)) return false
+        seen.add(key)
+        return true
+      }),
+    }))
+    .filter((g) => g.items.length > 0)
 }
 
 /** A CSS font-family value that previews `family` (quoted unless it is a stack or generic). */
@@ -93,6 +53,15 @@ const previewFamily = (family: string) =>
   /[,"']/.test(family) || /^(system-ui|sans-serif|serif|monospace|cursive|fantasy)$/.test(family)
     ? family
     : `"${family}", system-ui`
+
+/** Rows shown at once: the list filters as you type, so a long local list stays fast. */
+const LIMIT = 300
+
+const ACCESS_NOTE: Partial<Record<LocalStatus, string>> = {
+  denied:
+    "Font access is blocked. Allow it in Chrome's site settings to list every installed font.",
+  unsupported: "This browser can't list installed fonts. Type a font name and press Enter.",
+}
 
 export interface FontPickerProps {
   /** The family shown; 'mixed' when the selection disagrees; '' = the default font. */
@@ -117,15 +86,26 @@ export function FontPicker({
 }: FontPickerProps) {
   const readOnly = useReadOnly()
   const id = useId()
-  const [local, setLocal] = useState<string[]>([])
+  const fonts = useLocalFonts()
   const [inFile, setInFile] = useState<readonly string[]>([])
+  const [recent, setRecent] = useState<readonly string[]>([])
   const [query, setQuery] = useState<string | null>(null)
   const [error, setError] = useState(false)
   const highlighted = useRef<string | undefined>(undefined)
   const previewing = useRef(false)
   const picked = useRef(false)
   const mixed = value === 'mixed'
-  const groups = fontGroups(inFile, local)
+  const ready = fonts.status === 'ready'
+  const groups = fontGroups([
+    ['Recent', recent],
+    ['In this file', inFile],
+    ready
+      ? ['On this computer', fonts.families]
+      : ['Common fonts', COMMON_FAMILIES.filter((f) => isInstalled(f, fonts))],
+    ['Generic', GENERIC_FAMILIES],
+  ])
+  const missing = !mixed && !!value && !isInstalled(value, fonts)
+  const note = ACCESS_NOTE[fonts.status]
   const shown = query ?? (mixed ? '' : value)
 
   const pick = (family: string) => {
@@ -133,6 +113,7 @@ export function FontPicker({
     previewing.current = false
     setQuery(null)
     setError(false)
+    addRecentFont(family)
     if (family !== value) onChange(family)
   }
 
@@ -166,7 +147,9 @@ export function FontPicker({
         if (open) {
           picked.current = false
           setInFile(used())
-          void loadLocalFamilies().then(setLocal)
+          setRecent(recentFonts())
+          // Opening the list is a click or key press, so Chrome may show its one-time prompt.
+          void loadLocalFonts()
           return
         }
         setQuery(null)
@@ -203,6 +186,17 @@ export function FontPicker({
               else setError(true)
             }}
           />
+          {missing ? (
+            // Figma's missing-font warning: the layer keeps the name, the canvas shows a fallback.
+            <span
+              className={s.missing}
+              role="img"
+              aria-label="Font not installed"
+              title="Not installed on this computer. The canvas shows a fallback font."
+            >
+              <TriangleAlert size={14} aria-hidden />
+            </span>
+          ) : null}
           <Combobox.Trigger className={s.trigger} aria-label="Show fonts">
             <ChevronDown size={16} aria-hidden />
           </Combobox.Trigger>
@@ -236,7 +230,7 @@ export function FontPicker({
                         <Combobox.ItemIndicator className={s.check} keepMounted>
                           <Check size={16} aria-hidden />
                         </Combobox.ItemIndicator>
-                        {/* Penpot: each row set in its own font (28px rows). */}
+                        {/* Penpot / Figma: each row set in its own font. */}
                         <span
                           className={s.preview}
                           style={{ fontFamily: previewFamily(family) }}
@@ -244,12 +238,32 @@ export function FontPicker({
                         >
                           {family}
                         </span>
+                        {group.value === 'In this file' && !isInstalled(family, fonts) ? (
+                          <span className={s.tag}>Missing</span>
+                        ) : null}
                       </Combobox.Item>
                     )}
                   </Combobox.Collection>
                 </Combobox.Group>
               )}
             </Combobox.List>
+            {fonts.status === 'loading' ? (
+              <p className={s.note}>Loading installed fonts…</p>
+            ) : fonts.status === 'idle' ? (
+              <div className={s.note}>
+                <button
+                  type="button"
+                  className={s.access}
+                  // Keep focus in the search field; the click itself is what Chrome needs.
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void loadLocalFonts()}
+                >
+                  Show all installed fonts
+                </button>
+              </div>
+            ) : note ? (
+              <p className={s.note}>{note}</p>
+            ) : null}
           </Combobox.Popup>
         </Combobox.Positioner>
       </Combobox.Portal>

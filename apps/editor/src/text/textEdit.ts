@@ -36,6 +36,7 @@ import { gestureLabel } from '../canvas/gestures.ts'
 import { editLocked } from '../canvas/selection.ts'
 import { describeFailure, type Services, useUi } from '../state/app.ts'
 import { isTypingTarget } from '../ui/keys.ts'
+import { DEFAULT_SIZE, sizeKeyDelta, stepSize } from './fontSize.ts'
 import {
   $caretStyle,
   $hasRange,
@@ -278,6 +279,18 @@ export class TextEditing {
     this.style(() => patch)
   }
 
+  /**
+   * Size up or down from the keyboard while typing: the selected characters, or with only a caret
+   * the whole text (as the panel's size field does). Each run moves by the step (Figma).
+   */
+  private stepSize(delta: number): void {
+    const session = this.session
+    if (!session) return
+    const base = baseStyleOf(this.services.store.get(session.id)).size ?? DEFAULT_SIZE
+    this.style((s) => ({ size: stepSize(s?.size ?? base, delta) }))
+    this.updateRange()
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
@@ -456,7 +469,16 @@ export class TextEditing {
       editor.registerCommand(
         KEY_DOWN_COMMAND,
         (event) => {
-          if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return false
+          if (event.isComposing) return false
+          // Ctrl+= / Ctrl+- / Ctrl+Shift+> / < change the size (text/fontSize.ts); this also keeps
+          // the browser from zooming the whole page, which it would do for a key in the frame.
+          const delta = sizeKeyDelta(event, true)
+          if (delta) {
+            event.preventDefault()
+            queueMicrotask(() => this.stepSize(delta))
+            return true
+          }
+          if (!(event.ctrlKey || event.metaKey) || event.altKey) return false
           const kind = FORMAT_KEYS[event.shiftKey ? `Shift+${event.code}` : event.code]
           if (!kind) return false
           event.preventDefault()

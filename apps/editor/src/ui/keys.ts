@@ -71,6 +71,9 @@ export function chordKeys(text: string): string[] {
   if (mod) keys.push('Ctrl')
   if (alt) keys.push('Alt')
   if (shift && code === 'Slash') return [...keys, '?']
+  // Figma writes the font size keys as the shifted characters: Ctrl Shift > / <.
+  if (shift && code === 'Period') return [...keys, 'Shift', '>']
+  if (shift && code === 'Comma') return [...keys, 'Shift', '<']
   if (shift) keys.push('Shift')
   keys.push(KEY_NAMES[code] ?? code.replace(/^(Key|Digit|Numpad)/, ''))
   return keys

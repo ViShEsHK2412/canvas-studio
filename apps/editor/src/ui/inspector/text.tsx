@@ -37,6 +37,7 @@ import { useServices } from '../../state/app.ts'
 import { type Change, shared } from './edit.ts'
 import { Num, type SectionProps } from './fields.tsx'
 import { FontPicker } from './fontPicker.tsx'
+import { primaryFamily, useLocalFonts, weightsOf } from './fonts.ts'
 import s from './inspector.module.css'
 
 const ignore = () => {}
@@ -51,7 +52,24 @@ const WEIGHTS = [
   [700, 'Bold'],
   [800, 'Extra bold'],
   [900, 'Black'],
-].map(([value, label]) => ({ value: String(value), label: `${label} ${value}` }))
+].map(([value, label]) => ({ value: String(value), label: String(label) }))
+
+/**
+ * The Weight menu: the weights the family has on this computer (Figma lists a font's own styles),
+ * or all nine when that's unknown. The current weight is always listed; one between the named
+ * ones (450) shows its number. Names only, so the 1fr column never cuts them ("Semibold 6…").
+ */
+export function weightOptions(current: string, available: readonly number[] | null) {
+  const list = available?.length
+    ? WEIGHTS.filter((w) => available.includes(Number(w.value)))
+    : WEIGHTS
+  if (current === 'mixed') return [{ value: 'mixed', label: 'Mixed' }, ...list]
+  if (list.some((w) => w.value === current)) return list
+  const named = WEIGHTS.find((w) => w.value === current)
+  return [...list, named ?? { value: current, label: current }].sort(
+    (a, b) => Number(a.value) - Number(b.value),
+  )
+}
 
 /**
  * Font size presets: the size field's trailing menu (Penpot's editable font-size select; spec 17
@@ -153,6 +171,7 @@ export function TextSection(p: SectionProps) {
   const services = useServices()
   const [more, setMore] = useState(false)
   const moreRef = useRef<HTMLButtonElement>(null)
+  const fonts = useLocalFonts()
   if (!p.nodes.every((n) => n.type === 'text')) return null
   const font = (n: CanvasNode): Font => n.font ?? {}
   const setFont =
@@ -203,16 +222,10 @@ export function TextSection(p: SectionProps) {
           label="Weight"
           value={weight}
           disabled={p.disabled}
-          options={
-            weight === 'mixed'
-              ? [{ value: 'mixed', label: 'Mixed' }, ...WEIGHTS]
-              : WEIGHTS.some((w) => w.value === weight)
-                ? WEIGHTS
-                : // A weight between the named ones (450, 950) is shown by its number.
-                  [...WEIGHTS, { value: weight, label: weight }].sort(
-                    (a, b) => Number(a.value) - Number(b.value),
-                  )
-          }
+          options={weightOptions(
+            weight,
+            family === 'mixed' ? null : weightsOf(fonts, primaryFamily(family)),
+          )}
           onPreview={(v) => p.ed.preview(setFont((f) => put(f, 'weight', Number(v))))}
           onPreviewEnd={() => p.ed.cancel()}
           onChange={(v) => {

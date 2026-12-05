@@ -30,7 +30,12 @@ import {
   type KeyEventLike,
   parseChord,
 } from './keys.ts'
-import { hasTextSelected, TEXT_TOGGLES_READY, toggleSelectedText } from './textToggles.ts'
+import {
+  hasTextSelected,
+  stepSelectedTextSize,
+  TEXT_TOGGLES_READY,
+  toggleSelectedText,
+} from './textToggles.ts'
 
 export { isShortcutSurface, isTypingTarget }
 
@@ -384,6 +389,30 @@ export const COMMANDS: readonly Command[] = [
       run: ({ services }) =>
         hasTextSelected(services) ? toggleSelectedText(services, kind) : false,
     }),
+  ),
+  // Figma / Excalidraw font size keys on selected text layers; Alt = 10. While typing, the text
+  // editor handles these and Ctrl+= / Ctrl+- itself (text/fontSize.ts).
+  ...(
+    [
+      ['up', 'Increase font size', 'Mod+Shift+Period', 'Mod+Alt+Shift+Period', 1],
+      ['down', 'Decrease font size', 'Mod+Shift+Comma', 'Mod+Alt+Shift+Comma', -1],
+    ] as const
+  ).flatMap(([dir, label, chord, bigChord, sign]): Command[] =>
+    (
+      [
+        [`text.size.${dir}`, label, chord, sign],
+        [`text.size.${dir}10`, `${label} by 10`, bigChord, sign * 10],
+      ] as const
+    ).map(([id, text, keys, delta]) => ({
+      id,
+      label: text,
+      group: 'Edit',
+      keys: [keys],
+      scope: 'anywhere',
+      keywords: 'text type bigger smaller larger grow shrink',
+      when: hasTextSelected,
+      run: ({ services }) => stepSelectedTextSize(services, delta),
+    })),
   ),
 
   {
