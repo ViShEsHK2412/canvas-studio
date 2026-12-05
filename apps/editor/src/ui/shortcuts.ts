@@ -852,6 +852,23 @@ export const COMMANDS: readonly Command[] = [
       announce(ui.rulers ? 'Rulers hidden' : 'Rulers shown')
     },
   },
+  {
+    id: 'toggleLayoutGuides',
+    label: 'Layout guides',
+    group: 'View',
+    // Figma (help "Create layout grids"): Shift+G shows or hides layout guides and ruler guides;
+    // hidden ones still snap. A preference, so no undo step.
+    keys: ['Shift+KeyG'],
+    scope: 'surface',
+    repeat: false,
+    duringGesture: true,
+    keywords: 'show hide grid columns rows guides',
+    run: () => {
+      const ui = useUi.getState()
+      ui.toggleLayoutGuides()
+      announce(ui.layoutGuides ? 'Layout guides hidden' : 'Layout guides shown')
+    },
+  },
 
   // Help
   {

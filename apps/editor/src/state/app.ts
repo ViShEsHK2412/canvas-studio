@@ -33,6 +33,12 @@ interface UiState {
   rulers: boolean
   toggleRulers: () => void
   /**
+   * Shift+G "Layout guides": shows or hides layout grids and ruler guides together (Figma help,
+   * "Create layout grids"). Hidden ones still snap. Remembered per browser, like the rulers.
+   */
+  layoutGuides: boolean
+  toggleLayoutGuides: () => void
+  /**
    * The selected ruler guide (research 20 §2.1): one at a time, and selecting it clears the layer
    * selection (open-pencil GuideOverlayState.selected). UI state, not undoable.
    */
@@ -54,6 +60,7 @@ const MAX_TOASTS = 4
 
 /** View preferences kept per browser (localStorage can be missing or throw: private windows). */
 const RULERS_KEY = 'canvas-studio:rulers'
+const LAYOUT_GUIDES_KEY = 'canvas-studio:layout-guides'
 function readFlag(key: string, fallback: boolean): boolean {
   try {
     const v = localStorage.getItem(key)
@@ -82,6 +89,12 @@ export const useUi = create<UiState>((set, get) => ({
     const rulers = !get().rulers
     writeFlag(RULERS_KEY, rulers)
     set({ rulers })
+  },
+  layoutGuides: readFlag(LAYOUT_GUIDES_KEY, true),
+  toggleLayoutGuides: () => {
+    const layoutGuides = !get().layoutGuides
+    writeFlag(LAYOUT_GUIDES_KEY, layoutGuides)
+    set({ layoutGuides })
   },
   busy: null,
   setBusy: (busy) => set({ busy }),

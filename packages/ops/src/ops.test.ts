@@ -353,3 +353,16 @@ describe('guides owner rule (research 20 §2.3)', () => {
     expect(doc.get('f2')?.parentId).toBe('p1')
   })
 })
+
+describe('layout guides owner rule (research 20 §3.1)', () => {
+  const layoutGrids = [
+    { pattern: 'grid' as const, sectionSize: 8, color: '#ff0000', opacity: 0.1, visible: true },
+  ]
+  it('belong to frames at any depth, nothing else', () => {
+    const doc = fixture()
+    applyOps(doc, [{ op: 'update', id: 'f3', set: { layoutGrids } }])
+    expect(doc.get('f3')?.layoutGrids).toEqual(layoutGrids)
+    expect(() => applyOps(doc, [{ op: 'update', id: 'r1', set: { layoutGrids } }])).toThrow(OpError)
+    expect(() => applyOps(doc, [{ op: 'update', id: 'p1', set: { layoutGrids } }])).toThrow(OpError)
+  })
+})

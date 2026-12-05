@@ -16,6 +16,7 @@ import { AlignBar } from './arrange.tsx'
 import { documentColors, SelectionColorsSection } from './colors.tsx'
 import { editorFor, useSelectedNodes } from './edit.ts'
 import { ImageSection } from './image.tsx'
+import { LayoutGridSection } from './layoutGrids.tsx'
 import { EffectsSection, FillSection, StrokeSection } from './paints.tsx'
 import { useSectionReset } from './reset.ts'
 import {
@@ -101,6 +102,7 @@ export function SelectionInspector() {
           )}
           <PositionSection {...p} />
           {frames ? <LayoutSection {...p} /> : null}
+          {frames ? <LayoutGridSection {...p} /> : null}
           <SizeSection {...p} />
           <AppearanceSection {...p} />
           <FillSection {...typed} />

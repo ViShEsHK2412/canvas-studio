@@ -7,6 +7,7 @@ import {
   type Handle,
   intersects,
   type Lines,
+  layoutGridLines,
   MID_ONLY,
   NO_LINES,
   type Rect,
@@ -111,6 +112,20 @@ export function snapTargets(
     const m = measureNode(store, frames, parent.id)
     if (m && m.box.angle === 0) {
       out.push({ rect: m.bounds, tier: 2 })
+      // The parent's layout guides, hidden ones too (Figma; open-pencil explicit-targets.ts
+      // `layoutGuideTargets`): every section start and end, or every grid line (tier 0).
+      for (const grid of parent.layoutGrids ?? []) {
+        for (const l of layoutGridLines(m.bounds, grid)) {
+          const b = m.bounds
+          out.push({
+            line:
+              l.axis === 'x'
+                ? { axis: 'x', pos: b.x + l.pos, from: b.y, to: b.y + b.height }
+                : { axis: 'y', pos: b.y + l.pos, from: b.x, to: b.x + b.width },
+            tier: 0,
+          })
+        }
+      }
       const p = parent.layout?.padding
       if (p?.some((v) => v > 0)) {
         const [top, right, bottom, left] = p

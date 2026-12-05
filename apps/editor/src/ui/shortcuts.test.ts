@@ -101,3 +101,12 @@ describe('hand tool (Excalidraw)', () => {
     useUi.getState().setTool('select')
   })
 })
+
+describe('view toggles (research 20)', () => {
+  it('Shift+R is rulers and Shift+G layout guides; R and Ctrl+Shift+G keep their commands', () => {
+    expect(key('KeyR', null, { shiftKey: true })).toBe('toggleRulers')
+    expect(key('KeyG', null, { shiftKey: true })).toBe('toggleLayoutGuides')
+    expect(key('KeyR', null)).toBe('tool.rect')
+    expect(key('KeyG', null, { ctrlKey: true, shiftKey: true })).toBe('ungroup')
+  })
+})

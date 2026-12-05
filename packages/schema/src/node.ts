@@ -194,6 +194,49 @@ export const Guides = z
   .max(MAX_GUIDES)
   .refine((g) => new Set(g.map((x) => x.id)).size === g.length, 'guide ids must be unique')
 
+/**
+ * Layout guides (Figma "Layout guide", research 20 §3.2): a uniform grid, columns or rows drawn
+ * over a frame and snapped to. Names follow the Figma plugin API (`pattern`, `alignment`, `count`,
+ * `sectionSize`, `gutterSize`, `offset`), as open-pencil does; colour and opacity split like a
+ * paint. Defaults are Figma's new guide: a 10px grid in #FF0000 at 10% (open-pencil
+ * LayoutGridSection.vue `defaultGrid`). Editor-only: never CSS.
+ */
+const GridPaint = {
+  color: Color.default('#ff0000'),
+  opacity: unit.default(0.1),
+  /** A hidden guide is not drawn but still snaps (Figma: "Hidden guides still function"). */
+  visible: z.boolean().default(true),
+}
+export const UniformGrid = z.strictObject({
+  pattern: z.literal('grid'),
+  sectionSize: finite.min(1).max(10_000).default(10),
+  ...GridPaint,
+})
+const Stripes = {
+  /** null = Auto (as many as fit); only with a fixed alignment. */
+  count: z.number().int().min(1).max(1000).nullable().default(5),
+  alignment: z.enum(['stretch', 'start', 'center', 'end']).default('stretch'),
+  /** Column width / row height; required unless alignment is 'stretch'. */
+  sectionSize: finite.min(1).max(COORD_LIMIT).optional(),
+  gutterSize: finite.min(0).max(COORD_LIMIT).default(20),
+  /** Margin when stretched, offset from the aligned edge when fixed (Figma `offset`). */
+  offset: finite.min(0).max(COORD_LIMIT).default(0),
+  ...GridPaint,
+}
+export const ColumnsGrid = z.strictObject({ pattern: z.literal('columns'), ...Stripes })
+export const RowsGrid = z.strictObject({ pattern: z.literal('rows'), ...Stripes })
+export const LayoutGrid = z
+  .discriminatedUnion('pattern', [UniformGrid, ColumnsGrid, RowsGrid])
+  .refine(
+    (g) =>
+      g.pattern === 'grid' ||
+      (g.alignment === 'stretch' ? g.count !== null : g.sectionSize !== undefined),
+    'stretched layout guides need a count; fixed ones need a section size',
+  )
+export type LayoutGrid = z.infer<typeof LayoutGrid>
+/** Most layout guides one frame can hold. */
+export const MAX_LAYOUT_GRIDS = 32
+
 /** Justify values that spread children out (the gap field then shows the mode, not a number). */
 export const isSpread = (justify: Layout['justify']): boolean =>
   justify === 'space-between' || justify === 'space-around' || justify === 'space-evenly'
@@ -361,6 +404,8 @@ export const NodeProps = z.strictObject({
   constraints: Constraints,
   /** Ruler guides of a page or a top-level frame (editor-only, not CSS). */
   guides: Guides,
+  /** Layout guides of a frame (editor-only, not CSS). */
+  layoutGrids: z.array(LayoutGrid).max(MAX_LAYOUT_GRIDS),
   opacity: z.number().min(0).max(1),
   hidden: z.boolean(),
   locked: z.boolean(),

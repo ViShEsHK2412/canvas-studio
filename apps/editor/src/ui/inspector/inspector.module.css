@@ -26,6 +26,16 @@
     align-items: start;
     gap: var(--row-gap);
   }
+  /* A layout guide row's first cell (open-pencil LayoutGridSection): [settings 28][pattern select]. */
+  .gridHead {
+    display: flex;
+    gap: var(--row-gap);
+    min-width: 0;
+  }
+  .gridHead > :not(:first-child) {
+    flex: 1;
+    min-width: 0;
+  }
   /* Stroke second row (spec 17 §B): [position][width][each side][dashed], the last in the lane. */
   .strokeRow {
     display: grid;

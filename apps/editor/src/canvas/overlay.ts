@@ -4,6 +4,9 @@ import {
   type Camera,
   type GapGuide,
   type Guide,
+  type LayoutGridShape,
+  layoutGridLines,
+  layoutGridSections,
   type Measure,
   quadBounds,
   type Rect,
@@ -61,7 +64,11 @@ export interface OverlayState {
   rulers: RulerState | null
   /** Ruler guides on screen (research 20 §2.4). */
   rulerGuides: OverlayGuide[]
+  /** Frames' layout guides (research 20 §3.4): the frame's world box (unrotated) and its guides. */
+  layoutGrids: { rect: Rect; grids: readonly OverlayGrid[] }[]
 }
+
+export type OverlayGrid = LayoutGridShape & { color: string; opacity: number; visible: boolean }
 
 export interface OverlayGuide {
   axis: 'x' | 'y'
@@ -112,6 +119,7 @@ export const EMPTY_OVERLAY: OverlayState = {
   bandChip: null,
   rulers: null,
   rulerGuides: [],
+  layoutGrids: [],
 }
 
 /** A world box in screen space. */
@@ -614,6 +622,49 @@ function drawRulerGuides(ctx: CanvasRenderingContext2D, size: Size, guides: Over
   ctx.restore()
 }
 
+/**
+ * Layout guides (research 20 §3.4; open-pencil layout-grids.ts `drawColumnGrid` / `drawRowGrid` /
+ * `drawSquareGrid`): columns and rows fill their sections, a grid draws 1px lines, in the guide's
+ * own colour and opacity (design data, so exempt from the monochrome overlay), clipped to the
+ * frame. A grid finer than 2 screen px is skipped (its lines would merge).
+ */
+function drawLayoutGrids(
+  ctx: CanvasRenderingContext2D,
+  size: Size,
+  camera: Camera,
+  frames: OverlayState['layoutGrids'],
+) {
+  const z = camera.zoom
+  for (const { rect, grids } of frames) {
+    const r = rectToScreen(camera, rect)
+    if (r.x > size.width || r.y > size.height || r.x + r.width < 0 || r.y + r.height < 0) continue
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(r.x, r.y, r.width, r.height)
+    ctx.clip()
+    for (const g of grids) {
+      if (!g.visible) continue
+      ctx.globalAlpha = g.opacity
+      ctx.fillStyle = g.color
+      if (g.pattern === 'grid') {
+        if (g.sectionSize * z < 2) continue
+        for (const line of layoutGridLines(rect, g)) {
+          if (line.pos >= (line.axis === 'x' ? rect.width : rect.height)) continue
+          if (line.axis === 'x') ctx.fillRect(Math.round(r.x + line.pos * z), r.y, 1, r.height)
+          else ctx.fillRect(r.x, Math.round(r.y + line.pos * z), r.width, 1)
+        }
+        continue
+      }
+      for (const sec of layoutGridSections(rect, g)) {
+        if (sec.axis === 'x')
+          ctx.fillRect(r.x + sec.start * z, r.y, (sec.end - sec.start) * z, r.height)
+        else ctx.fillRect(r.x, r.y + sec.start * z, r.width, (sec.end - sec.start) * z)
+      }
+    }
+    ctx.restore()
+  }
+}
+
 /** Is a screen point on a ruler (or their corner)? */
 export const onRuler = (p: Vec) => p.x < RULER_SIZE || p.y < RULER_SIZE
 
@@ -651,6 +702,8 @@ export function drawOverlay(
     ctx.fillStyle = state.selectedFrames.has(frame.id) ? SELECTION : muted
     ctx.fillText(ellipsize(ctx, frame.name, r.width), Math.round(r.x), Math.round(r.y - 5))
   }
+
+  drawLayoutGrids(ctx, size, camera, state.layoutGrids)
 
   // Spacing bands under the selection outline, in selection-blue tints (Scootch scrub bands; Figma
   // shows its padding / gap handles in its selection colour too).

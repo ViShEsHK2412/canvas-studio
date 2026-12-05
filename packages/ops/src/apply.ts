@@ -117,6 +117,8 @@ function create(doc: Doc, op: CreateOp, touched: Set<string>): Op[] {
   if (doc.has(node.id)) throw new OpError('exists', `node ${node.id} already exists`)
   checkParent(doc, node.type, parentId)
   if (node.guides?.length) checkGuides(doc, node.type, parentId, false)
+  if (node.layoutGrids?.length && node.type !== 'frame')
+    throw new OpError('invalid', `a ${node.type} cannot have layout guides`)
   const siblings = [...doc.childIds(parentId)]
   siblings.splice(insertIndex(siblings, beforeId), 0, node.id)
   doc.nodes.set(node.id, { ...node, parentId, children: [] })
@@ -131,6 +133,9 @@ function update(doc: Doc, op: UpdateOp, touched: Set<string>): Op[] {
   const node = doc.get(op.id)
   if (!node) throw new OpError('not_found', `node ${op.id} does not exist`)
   if (op.set.guides?.length) checkGuides(doc, node.type, node.parentId, true)
+  // Layout guides belong to frames at any depth (research 20 §3.1, open-pencil layout-grids.ts).
+  if (op.set.layoutGrids?.length && node.type !== 'frame')
+    throw new OpError('invalid', `a ${node.type} cannot have layout guides`)
   const next: Record<string, unknown> = { ...node }
   const restoreSet: Record<string, unknown> = {}
   const restoreUnset: PropKey[] = []

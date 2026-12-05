@@ -512,12 +512,35 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     }
     const guides = guideOverlay(size(), d)
     state.rulerGuides = guides.lines
+    if (ui().layoutGuides) state.layoutGrids = layoutGridFrames()
     if (ui().rulers) state.rulers = { ...rulerState(ids), marks: guides.marks }
     return state
   }
 
   const size = () => ({ width: services.viewport.width, height: services.viewport.height })
+
+  /**
+   * Frames with layout guides (research 20 §3.4): top-level frames from the document, nested ones
+   * measured in live frames; rotated frames show none (Figma: "rotation isn't 0º").
+   */
+  const layoutGridFrames = (): OverlayState['layoutGrids'] => {
+    const out: OverlayState['layoutGrids'] = []
+    for (const f of pageFrames(services, pageId)) {
+      if (f.hidden) continue
+      if (f.layoutGrids?.length) out.push({ rect: frameRect(f), grids: f.layoutGrids })
+      if (!lodRef.current.live.has(f.id)) continue
+      for (const n of store.doc.subtree(f.id)) {
+        if (n.id === f.id || n.type !== 'frame' || !n.layoutGrids?.length) continue
+        const m = measureNode(store, services.frames, n.id)
+        if (m?.box.angle !== 0) continue
+        out.push({ rect: m.bounds, grids: n.layoutGrids })
+      }
+    }
+    return out
+  }
   const owners = (): GuideOwner[] => guideOwners(get, pageId)
+  /** Guides that can be hovered and grabbed: none while Shift+G hides them. */
+  const shownOwners = () => (ui().layoutGuides ? owners() : [])
 
   /** Guides as drawn now, and their values on the rulers (research 20 §2.4). */
   const guideOverlay = (view: { width: number; height: number }, d: Drag) => {
@@ -528,9 +551,12 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     const dragging = d.kind === 'guide' && d.dragged
     const moved = dragging ? (d.source?.guideId ?? d.id) : null
     const hovered = d.kind === 'idle' ? guideHover.current : null
+    // Shift+G hides ruler guides with the layout guides (Figma); a dragged one still shows.
+    const shown = ui().layoutGuides
     for (const owner of owners()) {
       for (const g of owner.guides) {
         const ref = { ownerId: owner.id, guideId: g.id }
+        if (!shown && g.id !== moved) continue
         if (
           owner.rect &&
           (g.offset < 0 || g.offset > (g.axis === 'x' ? owner.rect.width : owner.rect.height))
@@ -1575,7 +1601,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       return
     }
     // A ruler guide: a click selects it, a drag moves it (Penpot guides.cljs use-guide).
-    const guide = hitTestGuides(owners(), camera.camera, size(), p)
+    const guide = hitTestGuides(shownOwners(), camera.camera, size(), p)
     if (guide && online()) {
       startGuide(e.pointerId, p, guide.axis, guide)
       return
@@ -1720,7 +1746,9 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       }
       // Guides come before layers, after the selection's handles (open-pencil hit-test.ts).
       const guide =
-        camera.moving || selectionHit(p) ? null : hitTestGuides(owners(), camera.camera, size(), p)
+        camera.moving || selectionHit(p)
+          ? null
+          : hitTestGuides(shownOwners(), camera.camera, size(), p)
       if (!sameGuide(guide, guideHover.current)) scheduleRef.current()
       guideHover.current = guide
       if (guide) {
@@ -1797,7 +1825,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     const p = screenPoint(e)
     if (ui().rulers && onRuler(p)) return
     // Double-click a guide: type its position (Penpot guides.cljs on-double-click).
-    const guide = hitTestGuides(owners(), camera.camera, size(), p)
+    const guide = hitTestGuides(shownOwners(), camera.camera, size(), p)
     if (guide && online()) {
       const owner = owners().find((o) => o.id === guide.ownerId)
       if (!owner) return

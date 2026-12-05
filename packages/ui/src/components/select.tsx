@@ -46,6 +46,11 @@ export interface SelectProps {
   onPreview?: (value: string) => void
   /** The list closed without a new choice: drop what `onPreview` showed. */
   onPreviewEnd?: () => void
+  /**
+   * Text the trigger shows instead of the chosen option's label (open-pencil AppSelect
+   * `display-label`: a layout guide row reads "5 columns" while its choice is "Columns").
+   */
+  display?: string
 }
 
 /** Runs of options under the same heading, in list order. */
@@ -85,6 +90,7 @@ export function Select({
   id,
   onPreview,
   onPreviewEnd,
+  display,
 }: SelectProps) {
   const readOnly = useReadOnly()
   // While the list is open, the chosen value stays the one it opened with: a preview changes the
@@ -93,7 +99,7 @@ export function Select({
   const shown = held ?? value
   const listed = options.filter((o) => o.value !== MIXED)
   const current = options.find((o) => o.value === shown)
-  const text = shown === MIXED ? 'Mixed' : (current?.label ?? shown)
+  const text = shown === MIXED ? 'Mixed' : (display ?? current?.label ?? shown)
   const valueRef = useOverflowTitle(text)
   // Whether the open list ended in a choice, so a preview is only dropped when it didn't.
   const picked = useRef(false)

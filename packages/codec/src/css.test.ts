@@ -473,6 +473,23 @@ describe('phase 2e appearance', () => {
     expect(cssFor({ ...node, guides }, undefined, true)).toEqual(cssFor(node, undefined, true))
   })
 
+  it('layout guides are editor-only and never change CSS (research 20 §3.2)', () => {
+    const node = frame({ layout: { mode: 'row', gap: 8 } })
+    const layoutGrids = [
+      {
+        pattern: 'columns' as const,
+        count: 12,
+        alignment: 'stretch' as const,
+        gutterSize: 20,
+        offset: 0,
+        color: '#ff0000',
+        opacity: 0.1,
+        visible: true,
+      },
+    ]
+    expect(cssFor({ ...node, layoutGrids }, frame())).toEqual(cssFor(node, frame()))
+  })
+
   it('text: case, decoration, vertical trim', () => {
     expect(
       cssFor(text({ font: { case: 'title', decoration: 'strike', trim: true } }), frame()),

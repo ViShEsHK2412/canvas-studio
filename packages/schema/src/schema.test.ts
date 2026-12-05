@@ -442,3 +442,33 @@ describe('ruler guides (research 20 §2.3)', () => {
     expect(FORMAT_VERSION).toBe(3)
   })
 })
+
+describe('layout guides (research 20 §3.2)', () => {
+  const base = { id: 'f1', type: 'frame', name: 'F', parentId: 'p', children: [] }
+  const ok = (layoutGrids: unknown[]) => CanvasNode.safeParse({ ...base, layoutGrids }).success
+  it('fills in Figma defaults: a 10px red grid at 10%', () => {
+    const parsed = CanvasNode.parse({ ...base, layoutGrids: [{ pattern: 'grid' }] })
+    expect(parsed.layoutGrids?.[0]).toEqual({
+      pattern: 'grid',
+      sectionSize: 10,
+      color: '#ff0000',
+      opacity: 0.1,
+      visible: true,
+    })
+    const cols = CanvasNode.parse({ ...base, layoutGrids: [{ pattern: 'columns' }] })
+    expect(cols.layoutGrids?.[0]).toMatchObject({
+      count: 5,
+      alignment: 'stretch',
+      gutterSize: 20,
+      offset: 0,
+    })
+  })
+  it('needs a count when stretched and a section size when fixed', () => {
+    expect(ok([{ pattern: 'columns', alignment: 'stretch', count: null }])).toBe(false)
+    expect(ok([{ pattern: 'rows', alignment: 'start' }])).toBe(false)
+    expect(ok([{ pattern: 'rows', alignment: 'start', sectionSize: 40, count: null }])).toBe(true)
+    expect(ok([{ pattern: 'grid', sectionSize: 0 }])).toBe(false)
+    expect(ok([{ pattern: 'columns', gutterSize: -1 }])).toBe(false)
+    expect(ok([{ pattern: 'grid', extra: 1 }])).toBe(false)
+  })
+})

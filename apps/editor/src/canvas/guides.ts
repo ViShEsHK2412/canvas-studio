@@ -155,11 +155,11 @@ export function newGuideId(taken: Iterable<string> = []): string {
   }
 }
 
-const setGuides = (ownerId: string, guides: RulerGuide[]): Op => ({
-  op: 'update',
-  id: ownerId,
-  set: { guides },
-})
+/** Set an owner's guides; the last one removed unsets the prop (no empty list left behind). */
+const setGuides = (ownerId: string, guides: RulerGuide[]): Op =>
+  guides.length > 0
+    ? { op: 'update', id: ownerId, set: { guides } }
+    : { op: 'update', id: ownerId, set: {}, unset: ['guides'] }
 
 /**
  * The ops for a guide gesture, one transaction (open-pencil editor/guides.ts add / move / remove /
