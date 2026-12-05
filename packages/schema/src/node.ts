@@ -174,6 +174,26 @@ export const Layout = z.strictObject({
 })
 export type Layout = z.infer<typeof Layout>
 
+/**
+ * A ruler guide (research 20 §2.3; Figma plugin API `Guide {axis, offset}`, open-pencil
+ * `CanvasGuide`). On a page `offset` is world px; on a top-level frame it is px from the frame's
+ * top-left, so the guide moves, copies and deletes with the frame. The id keeps hover, selection
+ * and a transfer between owners stable across undo. Editor-only: never CSS.
+ */
+export const RulerGuide = z.strictObject({
+  id: z.string().regex(/^[a-z0-9]{1,16}$/, 'guide ids use lowercase letters and digits (max 16)'),
+  /** 'x' = a vertical line at x = offset; 'y' = a horizontal line (open-pencil / Penpot axis). */
+  axis: z.enum(['x', 'y']),
+  offset: coord,
+})
+export type RulerGuide = z.infer<typeof RulerGuide>
+/** Most guides one page or frame can hold. */
+export const MAX_GUIDES = 256
+export const Guides = z
+  .array(RulerGuide)
+  .max(MAX_GUIDES)
+  .refine((g) => new Set(g.map((x) => x.id)).size === g.length, 'guide ids must be unique')
+
 /** Justify values that spread children out (the gap field then shows the mode, not a number). */
 export const isSpread = (justify: Layout['justify']): boolean =>
   justify === 'space-between' || justify === 'space-around' || justify === 'space-evenly'
@@ -339,6 +359,8 @@ export const NodeProps = z.strictObject({
   blend: BlendMode,
   /** Used by the editor when a parent is resized (geometry applyConstraints); not CSS. */
   constraints: Constraints,
+  /** Ruler guides of a page or a top-level frame (editor-only, not CSS). */
+  guides: Guides,
   opacity: z.number().min(0).max(1),
   hidden: z.boolean(),
   locked: z.boolean(),

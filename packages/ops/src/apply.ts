@@ -78,6 +78,18 @@ function checkParent(doc: Doc, type: NodeType, parentId: string | null): void {
   }
 }
 
+/**
+ * Guides belong to a page or a top-level frame (research 20 §2.3, Penpot guides.cljs root-frame?).
+ * Checked when guides are set; a frame moved into another frame keeps its guides in data, and
+ * undo may recreate it there, so creates only check the type.
+ */
+function checkGuides(doc: Doc, type: NodeType, parentId: string | null, nested: boolean): void {
+  if (type === 'page') return
+  if (type !== 'frame') throw new OpError('invalid', `a ${type} cannot have guides`)
+  if (nested && parentId !== null && doc.get(parentId)?.type !== 'page')
+    throw new OpError('invalid', 'only top-level frames can have guides')
+}
+
 function insertIndex(siblings: readonly string[], beforeId: string | null): number {
   if (beforeId === null) return siblings.length
   const index = siblings.indexOf(beforeId)
@@ -104,6 +116,7 @@ function create(doc: Doc, op: CreateOp, touched: Set<string>): Op[] {
   const { node, parentId, beforeId } = op
   if (doc.has(node.id)) throw new OpError('exists', `node ${node.id} already exists`)
   checkParent(doc, node.type, parentId)
+  if (node.guides?.length) checkGuides(doc, node.type, parentId, false)
   const siblings = [...doc.childIds(parentId)]
   siblings.splice(insertIndex(siblings, beforeId), 0, node.id)
   doc.nodes.set(node.id, { ...node, parentId, children: [] })
@@ -117,6 +130,7 @@ const REQUIRED: ReadonlySet<PropKey> = new Set(['name'])
 function update(doc: Doc, op: UpdateOp, touched: Set<string>): Op[] {
   const node = doc.get(op.id)
   if (!node) throw new OpError('not_found', `node ${op.id} does not exist`)
+  if (op.set.guides?.length) checkGuides(doc, node.type, node.parentId, true)
   const next: Record<string, unknown> = { ...node }
   const restoreSet: Record<string, unknown> = {}
   const restoreUnset: PropKey[] = []

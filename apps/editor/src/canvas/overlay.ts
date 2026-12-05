@@ -59,6 +59,20 @@ export interface OverlayState {
   bandChip: { text: string; at: Vec } | null
   /** Shift+R rulers (research 20 §1), drawn last; null when they are off. */
   rulers: RulerState | null
+  /** Ruler guides on screen (research 20 §2.4). */
+  rulerGuides: OverlayGuide[]
+}
+
+export interface OverlayGuide {
+  axis: 'x' | 'y'
+  /** Screen segment: across the viewport for a page guide, across its frame for a frame guide. */
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  state: 'idle' | 'hovered' | 'selected'
+  /** A frame guide being dragged also shows dashed across the viewport (open-pencil GUIDE_DASH). */
+  extend: boolean
 }
 
 /** A value printed on a ruler at a screen position (a guide's position, research 20 §2.1). */
@@ -97,6 +111,7 @@ export const EMPTY_OVERLAY: OverlayState = {
   bands: [],
   bandChip: null,
   rulers: null,
+  rulerGuides: [],
 }
 
 /** A world box in screen space. */
@@ -565,6 +580,40 @@ function drawRulers(ctx: CanvasRenderingContext2D, size: Size, camera: Camera, s
   ctx.restore()
 }
 
+/**
+ * Ruler guides (open-pencil guides/draw.ts `drawGuide`): a crisp 1px red line, 78% at rest, full
+ * when hovered, selected or dragged; a dragged frame guide adds a [3, 4] dashed line across the view.
+ */
+function drawRulerGuides(ctx: CanvasRenderingContext2D, size: Size, guides: OverlayGuide[]) {
+  ctx.save()
+  ctx.fillStyle = GUIDE_RED
+  ctx.strokeStyle = GUIDE_RED
+  ctx.lineWidth = 1
+  for (const g of guides) {
+    ctx.globalAlpha = g.state === 'idle' ? GUIDE_IDLE_ALPHA : 1
+    if (g.axis === 'x') {
+      const x = Math.round(g.x1)
+      ctx.fillRect(x, Math.min(g.y1, g.y2), 1, Math.abs(g.y2 - g.y1))
+    } else {
+      const y = Math.round(g.y1)
+      ctx.fillRect(Math.min(g.x1, g.x2), y, Math.abs(g.x2 - g.x1), 1)
+    }
+    if (!g.extend) continue
+    ctx.setLineDash([3, 4])
+    ctx.beginPath()
+    if (g.axis === 'x') {
+      ctx.moveTo(Math.round(g.x1) + 0.5, 0)
+      ctx.lineTo(Math.round(g.x1) + 0.5, size.height)
+    } else {
+      ctx.moveTo(0, Math.round(g.y1) + 0.5)
+      ctx.lineTo(size.width, Math.round(g.y1) + 0.5)
+    }
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+  ctx.restore()
+}
+
 /** Is a screen point on a ruler (or their corner)? */
 export const onRuler = (p: Vec) => p.x < RULER_SIZE || p.y < RULER_SIZE
 
@@ -616,6 +665,7 @@ export function drawOverlay(
     ctx.fill()
   }
 
+  drawRulerGuides(ctx, size, state.rulerGuides)
   if (state.hoverParent) strokeBox(ctx, boxToScreen(camera, state.hoverParent), 0.25)
   if (state.hover) strokeBox(ctx, boxToScreen(camera, state.hover), 0.5)
   for (const box of state.selected) strokeBox(ctx, boxToScreen(camera, box), 1)

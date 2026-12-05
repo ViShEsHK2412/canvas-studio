@@ -86,4 +86,26 @@
     height: 100%;
     pointer-events: none;
   }
+
+  /* Double-click a ruler guide: its value on the ruler (research 20 §2.4, Penpot guide-pill 34×20
+     r4), wide enough for five digits. */
+  .guideInput {
+    position: absolute;
+    z-index: 1;
+    width: 48px;
+    height: 20px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 4px;
+    background: var(--surface-2);
+    color: var(--fg);
+    font: 500 11px / 20px var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    outline: none;
+    user-select: text;
+  }
+  .guideInput:focus-visible {
+    box-shadow: 0 0 0 1px var(--focus);
+  }
 }

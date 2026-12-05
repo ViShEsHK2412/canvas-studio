@@ -418,3 +418,27 @@ describe('font family', () => {
       expect(ok(family), family).toBe(false)
   })
 })
+
+describe('ruler guides (research 20 §2.3)', () => {
+  const base = { id: 'p1', type: 'page', name: 'Page', parentId: null, children: [] }
+  it('accepts guides with unique ids and refuses bad or duplicate ones', () => {
+    const guides = [
+      { id: 'g1', axis: 'x', offset: 120 },
+      { id: 'g2', axis: 'y', offset: -40.5 },
+    ]
+    expect(CanvasNode.safeParse({ ...base, guides }).success).toBe(true)
+    expect(CanvasNode.safeParse({ ...base, guides: [guides[0], guides[0]] }).success).toBe(false)
+    expect(
+      CanvasNode.safeParse({ ...base, guides: [{ id: 'G 1', axis: 'x', offset: 0 }] }).success,
+    ).toBe(false)
+    expect(
+      CanvasNode.safeParse({ ...base, guides: [{ id: 'g', axis: 'z', offset: 0 }] }).success,
+    ).toBe(false)
+    expect(
+      CanvasNode.safeParse({ ...base, guides: [{ id: 'g', axis: 'x', offset: 2e6 }] }).success,
+    ).toBe(false)
+  })
+  it('is an addition to file format v3 (no new version)', () => {
+    expect(FORMAT_VERSION).toBe(3)
+  })
+})

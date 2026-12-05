@@ -466,6 +466,13 @@ describe('phase 2e appearance', () => {
     )
   })
 
+  it('ruler guides are editor-only and never change CSS (research 20 §2.3)', () => {
+    const node = frame({ x: 10, y: 20, width: { mode: 'fixed', value: 50 } })
+    const guides = [{ id: 'g1', axis: 'x' as const, offset: 12 }]
+    expect(cssFor({ ...node, guides }, frame())).toEqual(cssFor(node, frame()))
+    expect(cssFor({ ...node, guides }, undefined, true)).toEqual(cssFor(node, undefined, true))
+  })
+
   it('text: case, decoration, vertical trim', () => {
     expect(
       cssFor(text({ font: { case: 'title', decoration: 'strike', trim: true } }), frame()),

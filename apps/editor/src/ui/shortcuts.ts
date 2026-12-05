@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { cameraActions } from '../canvas/cameraActions.ts'
 import { reorderOps } from '../canvas/dropTarget.ts'
+import { removeSelectedGuide } from '../canvas/guideActions.ts'
 import { editLocked, parentOf, sibling } from '../canvas/selection.ts'
 import { editable } from '../canvas/structure.ts'
 import { duplicateSelection, placeImages, requestPlainPaste } from '../clipboard/clipboard.ts'
@@ -292,6 +293,8 @@ export const COMMANDS: readonly Command[] = [
     scope: 'surface',
     repeat: false,
     run: ({ services }) => {
+      // A selected ruler guide goes first (research 20 §2.5).
+      if (removeSelectedGuide(services)) return
       const get = getter(services)
       const ids = sel().selection.filter((id) => {
         const node = get(id)
@@ -746,6 +749,11 @@ export const COMMANDS: readonly Command[] = [
     duringGesture: true,
     run: ({ services }) => {
       const ui = sel()
+      // Escape deselects a selected guide first (open-pencil GuideOverlayState.selected).
+      if (ui.guide && !services.store.gestureActive) {
+        ui.setGuide(null)
+        return
+      }
       if ((ui.tool !== 'select' || ui.toolLocked) && !services.store.gestureActive) {
         // Excalidraw: Escape leaves the hand tool for the tool used before it.
         ui.setTool(ui.tool === 'hand' ? beforeHand : 'select')

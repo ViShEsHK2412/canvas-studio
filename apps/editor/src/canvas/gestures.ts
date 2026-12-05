@@ -20,6 +20,7 @@ import {
 } from '@canvas/geometry'
 import type { CanvasNode, Op } from '@canvas/schema'
 import type { Services } from '../state/app.ts'
+import { guideOwners, guideSnapLines } from './guides.ts'
 import type { NodeStart } from './interaction.ts'
 import {
   boxLinear,
@@ -125,6 +126,14 @@ export function snapTargets(
       }
     }
   }
+  // Ruler guides: the page's snap everything, a top-level frame's only its own layers (tier 0).
+  if (pageId)
+    for (const line of guideSnapLines(
+      guideOwners((id) => store.get(id), pageId),
+      pageId,
+      parent.id,
+    ))
+      out.push({ line, tier: 0 })
   // Viewport plus one screen on every side.
   const area = {
     x: view.x - view.width,

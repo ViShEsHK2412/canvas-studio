@@ -11,6 +11,7 @@ import {
   measureBetween,
   pan,
   type Rect,
+  RULER_SIZE,
   rasterScale,
   rectToScreen,
   round2,
@@ -61,6 +62,20 @@ import {
   toParent,
   topmost,
 } from './gestures.ts'
+import { applyGuideOps, setGuideOffset } from './guideActions.ts'
+import {
+  dragPosition,
+  type GuideHit,
+  type GuideOwner,
+  guideOps,
+  guideOwners,
+  guideSegment,
+  guideWorld,
+  hitTestGuides,
+  newGuideId,
+  offsetIn,
+  sameGuide,
+} from './guides.ts'
 import { type DrawTool, drawOp, insertImages, insertTarget, isTextDrag } from './insert.ts'
 import {
   type BoxHit,
@@ -85,8 +100,10 @@ import {
   boxToScreen,
   drawOverlay,
   EMPTY_OVERLAY,
+  type OverlayGuide,
   type OverlayState,
   onRuler,
+  type RulerMark,
   type RulerState,
   titleBand,
 } from './overlay.ts'
@@ -171,6 +188,16 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const drag = useRef<Drag>({ kind: 'idle' })
   /** The selected auto-layout frame's spacing bands while the pointer is over it (Phase 2g). */
   const bandHover = useRef<{ bands: Bands; band: Band | null } | null>(null)
+  /** The ruler guide under the pointer (research 20 §2.1). */
+  const guideHover = useRef<GuideHit | null>(null)
+  /** Double-click on a guide: its value in an input on the ruler (Penpot guides.cljs editing). */
+  const [guideEdit, setGuideEdit] = useState<{
+    ownerId: string
+    guideId: string
+    axis: 'x' | 'y'
+    at: number
+    value: string
+  } | null>(null)
   /** When the current draw-tool press started (the text tool's drag threshold is timed). */
   const drawStartedAt = useRef(0)
   const before = useRef(new Map<string, CanvasNode>())
@@ -483,8 +510,47 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         state.hoverParent = null
       }
     }
-    if (ui().rulers) state.rulers = rulerState(ids)
+    const guides = guideOverlay(size(), d)
+    state.rulerGuides = guides.lines
+    if (ui().rulers) state.rulers = { ...rulerState(ids), marks: guides.marks }
     return state
+  }
+
+  const size = () => ({ width: services.viewport.width, height: services.viewport.height })
+  const owners = (): GuideOwner[] => guideOwners(get, pageId)
+
+  /** Guides as drawn now, and their values on the rulers (research 20 §2.4). */
+  const guideOverlay = (view: { width: number; height: number }, d: Drag) => {
+    const lines: OverlayGuide[] = []
+    const marks: RulerMark[] = []
+    const cam = camera.camera
+    const selected = ui().guide
+    const dragging = d.kind === 'guide' && d.dragged
+    const moved = dragging ? (d.source?.guideId ?? d.id) : null
+    const hovered = d.kind === 'idle' ? guideHover.current : null
+    for (const owner of owners()) {
+      for (const g of owner.guides) {
+        const ref = { ownerId: owner.id, guideId: g.id }
+        if (
+          owner.rect &&
+          (g.offset < 0 || g.offset > (g.axis === 'x' ? owner.rect.width : owner.rect.height))
+        )
+          continue
+        const seg = guideSegment(cam, view, owner, g)
+        const isMoved = g.id === moved
+        const state =
+          isMoved || sameGuide(ref, selected)
+            ? 'selected'
+            : sameGuide(ref, hovered)
+              ? 'hovered'
+              : 'idle'
+        lines.push({ axis: g.axis, ...seg, state, extend: isMoved && !!owner.rect })
+        if (state === 'idle') continue
+        const at = g.axis === 'x' ? seg.x1 : seg.y1
+        marks.push({ axis: g.axis, value: g.offset, at, chip: state === 'selected' })
+      }
+    }
+    return { lines, marks }
   }
 
   /**
@@ -1217,6 +1283,7 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   cancelRef.current = () => {
     const d = drag.current
     if (d.kind === 'drawing') finishDrawing(d, false)
+    else if (d.kind === 'guide') finishGuide(d, false)
     else if (d.kind !== 'idle') finishGesture(false)
   }
 
@@ -1358,6 +1425,90 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     } catch {}
   }
 
+  /** Start a guide press: from a ruler (`source` null) or on an existing guide. */
+  const startGuide = (pointerId: number, p: Vec, axis: 'x' | 'y', source: GuideHit | null) => {
+    const list = owners()
+    const owner = source ? list.find((o) => o.id === source.ownerId) : undefined
+    const w = world(p)
+    drag.current = {
+      kind: 'guide',
+      pointerId,
+      start: p,
+      origin: w,
+      axis,
+      source: source ? { ownerId: source.ownerId, guideId: source.guideId } : null,
+      owners: list,
+      id: newGuideId(list.flatMap((o) => o.guides.map((g) => g.id))),
+      from: owner && source ? guideWorld(owner, source) : Math.round(axis === 'x' ? w.x : w.y),
+      dragged: false,
+      to: null,
+      ops: [],
+      label: '',
+    }
+    guideHover.current = null
+  }
+
+  /**
+   * One frame of a guide drag: `start + delta / zoom` on whole pixels (Penpot
+   * `compute-guide-drag-position`); it lands in the top-level frame under the pointer, else the
+   * page (Penpot get-hover-frame, open-pencil transferGuide); back on a ruler or outside the view
+   * it is removed (Penpot `guide-inside-vbox?`). Previewed, committed as one step on release.
+   */
+  const updateGuide = (d: Extract<Drag, { kind: 'guide' }>, p: Vec) => {
+    if (!d.dragged && Math.hypot(p.x - d.start.x, p.y - d.start.y) < DRAG_THRESHOLD) return
+    d.dragged = true
+    const w = world(p)
+    const pos = dragPosition(d.from, d.axis === 'x' ? w.x - d.origin.x : w.y - d.origin.y)
+    const view = size()
+    const outside =
+      (ui().rulers && onRuler(p)) || p.x < 0 || p.y < 0 || p.x > view.width || p.y > view.height
+    let to: typeof d.to = null
+    if (!outside && pageId) {
+      const hit = frameAt(p)
+      const frame = hit?.body ? get(hit.id) : undefined
+      const owner: GuideOwner =
+        frame && !frame.hidden
+          ? { id: frame.id, rect: frameRect(frame), guides: [] }
+          : { id: pageId, rect: null, guides: [] }
+      to = { ownerId: owner.id, offset: offsetIn(owner, d.axis, pos), world: pos }
+    }
+    d.to = to
+    const { ops, label } = guideOps(
+      d.owners,
+      d.source,
+      d.axis,
+      to && { ownerId: to.ownerId, offset: to.offset },
+      d.id,
+    )
+    d.ops = ops
+    d.label = label
+    if (ops.length === 0) store.clearPreview()
+    else if (!store.setPreview(ops)) store.clearPreview()
+    scheduleRef.current()
+  }
+
+  const finishGuide = (d: Extract<Drag, { kind: 'guide' }>, commit: boolean) => {
+    toIdle()
+    if (!d.dragged) {
+      // A click on a guide selects it; a click on a ruler does nothing.
+      if (commit && d.source) ui().setGuide(d.source)
+      scheduleRef.current()
+      return
+    }
+    const sel = ui().guide
+    if (!commit || d.ops.length === 0) {
+      store.clearPreview()
+      scheduleRef.current()
+      return
+    }
+    // The selection follows a moved guide into its new owner, and leaves with a removed one.
+    if (d.source && sameGuide(sel, d.source))
+      ui().setGuide(d.to ? { ownerId: d.to.ownerId, guideId: d.source.guideId } : null)
+    store.clearPreview()
+    applyGuideOps(services, d.ops, d.label)
+    scheduleRef.current()
+  }
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // One gesture at a time: a second pointer (finger, pen) is ignored until the first lets go.
     if (drag.current.kind !== 'idle') {
@@ -1382,8 +1533,20 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       return
     }
     if (e.button !== 0) return
-    // The rulers are not canvas: a press there never selects or draws (Penpot new-guide-area).
-    if (ui().rulers && onRuler(p)) return
+    // A press on a ruler starts a guide (Penpot guides.cljs new-guide-area; open-pencil addGuide):
+    // the top ruler makes a horizontal guide, the left one a vertical guide. Never canvas.
+    if (ui().rulers && onRuler(p)) {
+      const axis =
+        p.y < RULER_SIZE && p.x >= RULER_SIZE
+          ? 'y'
+          : p.x < RULER_SIZE && p.y >= RULER_SIZE
+            ? 'x'
+            : null
+      if (!axis || !online() || !pageId) return
+      capture(e.currentTarget, e.pointerId)
+      startGuide(e.pointerId, p, axis, null)
+      return
+    }
     capture(e.currentTarget, e.pointerId)
     services.nudge.pointerActive = true
     const m = mods.current
@@ -1409,6 +1572,12 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         press:
           boxHit.kind === 'handle' ? { kind: 'handle', handle: boxHit.handle } : { kind: 'rotate' },
       }
+      return
+    }
+    // A ruler guide: a click selects it, a drag moves it (Penpot guides.cljs use-guide).
+    const guide = hitTestGuides(owners(), camera.camera, size(), p)
+    if (guide && online()) {
+      startGuide(e.pointerId, p, guide.axis, guide)
       return
     }
     // 2. A spacing band of the selected auto-layout frame (Figma padding / gap handles, Scootch).
@@ -1549,6 +1718,20 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         }
         return
       }
+      // Guides come before layers, after the selection's handles (open-pencil hit-test.ts).
+      const guide =
+        camera.moving || selectionHit(p) ? null : hitTestGuides(owners(), camera.camera, size(), p)
+      if (!sameGuide(guide, guideHover.current)) scheduleRef.current()
+      guideHover.current = guide
+      if (guide) {
+        e.currentTarget.style.cursor = guide.axis === 'x' ? 'col-resize' : 'row-resize'
+        bandHover.current = null
+        if (hover.current) {
+          hover.current = null
+          scheduleRef.current()
+        }
+        return
+      }
       updateBandHover(p)
       setCursor(e.currentTarget, p)
       const over = camera.moving ? null : candidateAt(p, mods.current.ctrl ? 'deep' : 'click').id
@@ -1566,6 +1749,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     }
     if (d.kind === 'drawing') {
       updateDrawing(d, p)
+      return
+    }
+    if (d.kind === 'guide') {
+      updateGuide(d, p)
       return
     }
     if (d.kind === 'spacing' && d.ops.length === 0) {
@@ -1597,6 +1784,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
       finishDrawing(d, true)
       return
     }
+    if (d.kind === 'guide') {
+      finishGuide(d, true)
+      return
+    }
     finishGesture(!!(d.kind !== 'panning' && d.kind !== 'marquee'))
   }
 
@@ -1604,6 +1795,23 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0 || space.current) return
     const p = screenPoint(e)
+    if (ui().rulers && onRuler(p)) return
+    // Double-click a guide: type its position (Penpot guides.cljs on-double-click).
+    const guide = hitTestGuides(owners(), camera.camera, size(), p)
+    if (guide && online()) {
+      const owner = owners().find((o) => o.id === guide.ownerId)
+      if (!owner) return
+      const seg = guideSegment(camera.camera, size(), owner, guide)
+      ui().setGuide({ ownerId: guide.ownerId, guideId: guide.guideId })
+      setGuideEdit({
+        ownerId: guide.ownerId,
+        guideId: guide.guideId,
+        axis: guide.axis,
+        at: guide.axis === 'x' ? seg.x1 : seg.y1,
+        value: fmt(guide.offset),
+      })
+      return
+    }
     // An edge handle of a single selected layer: text back to auto width / height, auto layout to
     // Hug, Alt to Fill (FEEL.md §5, Figma).
     const hit = selectionHit(p)
@@ -1713,6 +1921,10 @@ export function Canvas({ pageId }: { pageId: string | null }) {
         }}
         onPointerLeave={() => {
           pointer.current = null
+          if (guideHover.current) {
+            guideHover.current = null
+            scheduleRef.current()
+          }
           if (bandHover.current) {
             bandHover.current = null
             scheduleRef.current()
@@ -1729,6 +1941,17 @@ export function Canvas({ pageId }: { pageId: string | null }) {
           ))}
         </div>
         <canvas ref={overlayRef} className={s.overlay} aria-hidden />
+        {guideEdit ? (
+          <GuideInput
+            edit={guideEdit}
+            onDone={(value) => {
+              setGuideEdit(null)
+              if (value !== null)
+                setGuideOffset(services, guideEdit.ownerId, guideEdit.guideId, value)
+              viewportRef.current?.focus({ preventScroll: true })
+            }}
+          />
+        ) : null}
         <p id="canvas-help" className={s.srOnly}>
           Enter selects the first layer inside, Shift+Enter or Escape goes up a level, Tab and
           Shift+Tab move between layers at the same level, Ctrl+A selects all of them, arrow keys
@@ -1756,6 +1979,52 @@ function rounded(op: Op): Op {
     if (v && typeof v.value === 'number') set[key] = { ...v, value: round2(v.value) }
   }
   return { ...op, set } as Op
+}
+
+/**
+ * The inline guide value (Penpot guides.cljs guide-pill editing): a small field on the ruler at the
+ * guide, its text pre-selected. Enter or blur commits (owner-relative), Escape cancels.
+ */
+function GuideInput({
+  edit,
+  onDone,
+}: {
+  edit: { axis: 'x' | 'y'; at: number; value: string }
+  onDone: (value: number | null) => void
+}) {
+  const done = useRef(false)
+  const finish = (value: number | null) => {
+    if (done.current) return
+    done.current = true
+    onDone(value)
+  }
+  const parse = (text: string) => {
+    const n = Number(text.trim())
+    return text.trim() !== '' && Number.isFinite(n) ? Math.round(n * 100) / 100 : null
+  }
+  const style =
+    edit.axis === 'x'
+      ? { left: Math.round(edit.at - 24), top: 0 }
+      : { left: 0, top: Math.round(edit.at - 10) }
+  return (
+    <input
+      className={s.guideInput}
+      style={style}
+      aria-label={edit.axis === 'x' ? 'Vertical guide position' : 'Horizontal guide position'}
+      defaultValue={edit.value}
+      inputMode="decimal"
+      // biome-ignore lint/a11y/noAutofocus: the field opens on a double-click and is edited at once.
+      autoFocus
+      onFocus={(e) => e.currentTarget.select()}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Enter') finish(parse(e.currentTarget.value))
+        else if (e.key === 'Escape') finish(null)
+      }}
+      onBlur={(e) => finish(parse(e.currentTarget.value))}
+    />
+  )
 }
 
 /** Announces the selection to screen readers (the overlay itself is a picture). */

@@ -323,3 +323,33 @@ describe('history as seen by listeners', () => {
     ])
   })
 })
+
+describe('guides owner rule (research 20 §2.3)', () => {
+  const guides = [{ id: 'g1', axis: 'x' as const, offset: 10 }]
+  it('lets pages and top-level frames hold guides', () => {
+    const doc = fixture()
+    applyOps(doc, [
+      { op: 'update', id: 'p1', set: { guides } },
+      { op: 'update', id: 'f1', set: { guides } },
+    ])
+    expect(doc.get('f1')?.guides).toEqual(guides)
+  })
+  it('refuses guides on nested frames and other layers', () => {
+    expect(() => applyOps(fixture(), [{ op: 'update', id: 'f3', set: { guides } }])).toThrow(
+      OpError,
+    )
+    expect(() => applyOps(fixture(), [{ op: 'update', id: 'r1', set: { guides } }])).toThrow(
+      OpError,
+    )
+  })
+  it('keeps a frame’s guides when it moves inside another frame, and undo restores it', () => {
+    const doc = fixture()
+    applyOps(doc, [{ op: 'update', id: 'f2', set: { guides } }])
+    const { inverse } = applyOps(doc, [{ op: 'move', id: 'f2', parentId: 'f1', beforeId: null }])
+    expect(doc.get('f2')?.guides).toEqual(guides)
+    applyOps(doc, inverse)
+    const del = applyOps(doc, [{ op: 'delete', id: 'f1' }])
+    applyOps(doc, del.inverse)
+    expect(doc.get('f2')?.parentId).toBe('p1')
+  })
+})

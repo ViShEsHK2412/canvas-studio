@@ -32,6 +32,12 @@ interface UiState {
    */
   rulers: boolean
   toggleRulers: () => void
+  /**
+   * The selected ruler guide (research 20 §2.1): one at a time, and selecting it clears the layer
+   * selection (open-pencil GuideOverlayState.selected). UI state, not undoable.
+   */
+  guide: { ownerId: string; guideId: string } | null
+  setGuide: (guide: { ownerId: string; guideId: string } | null) => void
   /** Name of the create/delete action in flight; buttons show busy and ignore repeats. */
   busy: string | null
   setBusy: (name: string | null) => void
@@ -79,14 +85,18 @@ export const useUi = create<UiState>((set, get) => ({
   },
   busy: null,
   setBusy: (busy) => set({ busy }),
-  select: (id) => set({ selection: id ? [id] : [], selectedId: id }),
+  select: (id) =>
+    set({ selection: id ? [id] : [], selectedId: id, ...(id ? { guide: null } : {}) }),
   setSelection: (ids) => {
     const unique = [...new Set(ids)]
     const current = get().selection
+    if (unique.length > 0 && get().guide) set({ guide: null })
     if (unique.length === current.length && unique.every((id, i) => id === current[i])) return
     set({ selection: unique, selectedId: unique.at(-1) ?? null })
   },
-  setPage: (id) => set({ pageId: id, selection: [], selectedId: null }),
+  guide: null,
+  setGuide: (guide) => set(guide ? { guide, selection: [], selectedId: null } : { guide: null }),
+  setPage: (id) => set({ pageId: id, selection: [], selectedId: null, guide: null }),
   toast: (notice) => {
     const id = `t${++toastSeq}`
     // Identical messages replace each other instead of stacking.

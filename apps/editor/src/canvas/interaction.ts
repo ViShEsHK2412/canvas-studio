@@ -10,6 +10,7 @@ import {
 import type { Op } from '@canvas/schema'
 import type { ConstrainedChild } from './constraints.ts'
 import type { Structure } from './dropTarget.ts'
+import type { GuideOwner, GuideRef } from './guides.ts'
 import type { DrawTool, InsertTarget } from './insert.ts'
 import type { Linear } from './measure.ts'
 import type { Band, Bands } from './spacing.ts'
@@ -278,6 +279,28 @@ export type Drag =
       band: Band
       value: number
       ops: Op[]
+    }
+  | {
+      /**
+       * Creating a ruler guide (press on a ruler) or moving one (press on a guide), research 20 §2.
+       * `source` is the guide being moved, null when creating; `owners` the guides as they were.
+       */
+      kind: 'guide'
+      pointerId: number
+      start: Vec
+      origin: Vec
+      axis: 'x' | 'y'
+      source: GuideRef | null
+      owners: GuideOwner[]
+      /** The new guide's id (creating). */
+      id: string
+      /** World position on `axis` at the press. */
+      from: number
+      dragged: boolean
+      /** Where it lands: owner and offset there, or null when it is dropped on a ruler (removed). */
+      to: { ownerId: string; offset: number; world: number } | null
+      ops: Op[]
+      label: string
     }
   | {
       /** Drawing a new layer with the Frame, Rectangle or Text tool (2f). */
