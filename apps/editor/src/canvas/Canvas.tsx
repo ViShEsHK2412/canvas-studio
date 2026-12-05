@@ -257,19 +257,34 @@ export function Canvas({ pageId }: { pageId: string | null }) {
   const candidateAt = (
     p: Vec,
     mode: PickMode,
-  ): { id: string | null; frameId: string | null; emptyFrameArea: boolean } => {
+  ): { id: string | null; frameId: string | null; emptyFrameArea: boolean; live: boolean } => {
     const hit = frameAt(p)
-    if (!hit) return { id: null, frameId: null, emptyFrameArea: false }
+    if (!hit) return { id: null, frameId: null, emptyFrameArea: false, live: false }
     const frame = get(hit.id)
-    // Name band, or a frame showing only its placeholder (parked / far away): the frame itself.
-    if (!hit.body || !lodRef.current.live.has(hit.id))
-      return { id: frame && !frame.locked ? hit.id : null, frameId: hit.id, emptyFrameArea: false }
+    // Name band: the frame itself.
+    if (!hit.body)
+      return {
+        id: frame && !frame.locked ? hit.id : null,
+        frameId: hit.id,
+        emptyFrameArea: false,
+        live: false,
+      }
+    // A frame showing only its placeholder (zoomed far out, parked): the frame itself, but its body
+    // still counts as empty area, so a drag there draws a selection box like a live frame's would
+    // (it used to grab the frame and move it).
+    if (!lodRef.current.live.has(hit.id))
+      return {
+        id: frame && !frame.locked ? hit.id : null,
+        frameId: hit.id,
+        emptyFrameArea: true,
+        live: false,
+      }
     services.frames.flushAll()
     const deepest = deepestAt(store, services.frames, hit.id, world(p))
     const path = pathTo(get, hit.id, deepest)
     const selection = useUi.getState().selection
     const id = pick(get, path.length ? path : [hit.id], selection, mode)
-    return { id, frameId: hit.id, emptyFrameArea: path.length <= 1 }
+    return { id, frameId: hit.id, emptyFrameArea: path.length <= 1, live: true }
   }
 
   /** Can the current selection be resized / rotated by hand? */
@@ -1395,14 +1410,20 @@ export function Canvas({ pageId }: { pageId: string | null }) {
     }
     const frame = c.frameId ? get(c.frameId) : undefined
     // The empty area of an unselected frame that has children starts a marquee inside it.
+    // Alt on a frame's body copies the frame instead (Alt-drag duplicate, Figma).
     if (
       !m.shift &&
+      !m.alt &&
       c.id === c.frameId &&
       c.emptyFrameArea &&
       (frame?.children.length ?? 0) > 0 &&
       !selection.includes(c.id)
     ) {
-      drag.current = { ...base, press: { kind: 'marquee', scope: c.id, click: [c.id] } }
+      // A placeholder's children can't be measured, so its box selects on the page instead.
+      drag.current = {
+        ...base,
+        press: { kind: 'marquee', scope: c.live ? c.id : null, click: [c.id] },
+      }
       return
     }
     if (m.shift) {
