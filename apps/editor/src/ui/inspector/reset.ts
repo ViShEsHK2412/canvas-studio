@@ -58,7 +58,7 @@ export function restoreRuns(now: TextContent, was: TextContent, part: RunPart): 
   const other: RunPart = part === 'type' ? 'color' : 'type'
   // The two parts use different keys, so toLines' "later run wins per key" just unions them.
   const runs = [...runPart(now.runs, other), ...runPart(was.runs, part)]
-  return fromLines(toLines({ characters: now.characters, runs }))
+  return fromLines(toLines({ characters: now.characters, runs }), now.paragraphs)
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)

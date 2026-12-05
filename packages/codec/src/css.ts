@@ -9,6 +9,7 @@ import type {
   Sizing,
   Stroke,
 } from '@canvas/schema'
+import { featureCss, LIST_RULES } from './text.ts'
 
 /**
  * THE node → CSS mapping (PLAN §2). Rendering on the canvas, HTML export and React export all use
@@ -323,6 +324,16 @@ function fontCss(node: CanvasNode, css: Css) {
   css['white-space'] =
     node.width?.mode === 'fixed' || node.width?.mode === 'fill' ? 'pre-wrap' : 'pre'
   css['overflow-wrap'] = 'break-word'
+  // Gradient text has a transparent colour: list markers take the gradient's first stop instead.
+  const top = node.text?.paragraphs?.length ? visible(node.fills).at(-1) : undefined
+  if (top && top.type !== 'solid') {
+    const first = [...top.stops].sort((a, b) => a.position - b.position)[0]
+    if (first)
+      css['--cs-marker-color'] = colorWithOpacity(
+        first.color,
+        (first.opacity ?? 1) * (top.opacity ?? 1),
+      )
+  }
   if (!f) return
   if (f.family) css['font-family'] = f.family
   if (f.size !== undefined) css['font-size'] = px(f.size)
@@ -338,6 +349,12 @@ function fontCss(node: CanvasNode, css: Css) {
   // Vertical trim (Chrome 133+, Safari 18.2+): cut the line box to cap height and baseline.
   if (f.trim) css['text-box'] = 'trim-both cap alphabetic'
   if (f.paragraphSpacing) css['--cs-paragraph-spacing'] = px(f.paragraphSpacing)
+  // Lists (research 21 §1.4): list spacing between two items, hanging markers, and a marker
+  // colour that stays visible on gradient text (whose own colour is transparent).
+  if (f.listSpacing) css['--cs-list-spacing'] = px(f.listSpacing)
+  if (f.hangingList) css['--cs-list-hang'] = '0px'
+  Object.assign(css, featureCss(f.features))
+  // Max lines clips with overflow: hidden, which also clips hanging list markers (a known limit).
   if (f.maxLines !== undefined) {
     // Truncate with an ellipsis. Set before `hidden` in cssFor, which still wins with display:none.
     css.display = '-webkit-box'
@@ -357,18 +374,22 @@ function fontCss(node: CanvasNode, css: Css) {
 /**
  * Rules every text node needs, for the canvas frame page and for exports: one `<p>` per paragraph
  * (the DOM Lexical edits, research 02 §6.1, so entering edit mode moves nothing), no margins, and
- * Figma's paragraph spacing between paragraphs (`--cs-paragraph-spacing`, set by cssFor).
+ * Figma's paragraph spacing between paragraphs (`--cs-paragraph-spacing`, set by cssFor), and
+ * list paragraphs (text.ts LIST_RULES).
  */
-export const TEXT_RULES =
-  '[data-text] > p { margin: 0; } [data-text] > p + p { margin-top: var(--cs-paragraph-spacing, 0px); }'
+export const TEXT_RULES = `[data-text] > p { margin: 0; } [data-text] > p + p { margin-top: var(--cs-paragraph-spacing, 0px); } ${LIST_RULES}`
 
 /**
  * CSS for one styled range of a text node (a `<span>` inside its paragraph). Keys the run leaves
- * out inherit from the node. Same mapping as the node's own font (fontCss).
+ * out inherit from the node. Same mapping as the node's own font (fontCss). `base` is the node's
+ * font: a span's `font-feature-settings` replaces the paragraph's list instead of adding to it, so
+ * a range with features of its own emits the node's merged with its own. A link draws as the text's
+ * own colour and decoration (open-pencil dom-css `linkElement`), so it adds no CSS.
  */
-export function runCss(style: RunStyle | undefined): Css {
+export function runCss(style: RunStyle | undefined, base?: Font): Css {
   const css: Css = {}
   if (!style) return css
+  if (style.features) Object.assign(css, featureCss({ ...base?.features, ...style.features }, true))
   if (style.family) css['font-family'] = style.family
   if (style.size !== undefined) css['font-size'] = px(style.size)
   if (style.weight !== undefined) css['font-weight'] = String(style.weight)

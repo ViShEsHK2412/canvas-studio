@@ -1,4 +1,5 @@
-import type { CanvasNode, Font, NodeProps, Paint, PropKey } from '@canvas/schema'
+import { cleanFeatures } from '@canvas/codec'
+import type { CanvasNode, Font, FontFeatures, NodeProps, Paint, PropKey } from '@canvas/schema'
 import { useSyncExternalStore } from 'react'
 import {
   type FormatKind,
@@ -6,6 +7,7 @@ import {
   RUN_FONT_KEYS,
   type RunStyle,
   type StylePatch,
+  shownFeatures,
   styleRange,
   stylesInRange,
 } from '../../text/runs.ts'
@@ -33,6 +35,12 @@ export function viewOf(node: CanvasNode, style: RunStyle | null): CanvasNode {
   if (!style) return node
   const font: Record<string, unknown> = { ...(node.font ?? {}) }
   for (const key of RUN_FONT_KEYS) if (style[key] !== undefined) font[key] = style[key]
+  // A range's features are its difference from the layer's: the view shows both together.
+  if (style.features) {
+    const shown = shownFeatures(node.font?.features, style.features)
+    if (shown) font.features = shown
+    else delete font.features
+  }
   return { ...node, font: font as Font, ...(style.color ? { fills: [solid(style.color)] } : {}) }
 }
 
@@ -98,8 +106,9 @@ const FONT_DEFAULTS: Record<string, unknown> = {
 function patchFont(font: Font | undefined, patch: Partial<Record<keyof Font, unknown>>): Font {
   const next: Record<string, unknown> = { ...(font ?? {}) }
   for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined || FONT_DEFAULTS[key] === value) delete next[key]
-    else next[key] = value
+    const kept = key === 'features' ? cleanFeatures(value as FontFeatures | undefined) : value
+    if (kept === undefined || FONT_DEFAULTS[key] === kept) delete next[key]
+    else next[key] = kept
   }
   return next as Font
 }
@@ -112,7 +121,7 @@ function wholeLayer(node: CanvasNode, split: Split, clearRuns = true): ReturnTyp
   const set: Partial<NodeProps> = { ...split.set }
   const runKeys = Object.keys(split.run) as (keyof StylePatch)[]
   const fontPatch = { ...split.font }
-  for (const key of runKeys) if (key !== 'color') fontPatch[key] = split.run[key]
+  for (const key of runKeys) if (key !== 'color' && key !== 'link') fontPatch[key] = split.run[key]
   if (Object.keys(fontPatch).length) set.font = patchFont(node.font, fontPatch)
   if (split.run.color !== undefined) set.fills = [solid(split.run.color)]
   // Clearing a key from every run, so the layer's new value shows on all of its characters.

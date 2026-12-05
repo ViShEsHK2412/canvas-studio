@@ -1,4 +1,5 @@
 import { cssText, runCss } from '@canvas/codec'
+import type { Font } from '@canvas/schema'
 import { $forEachSelectedTextNode } from '@lexical/selection'
 import {
   $createParagraphNode,
@@ -71,14 +72,34 @@ export function $readLines(): Line[] {
  * it); registerRunStyles turns that CSS back into the run style it stands for.
  */
 const caretStyles = new WeakMap<LexicalEditor, Map<string, RunStyle | null>>()
+/** The node font each editor's runs merge their OpenType features over (registerRunStyles). */
+const baseFonts = new WeakMap<LexicalEditor, () => Font | undefined>()
 
-const cssOf = (style: RunStyle | null) => cssText(runCss(style ?? undefined))
+/**
+ * A run's CSS in the editing view: codec `runCss` over the node font, plus a marker for links.
+ * Links draw like the text around them, so without the marker a link and its neighbour would
+ * have the same CSS, and Lexical (which compares a caret's style by CSS text) could not keep
+ * typing at a link's end out of the link.
+ */
+export const cssOf = (style: RunStyle | null, base?: Font): string => {
+  const css = cssText(runCss(style ?? undefined, base))
+  if (!style?.link) return css
+  return css ? `${css}; --cs-link: 1` : '--cs-link: 1'
+}
+
+const cssFor = (editor: LexicalEditor, style: RunStyle | null) =>
+  cssOf(style, baseFonts.get(editor)?.())
 
 /**
  * Keep each text node's CSS in step with its run style (codec `runCss`, as the frame renders it).
  * A node typed under a caret style (Ctrl+B with no selection) takes that style as its run style.
+ * `font` is the node's font, which runs with OpenType features merge theirs over.
  */
-export function registerRunStyles(editor: LexicalEditor): () => void {
+export function registerRunStyles(
+  editor: LexicalEditor,
+  font: () => Font | undefined = () => undefined,
+): () => void {
+  baseFonts.set(editor, font)
   return editor.registerNodeTransform(TextNode, (node) => {
     const state = $getState(node, runStyleState)
     const pending = caretStyles.get(editor)
@@ -90,7 +111,7 @@ export function registerRunStyles(editor: LexicalEditor): () => void {
         return
       }
     }
-    const css = cssOf(state)
+    const css = cssFor(editor, state)
     if (style !== css) node.setStyle(css)
   })
 }
@@ -117,7 +138,7 @@ export function $setCaretStyle(editor: LexicalEditor, style: RunStyle | null): b
   if (!$isRangeSelection(selection) || !selection.isCollapsed()) return false
   const pending = caretStyles.get(editor) ?? new Map<string, RunStyle | null>()
   caretStyles.set(editor, pending)
-  const css = cssOf(style)
+  const css = cssFor(editor, style)
   pending.set(css, style)
   selection.setStyle(css)
   return true

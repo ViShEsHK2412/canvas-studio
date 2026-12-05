@@ -54,6 +54,7 @@ import {
   formatPatch,
   fromLines,
   nameFromText,
+  normalText,
   patchStyle,
   planCommit,
   type RunStyle,
@@ -409,7 +410,7 @@ export class TextEditing {
     const el = this.elementFor(id)
     const frameId = store.doc.frameOf(id)
     if (!node || !el || !frameId) throw new Error(`text layer ${id} is not on screen`)
-    const start = fromLines(toLines(node.text))
+    const start = normalText(node.text)
     const opts = this.pending
     this.pending = {}
     const initial = opts.text ?? start
@@ -468,7 +469,7 @@ export class TextEditing {
       registerHistory(editor, createEmptyHistoryState(), 300),
       // Break 2f M2: typing stops at the schema's limit, so the save is never refused for it.
       registerMaxLength(editor, MAX_CHARS, full),
-      registerRunStyles(editor),
+      registerRunStyles(editor, () => store.get(id)?.font),
       // Enter starts a paragraph (characters hold '\n'; Figma paragraph spacing goes between them).
       // Plain text would insert a <br>; Shift+Enter is a new paragraph too (no soft breaks yet).
       editor.registerCommand(INSERT_PARAGRAPH_COMMAND, paragraph, COMMAND_PRIORITY_HIGH),
@@ -558,7 +559,7 @@ export class TextEditing {
         // again once nothing else is previewing.
         const node = store.get(id)
         if (session?.last && touched?.has(id) && !store.hasPreview && node)
-          if (!sameText(fromLines(toLines(node.text)), session.last)) session.last = null
+          if (!sameText(node.text, session.last)) session.last = null
         if (touched === null || touched.has(id)) this.scheduleCheck()
       }),
     ]

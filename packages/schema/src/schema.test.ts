@@ -8,6 +8,7 @@ import {
   migrate,
   Op,
   stableStringify,
+  TextContent,
 } from './index.ts'
 
 describe('CanvasNode', () => {
@@ -416,5 +417,120 @@ describe('font family', () => {
   it('refuses characters that would break out of a CSS value', () => {
     for (const family of ['Inter; color: red', 'a{}', 'Ubuntu Mono (Nerd Font)', 'a/b', ''])
       expect(ok(family), family).toBe(false)
+  })
+})
+
+describe('text lists, links and OpenType features (research 21 S1–S4)', () => {
+  const text = { id: 't1', type: 'text', name: 'T', parentId: 'p', children: [] }
+  const node = (extra: Record<string, unknown>) => CanvasNode.safeParse({ ...text, ...extra })
+  const content = (characters: string, paragraphs?: unknown) =>
+    TextContent.safeParse({ characters, runs: [], ...(paragraphs ? { paragraphs } : {}) })
+  const link = (url: string) =>
+    node({ text: { characters: 'go', runs: [{ start: 0, length: 2, style: { link: url } }] } })
+      .success
+
+  it('takes one paragraph style per paragraph at most', () => {
+    expect(content('a\nb', [{ list: 'bullet' }, { list: 'number', level: 2 }]).success).toBe(true)
+    expect(content('a\nb', [{}, { list: 'bullet' }]).success).toBe(true)
+    expect(content('a', [{ list: 'bullet' }, { list: 'bullet' }]).success).toBe(false)
+    expect(content('', [{ list: 'bullet' }]).success).toBe(true)
+  })
+
+  it('gives levels 1..5 to list items only', () => {
+    expect(content('a', [{ level: 2 }]).success).toBe(false)
+    expect(content('a', [{ list: 'bullet', level: 0 }]).success).toBe(false)
+    expect(content('a', [{ list: 'bullet', level: 6 }]).success).toBe(false)
+    expect(content('a', [{ list: 'bullet', level: 5 }]).success).toBe(true)
+    expect(content('a', [{ list: 'check' }]).success).toBe(false)
+    expect(content('a', [{ list: 'bullet', indent: 1 }]).success).toBe(false)
+  })
+
+  it('takes list spacing and hanging lists on the font', () => {
+    expect(node({ font: { listSpacing: 8, hangingList: true } }).success).toBe(true)
+    expect(node({ font: { listSpacing: -1 } }).success).toBe(false)
+    expect(node({ font: { listSpacing: 1001 } }).success).toBe(false)
+  })
+
+  it('accepts http, https and mailto links only', () => {
+    expect(link('https://example.com/a?b=1#c')).toBe(true)
+    expect(link('http://example.com')).toBe(true)
+    expect(link('mailto:a@b.co')).toBe(true)
+    for (const bad of [
+      'javascript:alert(1)',
+      'data:text/html,<b>x</b>',
+      'ftp://example.com',
+      'tel:+123',
+      'example.com',
+      'https://',
+      'https://exa mple.com',
+      ' https://example.com',
+      'https://example.com/‮',
+      'https://example.com/\u0000',
+      `https://example.com/${'a'.repeat(2048)}`,
+    ])
+      expect(link(bad), bad).toBe(false)
+  })
+
+  it('keeps OpenType features to the known tags, on the font and on runs', () => {
+    expect(node({ font: { features: { tnum: true, liga: false } } }).success).toBe(true)
+    expect(node({ font: { features: {} } }).success).toBe(true)
+    expect(node({ font: { features: { ss07: true } } }).success).toBe(true)
+    expect(node({ font: { features: { foo: true } } }).success).toBe(false)
+    expect(node({ font: { features: { tnum: 1 } } }).success).toBe(false)
+    const run = (features: unknown) =>
+      node({ text: { characters: 'ab', runs: [{ start: 0, length: 2, style: { features } }] } })
+        .success
+    expect(run({ frac: true })).toBe(true)
+    expect(run({ ccmp: false })).toBe(false)
+  })
+})
+
+describe('old files load unchanged (data safety)', () => {
+  const frame = { id: 'f1', type: 'frame', name: 'F', parentId: 'p1', children: ['t1'] }
+  const textNode = {
+    id: 't1',
+    type: 'text',
+    name: 'T',
+    parentId: 'f1',
+    children: [],
+    font: { size: 20, paragraphSpacing: 4 },
+    text: {
+      characters: 'Bold\nplain',
+      runs: [{ start: 0, length: 4, style: { weight: 700, color: '#ff0000' } }],
+    },
+  }
+
+  it('a v2 frame file with runs migrates to v3 with its runs and no new keys', () => {
+    const v2 = { formatVersion: 2, frameId: 'f1', nodes: [frame, textNode] }
+    const file = FrameFile.parse(migrate(structuredClone(v2)))
+    expect(file.formatVersion).toBe(FORMAT_VERSION)
+    expect(file.nodes[1]).toEqual(textNode)
+    expect(file.nodes[1]?.text).not.toHaveProperty('paragraphs')
+  })
+
+  it('a v1 frame file with runs keeps them through two migrations', () => {
+    const v1 = { formatVersion: 1, frameId: 'f1', nodes: [frame, textNode] }
+    expect(FrameFile.parse(migrate(structuredClone(v1))).nodes[1]?.text?.runs).toEqual(
+      textNode.text.runs,
+    )
+  })
+
+  it('a v3 file without the new fields is valid as it is', () => {
+    const v3 = { formatVersion: 3, frameId: 'f1', nodes: [frame, textNode] }
+    expect(FrameFile.parse(structuredClone(v3))).toEqual(v3)
+  })
+
+  it('dropInvalidRuns drops bad list styles but keeps the text and its runs', () => {
+    const bad = {
+      ...textNode,
+      text: { ...textNode.text, paragraphs: [{}, {}, { list: 'bullet' }] },
+    }
+    const { data, dropped } = dropInvalidRuns({
+      formatVersion: FORMAT_VERSION,
+      frameId: 'f1',
+      nodes: [frame, bad],
+    })
+    expect(dropped).toEqual(['node t1: dropped list styles (invalid paragraphs)'])
+    expect(FrameFile.parse(data).nodes[1]?.text).toEqual(textNode.text)
   })
 })
