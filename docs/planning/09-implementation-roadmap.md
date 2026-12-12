@@ -94,6 +94,8 @@ Tasks
 
 ## Phase 4 · Code panel (M3) → step 3 of the loop · **PoC complete**
 
+> **Planned in detail: [11 · CSS-first code panel with element picking](11-css-first-code-panel.md)** (decided 2026-12-12). Click an element inside an object and the panel shows only the CSS rules that style it, edited live; HTML and JS are second-tier tabs. Plan 11's steps and checks (A9–A13, B1–B3, E0–E7) replace the task list below.
+
 **Goal:** click an object, its code opens beside it, edits show live and save to the real files, and nothing the agent does can silently eat the user's edit (or the reverse).
 
 Tasks
