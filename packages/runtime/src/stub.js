@@ -136,6 +136,28 @@
     }
     style.textContent = text
     send({ type: 'css-applied', file })
+    // The picked element's rules may have changed: the inspector sends them again.
+    window.__canvasInspect?.rematch()
+  }
+
+  // --- inspector (planning/11 §3.1): loaded from this origin the first time the canvas picks -----
+  let inspector = null
+  const withInspector = (fn) => {
+    if (window.__canvasInspect) return fn(window.__canvasInspect)
+    if (!inspector)
+      inspector = new Promise((ok, fail) => {
+        const s = document.createElement('script')
+        s.src = '/__canvas/inspect.js'
+        s.onload = ok
+        s.onerror = fail
+        document.head.appendChild(s)
+      })
+    inspector
+      .then(() => window.__canvasInspect && fn(window.__canvasInspect))
+      .catch(() => {
+        inspector = null
+        send({ type: 'error', kind: 'resource', message: 'Could not load the canvas inspector' })
+      })
   }
 
   // --- input relay -------------------------------------------------------------------------
@@ -159,7 +181,19 @@
   addEventListener(
     'keydown',
     (e) => {
-      if (e.key === 'Escape') send({ type: 'escape' })
+      if (e.key === 'Escape') return send({ type: 'escape' })
+      // The canvas's pick shortcut (DevTools' Ctrl+Shift+C) works while focus is in the object.
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+        e.preventDefault()
+        return send({ type: 'pick-toggle' })
+      }
+      // Canvas zoom keys: focus is inside this frame once the object is entered, so the canvas
+      // never sees them. Nothing in an object types with Ctrl/Cmd held on these keys.
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const zoom = { '=': 'in', '+': 'in', '-': 'out', 0: 'reset' }[e.key]
+      if (!zoom) return
+      e.preventDefault()
+      send({ type: 'zoom', zoom })
     },
     true,
   )
@@ -175,6 +209,15 @@
       else if (d.type === 'pause') pause()
       else if (d.type === 'resume') resume()
       else if (d.type === 'reload') location.reload()
+      else if (d.type === 'inspect')
+        withInspector((i) => {
+          if (!d.on) return i.stop()
+          i.start(send)
+          if (typeof d.path === 'string') i.pick(d.path)
+        })
+      else if (d.type === 'pick-at') withInspector((i) => i.pickAt(d.x, d.y))
+      else if (d.type === 'rematch') window.__canvasInspect?.rematch()
+      else if (d.type === 'unpick') window.__canvasInspect?.clear()
     }
     for (const msg of queue.splice(0)) port.postMessage(msg)
     send({ type: 'ready', href: location.href })

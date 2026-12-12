@@ -16,6 +16,7 @@ const MAX_BODY = 20 * 1024 * 1024
 export const INSTRUCTIONS = `Canvas is the user's infinite code canvas. Every object is a small folder (index.html, optional styles.css, script.js, assets/) that runs live on the canvas. Objects sit in rounds: one labelled row per request.
 
 - Call get_workspace first. "This", "the selected one" and "these" mean its selection; "what I'm looking at" means visible.
+- When get_workspace has "picked", "this" means that element inside that object: change only its rules (the last rule in "picked.rules" is its own, at file:line), never other objects.
 - One request = one new round (create_objects with round.name taken from the prompt, short, e.g. "Pricing card variants"). Append to an existing round only when asked.
 - Each object is self-contained: no build step, no external network calls unless asked. Inline SVG or put files under assets/.
 - Put styles in styles.css and link it from index.html (<link rel="stylesheet" href="styles.css">); CSS-only changes then apply without reloading.
@@ -50,7 +51,17 @@ function failure(error: unknown): CallToolResult {
 export interface McpDeps {
   store: Store
   thumbs: ThumbRenderer
-  session: () => { selection: string[]; visible: string[]; updatedAt: string }
+  session: () => {
+    selection: string[]
+    visible: string[]
+    picked?: {
+      object: string
+      name: string
+      path: string
+      rules: { file: string; line: number; selector: string; state?: string }[]
+    } | null
+    updatedAt: string
+  }
   errors: Map<string, unknown[]>
   appOpen: () => boolean
   port: number
@@ -114,6 +125,7 @@ export function createMcp(deps: McpDeps) {
           app_open: deps.appOpen(),
           selection: s.selection.filter((id) => store.has(id)),
           visible: s.visible.filter((id) => store.has(id)),
+          ...(s.picked && store.has(s.picked.object) ? { picked: s.picked } : {}),
           zoom: Math.round(v.camera.zoom * 1000) / 1000,
           rounds: v.rounds.map((r) => ({
             id: r.id,

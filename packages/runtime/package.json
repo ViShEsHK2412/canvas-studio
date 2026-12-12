@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./stub.js": "./src/stub.js"
+    "./stub.js": "./src/stub.js",
+    "./inspect.js": "./src/inspect.js"
   },
   "scripts": {
     "typecheck": "tsc -p ."

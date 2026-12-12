@@ -30,9 +30,20 @@ export interface ServerOptions {
 }
 
 /** What the app tells the server about the user's view, for get_workspace (planning/04). */
+/** The element picked in an object (planning/11 §1.8): what "this" means while the CSS block is open. */
+export interface PickedElement {
+  object: string
+  name: string
+  /** CSS path that finds it again. */
+  path: string
+  /** Its rules, most important last: file:line and selector. */
+  rules: { file: string; line: number; selector: string; state?: string }[]
+}
+
 export interface Session {
   selection: string[]
   visible: string[]
+  picked?: PickedElement | null
   updatedAt: string
 }
 
@@ -56,6 +67,9 @@ export async function startServer({
   const appOrigins = new Set([appOrigin])
   const stubSource = readFileSync(require.resolve('@canvas/runtime/stub.js'), 'utf8')
   const tag = () => stubTag(stubSource, appOrigin)
+  const inspectPath = require.resolve('@canvas/runtime/inspect.js')
+  // Read per request in dev so an edit to the inspector shows on the next pick without a restart.
+  const inspectSource = () => readFileSync(inspectPath, 'utf8')
   const session: Session = { selection: [], visible: [], updatedAt: new Date().toISOString() }
   const errors = new Map<string, unknown[]>()
   let appWindow: AppWindow | null = null
@@ -204,6 +218,28 @@ export async function startServer({
       session.updatedAt = new Date().toISOString()
       return json(res, 200, { ok: true })
     }
+    if (parts[1] === 'picked' && m === 'POST') {
+      const b = await readBody(req)
+      const str = (v: unknown, n = 400) => (typeof v === 'string' ? v.slice(0, n) : '')
+      session.picked =
+        b && typeof b.object === 'string'
+          ? {
+              object: str(b.object, 64),
+              name: str(b.name, 120),
+              path: str(b.path),
+              rules: (Array.isArray(b.rules) ? b.rules : [])
+                .slice(0, 50)
+                .map((r: Record<string, unknown>) => ({
+                  file: str(r.file, 200),
+                  line: typeof r.line === 'number' ? r.line : 0,
+                  selector: str(r.selector),
+                  ...(typeof r.state === 'string' ? { state: str(r.state, 30) } : {}),
+                })),
+            }
+          : null
+      session.updatedAt = new Date().toISOString()
+      return json(res, 200, { ok: true })
+    }
     if (parts[1] === 'layout' && m === 'POST') {
       store.setLayout((await readBody(req)).moves ?? [], 'user')
       return json(res, 200, { ok: true })
@@ -308,9 +344,11 @@ export async function startServer({
       return void res.end('Misdirected request')
     }
     if (host.kind === 'object') {
-      return void serveObject(host.id, req, res, { objectsDir, stubTag: tag }).catch(() => {
-        if (!res.headersSent) json(res, 500, { error: 'internal' })
-      })
+      return void serveObject(host.id, req, res, { objectsDir, stubTag: tag, inspectSource }).catch(
+        () => {
+          if (!res.headersSent) json(res, 500, { error: 'internal' })
+        },
+      )
     }
     const url = new URL(req.url ?? '/', 'http://x')
     // MCP answers on any loopback name (no redirect: a client may not re-POST after a 308).

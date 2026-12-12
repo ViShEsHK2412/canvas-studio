@@ -58,13 +58,15 @@ export interface ObjectServeOptions {
   objectsDir: string
   /** The full `<script>` tag to inject into HTML. */
   stubTag: () => string
+  /** Source of the inspector the stub loads while the canvas picks (served at /__canvas/inspect.js). */
+  inspectSource?: () => string
 }
 
 export async function serveObject(
   id: string,
   req: IncomingMessage,
   res: ServerResponse,
-  { objectsDir, stubTag }: ObjectServeOptions,
+  { objectsDir, stubTag, inspectSource }: ObjectServeOptions,
 ): Promise<void> {
   const send = (status: number, text: string) => {
     res.writeHead(status, {
@@ -75,6 +77,17 @@ export async function serveObject(
   }
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Method not allowed')
   const url = new URL(req.url ?? '/', 'http://x')
+  // The canvas's own script, never an object file (an object can't have a folder named __canvas).
+  if (url.pathname === '/__canvas/inspect.js' && inspectSource) {
+    const body = Buffer.from(inspectSource())
+    res.writeHead(200, {
+      'content-type': 'text/javascript; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': String(body.length),
+      'x-content-type-options': 'nosniff',
+    })
+    return void res.end(req.method === 'HEAD' ? undefined : body)
+  }
   const rel = safeRelativePath(url.pathname)
   if (!rel || PRIVATE.has(rel)) return send(404, 'Not found')
 

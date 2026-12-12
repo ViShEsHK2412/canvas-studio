@@ -16,9 +16,37 @@ export type FromObject =
   | { type: 'console'; level: 'log' | 'info' | 'warn' | 'error'; text: string }
   | { type: 'wheel'; dx: number; dy: number; x: number; y: number; ctrl: boolean; mode: number }
   | { type: 'escape' }
+  | { type: 'zoom'; zoom: 'in' | 'out' | 'reset' }
   | { type: 'paused' }
   | { type: 'resumed' }
   | { type: 'css-applied'; file: string }
+  // Inspector (planning/11 §3.2): only while the canvas is picking in this object.
+  | { type: 'hover'; name: null }
+  | { type: 'hover'; name: string; crumbs: string[]; box: Box; deep: boolean }
+  | {
+      type: 'picked'
+      name: string
+      crumbs: string[]
+      /** Finds the element again after a reload. */
+      path: string
+      box: Box
+      tag: string
+      /** Every matching rule, in cascade order (least to most important). */
+      rules: MatchedRule[]
+      /** The element's style="" attribute, if any. */
+      inline: string | null
+      /** Layout facts the hints use to tag properties that can't do anything here. */
+      facts: ElementFacts
+      /**
+       * Selectors for a new rule: `add` (DevTools' "New style rule": id, else tag.classes) and
+       * `only` (matches this element alone, specific enough to beat the rules on it now).
+       */
+      selectors: { add: string; only: string }
+    }
+  | { type: 'boxes'; picked: Box }
+  | { type: 'lost' }
+  | { type: 'using'; on: boolean }
+  | { type: 'pick-toggle' }
 
 /** Messages the app sends to the stub. */
 export type ToObject =
@@ -26,6 +54,57 @@ export type ToObject =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'reload' }
+  | { type: 'inspect'; on: boolean; path?: string }
+  | { type: 'pick-at'; x: number; y: number }
+  | { type: 'rematch' }
+  | { type: 'unpick' }
+
+/** A box in the object page's own CSS pixels (its viewport). */
+/** The picked element's layout, as computed (see inspect.js factsOf). */
+export interface ElementFacts {
+  display: string
+  position: string
+  float: string
+  overflowX: string
+  overflowY: string
+  parentDisplay: string
+  /** column-count or column-width is set: a multi-column container. */
+  columns: boolean
+  svg: boolean
+  /** It is, or contains, an <svg> (SVG paint properties inherit into it). */
+  hasSvg: boolean
+  replaced: boolean
+}
+
+export interface Box {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** One rule that matches the picked element, as the inspector found it in the page. */
+export interface MatchedRule {
+  /** Stylesheet file ("styles.css"), or "index.html" for an inline <style>. */
+  file: string
+  /** Index among that sheet's style rules, depth-first (the order PostCSS walks them). */
+  index: number
+  /** The rule's selector as the browser serialises it. */
+  selector: string
+  /** At-rule conditions around it, outermost first: "@media (min-width: 600px)". */
+  at: string[]
+  /** The part of a selector list that matched, and its specificity [ids, classes, types]. */
+  matched: string
+  specificity: [number, number, number]
+  /** A state the rule needs to apply ("hover", "focus"…), or null. */
+  state: string | null
+  /** How many other elements the rule styles. */
+  others: number
+  layer: string | null
+  order: number
+  /** Properties set !important. */
+  important: string[]
+}
 
 /** First message, sent with window.postMessage(…, objectOrigin, [port]). */
 export const CONNECT = 'canvas:connect'
