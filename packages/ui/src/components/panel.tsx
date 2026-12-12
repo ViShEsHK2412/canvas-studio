@@ -145,6 +145,8 @@ export interface ToastItem {
   id: string
   level: 'info' | 'warning' | 'error'
   message: string
+  /** One optional action, e.g. Undo after a delete. Running it also dismisses the toast. */
+  action?: { label: string; run: () => void }
 }
 
 const ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert } as const
@@ -196,6 +198,18 @@ function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) =
         <span className="visually-hidden">{item.level}: </span>
         {item.message}
       </p>
+      {item.action && (
+        <button
+          type="button"
+          className={s.toastAction}
+          onClick={() => {
+            item.action?.run()
+            onDismiss(item.id)
+          }}
+        >
+          {item.action.label}
+        </button>
+      )}
       <IconButton label="Dismiss" size="small" onClick={() => onDismiss(item.id)}>
         <X size={14} aria-hidden />
       </IconButton>

@@ -188,6 +188,23 @@
     background: var(--glass);
     backdrop-filter: var(--glass-filter);
   }
+  /* A text action that sits on the message's first line (same 24px row as Dismiss). */
+  .toastAction {
+    all: unset;
+    flex: none;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-inner);
+    color: var(--fg);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .toastAction:hover {
+    background: var(--fill-hover);
+  }
+  .toastAction:focus-visible {
+    outline: 1px solid var(--focus);
+  }
   .toast > svg {
     margin-top: 3px;
     color: var(--fg);
