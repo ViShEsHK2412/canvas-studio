@@ -517,6 +517,17 @@ export function CssRuleBlock({
       {...props}
       className={cx(s.block, className)}
     >
+      {own.others && !readOnly && onOnlyThis ? (
+        // Webflow's shared-class notice: say that an edit reaches other elements, offer the way out.
+        <div className={s.shared} role="note">
+          <p className={s.sharedText}>
+            Also changes {own.others} other {own.others === 1 ? 'element' : 'elements'}.
+          </p>
+          <button type="button" className={s.sharedAction} onClick={onOnlyThis}>
+            Only this one
+          </button>
+        </div>
+      ) : null}
       <header
         className={s.blockHead}
         data-movable={onHeadPointerDown ? '' : undefined}
@@ -600,22 +611,6 @@ export function CssRuleBlock({
                       {' '}
                       also styles {r.others} {r.others === 1 ? 'other' : 'others'}
                     </span>
-                  ) : null}
-                  {r.others && mine && onOnlyThis ? (
-                    <>
-                      {' · '}
-                      <button
-                        type="button"
-                        className={s.onlyThis}
-                        title={`Add a rule for this element alone, so ${r.selector} stays as it is for the others`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          onOnlyThis()
-                        }}
-                      >
-                        Only this one
-                      </button>
-                    </>
                   ) : null}
                 </code>
               </div>

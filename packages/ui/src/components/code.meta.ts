@@ -32,9 +32,10 @@ export const cssRuleBlockMeta = {
   // `onEditRule`, and remount with a new key when it changes. Other editable rules then show a text
   // cursor (no hover fill, no tooltip) and take Enter from the keyboard. `hintElement` (the runtime's
   // element facts) tags property hints that can't affect it; `hintNames` (namesFrom the object's
-  // sheets) offers its own keyframes, grid areas, containers, fonts and var(--…). `onOnlyThis` adds the
-  // "Only this one" link next to "also styles N others" on the rule being edited; the host appends a
-  // rule for this element alone and moves the editor to it.
+  // sheets) offers its own keyframes, grid areas, containers, fonts and var(--…). `onOnlyThis` adds a line
+  // just above the block (outside it) when the edited rule is shared ("Also changes N other elements." and an
+  // Only this one button); the host appends a rule for this element alone, keeping the rule's state,
+  // and moves the editor to it.
   example:
     '<CssRuleBlock key={editKey} label="CSS of a.card__cta" rules={rules} editIndex={i} onEditRule={setI} hintElement={picked.facts} hintNames={namesFrom(sheets)} onValueChange={preview} onValueCommit={save} />',
 } satisfies ComponentMeta

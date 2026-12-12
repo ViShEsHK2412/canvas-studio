@@ -179,23 +179,53 @@
     color: var(--content-tertiary);
     font: var(--text-xs);
   }
-  /* A quiet text action next to "also styles N others" (DevTools' inline links). */
-  .onlyThis {
-    padding: 0;
-    border: 0;
-    background: none;
+  /* The edited rule is shared: a one-line bar floating 8px above the block, as wide as it, on the
+     block's own surface and shadow. The text starts 12px in and the ghost button's label ends 12px in
+     (4px bar padding + its 8px), lining up with the header's edges. */
+  .shared {
+    position: absolute;
+    bottom: calc(100% + var(--space-8));
+    left: 0;
+    right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    padding: var(--space-4) var(--space-4) var(--space-4) var(--space-12);
+    background: var(--surface);
+    box-shadow: var(--shadow-popover);
+  }
+  .sharedText {
+    margin: 0;
+    min-width: 0;
+    font: var(--text-label);
     color: var(--content-secondary);
-    font: var(--text-xs);
+    text-wrap: pretty;
+  }
+  /* A text action: greyed out until hovered or focused, then full brightness. No fill, no box. */
+  .sharedAction {
+    flex: none;
+    height: var(--size-control-s);
+    padding: 0 var(--space-8);
+    border: 0;
+    border-radius: var(--radius-none);
+    background: none;
+    font: var(--text-label);
+    font-weight: 500;
+    color: var(--content-tertiary);
+    white-space: nowrap;
     cursor: pointer;
-    text-underline-offset: 0.2em;
+    transition: color var(--dur-micro) var(--ease-out);
   }
-  .onlyThis:hover {
+  @media (hover: hover) and (pointer: fine) {
+    .sharedAction:hover {
+      color: var(--content-primary);
+    }
+  }
+  .sharedAction:focus-visible {
     color: var(--content-primary);
-    text-decoration: underline;
-  }
-  .onlyThis:focus-visible {
     outline: 1px solid var(--focus);
-    outline-offset: 1px;
+    outline-offset: -1px;
   }
   .property {
     color: var(--code-property);

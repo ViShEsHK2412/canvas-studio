@@ -246,8 +246,10 @@ the block), and `CssRuleBlock` (the element's rules as file lines; `at` shows a 
 a `.css` file is `editable`: the editor sits on one at a time (`editIndex`), and a click or Enter on
 another moves it there (`onEditRule`). Other editable rules show only a text cursor: no hover fill and
 no tooltip. Rules from `<style>` and `style=""` stay read-only. When the edited rule styles other
-elements too, `onOnlyThis` adds a quiet "Only this one" text link after "also styles N others": the
-host appends a rule for this element alone (specific enough to win) and moves the editor to it. With
+elements too, `onOnlyThis` adds a bar floating 8px above the block: "Also changes N other elements."
+with an **Only this one** text action, greyed out until hovered (Webflow's shared-class notice). The host appends a rule
+for this element alone, specific enough to win and keeping the rule's state (`input:hover` gives
+`#email:hover`), and moves the editor to it. With
 no rule at all, the host shows "Add rule" (a secondary `Button`) in place of the block.
 
 Typing in the block opens `CssHintList`. It knows every property Chrome supports, with values from the
