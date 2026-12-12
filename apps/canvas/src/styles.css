@@ -1,0 +1,349 @@
+/* Canvas app. Tokens from @canvas/ui (DESIGN.md). Minimal motion: nothing animates but hover fills. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg-canvas);
+  color: var(--fg);
+  font: var(--text-13) / 1.4 var(--font-sans);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+.app {
+  position: fixed;
+  inset: 0;
+}
+
+.stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  cursor: default;
+}
+/* Keyboard focus on the canvas itself (Tab cycles objects from here). */
+.stage {
+  touch-action: none;
+  user-select: none;
+}
+.stage:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+.stage[data-tool="hand"],
+.stage[data-space] {
+  cursor: grab;
+}
+.stage[data-panning] {
+  cursor: grabbing;
+}
+.world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* --- objects --- */
+.obj {
+  position: absolute;
+  background: #fff;
+  outline: 1px solid var(--line);
+  contain: layout;
+}
+.obj.collapsed {
+  display: none;
+}
+.obj iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+  pointer-events: none;
+}
+.obj .snap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+  visibility: hidden;
+  pointer-events: none;
+}
+.obj.has-snap .snap:not(.snap-hi),
+.obj.hi .snap-hi.ok {
+  visibility: visible;
+}
+/* A live frame sits over its snapshot; while the camera moves only the snapshot shows
+   (research/10 S11). Frames without a snapshot stay visible so nothing goes blank. */
+.world.moving .obj.has-snap:not(.entered) iframe,
+.world.dragging .obj.has-snap.selected iframe {
+  visibility: hidden;
+}
+/* No picture yet and not live: a quiet placeholder with the name. */
+.obj:not(.has-snap):not(.mounted) {
+  background: var(--surface-1);
+}
+.obj:not(.has-snap):not(.mounted)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 14px,
+    rgb(255 255 255 / 2%) 14px 28px
+  );
+}
+
+/* Name above each object, constant screen size. */
+.obj-label {
+  position: absolute;
+  left: 0;
+  bottom: 100%;
+  transform-origin: 0 100%;
+  transform: scale(var(--inv));
+  padding-bottom: 4px;
+  max-width: calc(var(--w) * var(--z) * 1px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-11);
+  color: var(--fg-muted);
+  pointer-events: auto;
+}
+.obj.selected .obj-label {
+  color: var(--fg);
+}
+.obj.has-error .obj-label::after {
+  content: " · error";
+  color: #f87171;
+}
+
+.ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: 0 0 0 calc(1px * var(--inv)) #0d99ff;
+  visibility: hidden;
+}
+.obj.selected .ring {
+  visibility: visible;
+}
+.obj.entered .ring {
+  box-shadow: 0 0 0 calc(2px * var(--inv)) #0d99ff;
+}
+.resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: calc(8px * var(--inv));
+  height: calc(8px * var(--inv));
+  transform: translate(50%, 50%);
+  background: #fff;
+  box-shadow: 0 0 0 calc(1px * var(--inv)) #0d99ff;
+  cursor: nwse-resize;
+  visibility: hidden;
+}
+/* The visible square is 8px; the grab area is 16px. */
+.resize::before {
+  content: "";
+  position: absolute;
+  inset: calc(-4px * var(--inv));
+}
+.obj.single:not(.entered) .resize {
+  visibility: visible;
+}
+/* Clicks on a non-entered object go to the canvas, not into the page. */
+.obj:not(.entered) iframe {
+  pointer-events: none;
+}
+
+/* Far out there is no room between rows for names (engine applyScaleVars). */
+.world.far .obj-label {
+  display: none;
+}
+.world.far .round {
+  transform: scale(var(--inv)) translateY(calc(-100% - 4px));
+}
+.world.farthest .round {
+  display: none;
+}
+
+/* W × H under the object while it is being resized. */
+.obj.resizing::after {
+  content: attr(data-size);
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  transform-origin: 50% 0;
+  transform: translateX(-50%) scale(var(--inv)) translateY(8px);
+  padding: 2px 6px;
+  border-radius: var(--radius-inner);
+  background: #0d99ff;
+  color: #fff;
+  font-size: var(--text-11);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* --- rounds --- */
+.round {
+  position: absolute;
+  /* Sits on the row's top edge, above the object names: constant screen size. */
+  transform-origin: 0 0;
+  transform: scale(var(--inv)) translateY(calc(-100% - 22px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--text-12);
+  cursor: pointer;
+}
+.round-name {
+  color: var(--fg-2);
+  font-weight: 500;
+  max-width: 480px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.round-count {
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.round-btn {
+  all: unset;
+  padding: 2px 6px;
+  border-radius: var(--radius-inner);
+  color: var(--fg-muted);
+  font-size: var(--text-11);
+  visibility: hidden;
+}
+.round:hover .round-btn,
+.round.active .round-btn,
+.round.collapsed .round-btn,
+.round-btn:focus-visible {
+  visibility: visible;
+}
+@media (hover: none) {
+  .round-btn {
+    visibility: visible;
+  }
+}
+.round-btn:hover {
+  background: var(--fill-hover);
+  color: var(--fg-2);
+}
+.round-btn:focus-visible {
+  outline: 1px solid var(--focus);
+}
+
+/* --- chrome --- */
+.status {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 24px);
+  color: var(--fg-muted);
+  font-size: var(--text-12);
+}
+.status-sel {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(420px, 100%);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Only the name gives way; "Esc to leave" always stays readable. */
+.status-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status-hint {
+  flex: none;
+}
+.status b {
+  color: var(--fg-2);
+  font-weight: 500;
+}
+.status .offline {
+  color: #fbbf24;
+}
+.zoom {
+  all: unset;
+  min-width: 40px;
+  padding: 4px 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  border-radius: var(--radius-6);
+  cursor: pointer;
+}
+.zoom:hover {
+  background: var(--fill-hover);
+  color: var(--fg-2);
+}
+.zoom:focus-visible {
+  outline: 1px solid var(--focus);
+}
+
+.empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  pointer-events: none;
+  color: var(--fg-2);
+}
+.empty p {
+  margin: 0;
+}
+.empty .retry {
+  all: unset;
+  justify-self: center;
+  margin-top: 12px;
+  padding: 6px 12px;
+  outline: 1px solid var(--line-strong);
+  color: var(--fg);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.empty .retry:hover {
+  background: var(--fill-hover);
+}
+.empty .retry:focus-visible {
+  outline: 1px solid var(--focus);
+}
+.empty .hint {
+  color: var(--fg-muted);
+  margin-top: 4px;
+}
+
+/* New objects (from the agent or the + button) fade in once. */
+.obj.enter {
+  animation: obj-enter 180ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+@keyframes obj-enter {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .obj.enter {
+    animation: none;
+  }
+}

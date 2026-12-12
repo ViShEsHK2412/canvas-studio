@@ -1,0 +1,142 @@
+// Client for apps/server's REST + WebSocket API (same origin). Types mirror apps/server/src/store/types.ts.
+
+export interface Viewport {
+  width: number
+  height: number
+}
+export interface Camera {
+  x: number
+  y: number
+  zoom: number
+}
+export interface Round {
+  id: string
+  name: string
+  prompt?: string
+  createdAt: string
+  origin: { x: number; y: number }
+  collapsed: boolean
+}
+export interface ObjectView {
+  id: string
+  x: number
+  y: number
+  width: number
+  height: number
+  z: number
+  hidden: boolean
+  name: string
+  round: string
+  revision: number
+  contentHash: string
+  viewport: Viewport
+  updatedAt: string
+  lastEditBy: 'agent' | 'user' | 'external'
+  /** Content hash of the stored snapshot, or null when there is none yet. */
+  snapshot: string | null
+}
+export interface WorkspaceView {
+  camera: Camera
+  rounds: Round[]
+  objects: ObjectView[]
+  warnings: string[]
+}
+
+export type StoreEvent =
+  | { type: 'objects.created'; ids: string[]; round: string }
+  | { type: 'object.changed'; id: string; revision: number; files: string[]; by: string }
+  | { type: 'object.renamed'; id: string }
+  | { type: 'objects.deleted'; ids: string[] }
+  | { type: 'layout.changed'; ids: string[] }
+  | { type: 'rounds.changed' }
+
+export type ServerMessage =
+  | { type: 'store'; event: StoreEvent }
+  | { type: 'snapshot'; id: string; contentHash: string; at: number }
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly detail: unknown
+  constructor(status: number, code: string, message: string, detail?: unknown) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.detail = detail
+  }
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    body: body === undefined ? null : JSON.stringify(body),
+  })
+  const data = res.headers.get('content-type')?.includes('json') ? await res.json() : null
+  if (!res.ok)
+    throw new ApiError(
+      res.status,
+      data?.error ?? 'error',
+      data?.message ?? res.statusText,
+      data?.detail,
+    )
+  return data as T
+}
+
+export const api = {
+  workspace: () => call<WorkspaceView>('GET', '/api/workspace'),
+  object: (id: string) =>
+    call<{
+      files: Record<string, string>
+      assets: string[]
+      manifest: { revision: number; contentHash: string }
+    }>('GET', `/api/objects/${id}`),
+  createObjects: (body: unknown) =>
+    call<{ round: string; ids: string[] }>('POST', '/api/objects', body),
+  restoreObjects: (ids: string[]) =>
+    call<{ restored: string[] }>('POST', '/api/objects/restore', { ids }),
+  deleteObjects: (ids: string[]) => call('POST', '/api/objects/delete', { ids }),
+  layout: (moves: { id: string; x?: number; y?: number; width?: number; height?: number }[]) =>
+    call('POST', '/api/layout', { moves }),
+  camera: (c: Camera) => call('POST', '/api/camera', c),
+  session: (selection: string[], visible: string[]) =>
+    call('POST', '/api/session', { selection, visible }),
+  reflow: (round: string) => call('POST', `/api/rounds/${round}/reflow`),
+  patchRound: (round: string, patch: { name?: string; collapsed?: boolean }) =>
+    call('PATCH', `/api/rounds/${round}`, patch),
+  requestSnapshot: (
+    id: string,
+    rect: { x: number; y: number; width: number; height: number },
+    contentHash: string,
+  ) => call<{ ok: boolean }>('POST', `/api/objects/${id}/snapshot`, { rect, contentHash }),
+  reportError: (id: string, error: unknown) => call('POST', `/api/objects/${id}/errors`, error),
+}
+
+/** WebSocket with automatic reconnect. */
+export function connectEvents(
+  onMessage: (m: ServerMessage) => void,
+  onState: (open: boolean) => void,
+) {
+  let ws: WebSocket | null = null
+  let closed = false
+  let retry = 250
+  const open = () => {
+    ws = new WebSocket(`ws://${location.host}/ws`)
+    ws.onopen = () => {
+      retry = 250
+      onState(true)
+    }
+    ws.onmessage = (e) => onMessage(JSON.parse(e.data))
+    ws.onclose = () => {
+      onState(false)
+      if (closed) return
+      retry = Math.min(retry * 2, 4000)
+      setTimeout(open, retry)
+    }
+  }
+  open()
+  return () => {
+    closed = true
+    ws?.close()
+  }
+}

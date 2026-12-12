@@ -1,0 +1,81 @@
+/* Ported from legacy/apps/editor/src/canvas/toolbar.module.css (DESIGN §9.17), tool lock removed. */
+@layer app {
+  /* DESIGN §9.17: a square glass bar at the bottom centre, 1px line outline, no corner radius. */
+  .bar {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    /* Buttons touch: no dead pixels between them (tldraw `.tlui-row`, spec 17 §D). */
+    gap: 0;
+    padding: 2px;
+    outline: 1px solid var(--line);
+    translate: -50% 0;
+    isolation: isolate;
+  }
+  /* Glass on ::before so it can blur what's under it (DESIGN §6). */
+  .bar::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--glass);
+    backdrop-filter: var(--glass-filter);
+  }
+  /* 40×40 hit target; the visible 36×36 square is ::after, inset 2px (tldraw `::after` inset). */
+  .tool {
+    position: relative;
+    isolation: isolate;
+    width: 40px;
+    height: 40px;
+    border-radius: 0;
+    background: transparent;
+  }
+  .tool:focus-visible {
+    /* Ring on the 2px around the visible square (tldraw: outline-offset inside the hit area). */
+    outline-offset: -2px;
+  }
+  .tool::after {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    z-index: -1;
+    background: transparent;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+  .tool:active:not(:disabled) {
+    background: transparent;
+  }
+  .tool:active:not(:disabled)::after {
+    background: var(--fill-active);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tool:hover:not(:disabled) {
+      background: transparent;
+    }
+    .tool:hover:not(:disabled)::after {
+      background: var(--fill-hover-2);
+    }
+  }
+  /* The active tool is the inverse button. */
+  .tool[aria-pressed="true"],
+  .tool[aria-pressed="true"]:hover {
+    background: transparent;
+    color: var(--inverse-fg);
+  }
+  .tool[aria-pressed="true"]::after,
+  .tool[aria-pressed="true"]:hover::after {
+    transition: none;
+    background: var(--inverse-bg);
+  }
+  /* 1×20 --line-strong; margin 2px keeps 4px between visible squares and the line (doc 15 §1.4). */
+  .divider {
+    flex: none;
+    width: 1px;
+    height: 20px;
+    margin: 0 2px;
+    background: var(--line-strong);
+  }
+}
