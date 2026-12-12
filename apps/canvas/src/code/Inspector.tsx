@@ -1,0 +1,594 @@
+// Phase 4 (planning/11): pick an element inside an object and edit its CSS in a block beside it.
+// The object's inspector (packages/runtime/src/inspect.js) finds the element and its matching rules;
+// this draws the outlines, the funnel and the block in screen space, maps the rules to file lines
+// (cssMap.ts), applies edits live and saves them into the real stylesheet.
+import type { Box, FromObject } from '@canvas/runtime'
+import { Button, CssRuleBlock, Funnel, namesFrom, PickOutline, type Rect } from '@canvas/ui'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import type { CanvasEngine, FrameBox } from '../canvas/engine.ts'
+import { ApiError, api } from '../state/api.ts'
+import {
+  appendRule,
+  type BlockRule,
+  blockRules,
+  linkStylesheet,
+  parseRules,
+  syntaxError,
+  writeRule,
+} from './cssMap.ts'
+import s from './inspector.module.css'
+
+type Picked = Extract<FromObject, { type: 'picked' }>
+type Hover = { name: string; box: Box; deep: boolean }
+
+export interface InspectorHandle {
+  /** Toggle picking in this object (the selected one). */
+  toggle: (id: string) => void
+  /** Esc: stop picking, then close the block. True when it was used. */
+  escape: () => boolean
+  /** A message from an object page. */
+  message: (id: string, msg: FromObject) => void
+  /** The object stopped being interacted with (Esc, a click on the canvas). */
+  left: () => void
+  /** A double-click on the canvas outside the picked object (or on empty canvas) closes the block. */
+  dismiss: (id: string | null) => void
+  readonly picking: boolean
+}
+
+interface Files {
+  text: Record<string, string>
+  revision: number
+}
+
+const SAVE_MS = 400
+// The block sits 48px out from the object, never under it; 16px from the stage's edges.
+const GAP = 48
+const EDGE = 16
+
+const same = (a: FrameBox | null, b: FrameBox | null) =>
+  a === b ||
+  (!!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
+
+export function Inspector({
+  engine,
+  onPickingChange,
+  notify,
+  onOpenFile,
+  ref,
+}: {
+  engine: () => CanvasEngine | null
+  onPickingChange: (on: boolean) => void
+  notify: (level: 'info' | 'warning' | 'error', message: string) => void
+  /** The block header's file:line: open the whole file there in the files panel. */
+  onOpenFile?: (id: string, file: string, line: number) => void
+  ref?: React.Ref<InspectorHandle>
+}) {
+  const [target, setTarget] = useState<string | null>(null)
+  const [picking, setPicking] = useState(false)
+  const [using, setUsing] = useState(false)
+  const [hover, setHover] = useState<Hover | null>(null)
+  const [picked, setPicked] = useState<Picked | null>(null)
+  const [elBox, setElBox] = useState<Box | null>(null)
+  const [files, setFiles] = useState<Files | null>(null)
+  const [frame, setFrame] = useState<FrameBox | null>(null)
+  const [blockSize, setBlockSize] = useState({ width: 0, height: 0 })
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
+  const [lost, setLost] = useState(false)
+  // Where the user dragged the block: an offset from the object's corner in object pixels, so it
+  // stays put beside the object through pans and zooms. Null = placed automatically.
+  const [moved, setMoved] = useState<{ x: number; y: number } | null>(null)
+  // The rule being edited, by file:line:selector; null = the element's own (last) rule.
+  const [editKey, setEditKey] = useState<string | null>(null)
+  // A rule just added (Add rule / Only this one): the editor moves to it once the object reports it.
+  const newRule = useRef<{ file: string; selector: string; line: number } | null>(null)
+  // The last edit made a stylesheet that doesn't parse (shown live, not saved).
+  const [syntax, setSyntax] = useState<string | null>(null)
+  // Names the object defines across all its stylesheets and <style> blocks (for the hints).
+  const hintNamesOf = useMemo(() => {
+    const text = files?.text ?? {}
+    return namesFrom(
+      Object.entries(text).flatMap(([name, body]) =>
+        name.endsWith('.css')
+          ? [body]
+          : name.endsWith('.html')
+            ? [...body.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1] ?? '')
+            : [],
+      ),
+    )
+  }, [files])
+  const blockRef = useRef<HTMLElement | null>(null)
+
+  // The latest values for callbacks that outlive a render (messages, timers).
+  const live = useRef({ target, picking, picked, files })
+  live.current = { target, picking, picked, files }
+  const saveTimer = useRef(0)
+  const pending = useRef<{ id: string; file: string; text: string } | null>(null)
+  const lastLocal = useRef(0)
+  const frameRef = useRef<typeof frame>(null)
+  const syntaxTimer = useRef(0)
+
+  const setPickingBoth = useCallback(
+    (on: boolean) => {
+      setPicking(on)
+      onPickingChange(on)
+    },
+    [onPickingChange],
+  )
+
+  const loadFiles = useCallback(async (id: string) => {
+    try {
+      const o = await api.object(id)
+      if (live.current.target !== id) return
+      setFiles({ text: o.files, revision: o.manifest.revision })
+    } catch {
+      // The object went away; the block closes when it does.
+    }
+  }, [])
+
+  const stopPicking = useCallback(() => {
+    const id = live.current.target
+    if (id) engine()?.postTo(id, { type: 'inspect', on: false })
+    setHover(null)
+    setUsing(false)
+    setPickingBoth(false)
+  }, [engine, setPickingBoth])
+
+  const flush = useCallback(async () => {
+    clearTimeout(saveTimer.current)
+    const p = pending.current
+    const f = live.current.files
+    if (!p || !f) return
+    pending.current = null
+    try {
+      const r = await api.updateObject(p.id, f.revision, { [p.file]: p.text })
+      setFiles((cur) => (cur ? { ...cur, revision: r.revision } : cur))
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'conflict') {
+        const d = e.detail as { revision: number; files: Record<string, string> } | undefined
+        if (!d) return
+        // Someone else wrote another file: ours still applies on top of theirs.
+        if (d.files[p.file] === f.text[p.file] || d.files[p.file] === p.text) {
+          setFiles({ text: { ...d.files, [p.file]: p.text }, revision: d.revision })
+          pending.current = p
+          return void flush()
+        }
+        // They changed the same file: never overwrite their edit. Their version wins on screen.
+        setFiles({ text: d.files, revision: d.revision })
+        const theirs = d.files[p.file]
+        if (typeof theirs === 'string')
+          engine()?.postTo(p.id, { type: 'css', file: p.file, text: theirs })
+        notify(
+          'warning',
+          `${p.file} changed somewhere else while you typed. Your last edit wasn't saved; type it again on top of theirs.`,
+        )
+        return
+      }
+      notify('error', `Couldn't save ${p.file}: ${(e as Error).message}`)
+    }
+  }, [engine, notify])
+
+  const close = useCallback(() => {
+    void flush()
+    const id = live.current.target
+    if (id) {
+      engine()?.postTo(id, { type: 'unpick' })
+      engine()?.postTo(id, { type: 'inspect', on: false })
+    }
+    setPicked(null)
+    setElBox(null)
+    setHover(null)
+    setUsing(false)
+    setLost(false)
+    setMoved(null)
+    setEditKey(null)
+    clearTimeout(syntaxTimer.current)
+    setSyntax(null)
+    setFiles(null)
+    setTarget(null)
+    setPickingBoth(false)
+  }, [engine, flush, setPickingBoth])
+
+  const start = useCallback(
+    (id: string) => {
+      const e = engine()
+      if (!e) return
+      if (live.current.target && live.current.target !== id) close()
+      setTarget(id)
+      live.current.target = id
+      e.enter(id)
+      setPickingBoth(true)
+      // The page may still be loading: `ready` sends this again.
+      e.postTo(id, { type: 'inspect', on: true })
+      void loadFiles(id)
+    },
+    [close, engine, loadFiles, setPickingBoth],
+  )
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      get picking() {
+        return live.current.picking
+      },
+      toggle(id) {
+        if (live.current.picking && live.current.target === id) stopPicking()
+        else start(id)
+      },
+      escape() {
+        if (live.current.picking) {
+          stopPicking()
+          engine()?.leave()
+          return true
+        }
+        if (live.current.target) {
+          close()
+          return true
+        }
+        return false
+      },
+      left() {
+        if (live.current.picking) stopPicking()
+      },
+      dismiss(id) {
+        if (live.current.target && id !== live.current.target) close()
+      },
+      message(id, msg) {
+        if (id !== live.current.target) return
+        switch (msg.type) {
+          case 'ready':
+            // A reload (HTML/JS changed): load the inspector again and find the element by its path.
+            if (live.current.picking || live.current.picked) {
+              const path = live.current.picked?.path
+              engine()?.postTo(id, {
+                type: 'inspect',
+                on: live.current.picking,
+                ...(path ? { path } : {}),
+              })
+              if (!live.current.picking && path)
+                engine()?.postTo(id, { type: 'inspect', on: false })
+              void loadFiles(id)
+            }
+            break
+          case 'hover':
+            setHover(msg.name === null ? null : { name: msg.name, box: msg.box, deep: msg.deep })
+            break
+          case 'picked':
+            setPicked(msg)
+            setElBox(msg.box)
+            setLost(false)
+            break
+          case 'boxes':
+            setElBox(msg.picked)
+            break
+          case 'lost':
+            setLost(true)
+            break
+          case 'using':
+            setUsing(msg.on)
+            if (msg.on) setHover(null)
+            break
+          case 'pick-toggle':
+            if (live.current.picking) stopPicking()
+            else start(id)
+            break
+          case 'css-applied':
+            // A change from elsewhere (Claude, another editor): read the files again so the block's
+            // lines match what's on disk. Our own live edits don't need it.
+            if (!pending.current && performance.now() - lastLocal.current > 1500) void loadFiles(id)
+            break
+        }
+      },
+    }),
+    [close, engine, loadFiles, start, stopPicking],
+  )
+
+  // Follow the object through camera moves, drags and resizes: one read per frame while open.
+  useEffect(() => {
+    if (!target) return
+    let raf = 0
+    let prev: FrameBox | null = null
+    const tick = () => {
+      const e = engine()
+      const fb = e?.frameBox(target) ?? e?.objectBox(target) ?? null
+      if (!same(fb, prev)) {
+        prev = fb
+        setFrame(fb)
+      }
+      const st = e?.stage
+      if (st) {
+        const w = st.clientWidth
+        const h = st.clientHeight
+        setStageSize((p) => (p.width === w && p.height === h ? p : { width: w, height: h }))
+      }
+      const b = blockRef.current
+      if (b) {
+        const w = b.offsetWidth
+        const h = b.offsetHeight
+        setBlockSize((p) => (p.width === w && p.height === h ? p : { width: w, height: h }))
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [engine, target])
+
+  // Claude reads the picked element from get_workspace ("make this bigger").
+  const pickedKey = picked && target ? `${target}|${picked.path}|${picked.rules.length}` : ''
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key says when the pick changed
+  useEffect(() => {
+    if (!pickedKey || !picked || !target || !files) {
+      void api.picked(null).catch(() => {})
+      return
+    }
+    const rs = blockRules(picked.rules, files.text, picked.inline)
+    void api
+      .picked({
+        object: target,
+        name: picked.name,
+        path: picked.path,
+        rules: rs.map((r) => ({
+          file: r.file,
+          line: r.line,
+          selector: r.selector,
+          ...(r.match.state ? { state: r.match.state } : {}),
+        })),
+      })
+      .catch(() => {})
+  }, [pickedKey, !!files])
+
+  // Unsaved text goes to disk before the tab closes.
+  useEffect(() => {
+    const onHide = () => void flush()
+    addEventListener('pagehide', onHide)
+    return () => removeEventListener('pagehide', onHide)
+  }, [flush])
+
+  const ruleKey = (r: BlockRule) => `${r.file}:${r.line}:${r.selector}`
+  // Any rule found in a stylesheet file can be edited: a click on it moves the editor there.
+  const rules: BlockRule[] = (
+    picked && files ? blockRules(picked.rules, files.text, picked.inline) : []
+  ).map((r) => (r.source ? { ...r, editable: true } : r))
+  const chosen = editKey ? rules.findIndex((r) => ruleKey(r) === editKey) : -1
+  const added = newRule.current
+  const addedIndex = added
+    ? rules.findIndex(
+        (r) =>
+          r.file === added.file &&
+          !!r.source &&
+          (r.selector.replace(/\s+/g, '') === added.selector.replace(/\s+/g, '') ||
+            Math.abs(r.line - added.line) <= 1),
+      )
+    : -1
+  useEffect(() => {
+    const r = rules[addedIndex]
+    if (!r) return
+    newRule.current = null
+    setEditKey(ruleKey(r))
+    requestAnimationFrame(() => blockRef.current?.querySelector('textarea')?.focus())
+  })
+  const own = (chosen >= 0 ? rules[chosen] : rules.findLast((r) => !r.state)) ?? null
+  const ownSource = own?.source ?? null
+  const hintNames = hintNamesOf
+  const editable = !!ownSource && own?.file.endsWith('.css') === true
+  // A stylesheet already broken on disk: none of its rules can be found, so say why it's read-only.
+  const brokenFile = (() => {
+    const file = own?.file
+    if (!file?.endsWith('.css') || !files || ownSource) return null
+    const bad = syntaxError(files.text[file] ?? '')
+    return bad ? `${file} doesn't parse (${bad}), so its rules are read-only. Fix that line.` : null
+  })()
+
+  const onText = (text: string) => {
+    const id = live.current.target
+    const f = live.current.files
+    if (!id || !f || !own || !ownSource) return
+    const file = own.file
+    const current = f.text[file] ?? ''
+    // Re-find the rule in the current text: earlier edits moved everything after them.
+    const fresh = parseRules(current)?.find((r) => r.index === ownSource.index) ?? ownSource
+    const next = writeRule(current, fresh, text)
+    if (next === current) return
+    // Show it live, but never save a stylesheet that no longer parses: every rule in it would turn
+    // read-only. The last good file stays; the next good edit saves.
+    const bad = syntaxError(next)
+    // Half-typed text is invalid for a moment on every keystroke: only say so once typing pauses.
+    clearTimeout(syntaxTimer.current)
+    if (bad)
+      syntaxTimer.current = window.setTimeout(() => setSyntax(`${file} ${bad}: not saved`), 1500)
+    else setSyntax(null)
+    if (bad) {
+      engine()?.postTo(id, { type: 'css', file, text: next })
+      return
+    }
+    lastLocal.current = performance.now()
+    setFiles({ ...f, text: { ...f.text, [file]: next } })
+    live.current.files = { ...f, text: { ...f.text, [file]: next } }
+    engine()?.postTo(id, { type: 'css', file, text: next })
+    pending.current = { id, file, text: next }
+    clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => void flush(), SAVE_MS)
+  }
+
+  // --- layout in screen space --------------------------------------------------------------
+  const toScreen = (b: Box): Rect | null =>
+    frame
+      ? {
+          x: frame.x + b.x * frame.scale,
+          y: frame.y + b.y * frame.scale,
+          width: b.width * frame.scale,
+          height: b.height * frame.scale,
+        }
+      : null
+  const hoverRect = hover ? toScreen(hover.box) : null
+  const pickedRect = elBox && !lost ? toScreen(elBox) : null
+
+  frameRef.current = frame
+  let blockRect: Rect | null = null
+  if (frame && picked) {
+    const W = stageSize.width
+    const H = stageSize.height
+    const w = blockSize.width || 380
+    const h = blockSize.height || 200
+    let x = frame.x + frame.width + GAP
+    if (x + w > W - EDGE) {
+      const left = frame.x - GAP - w
+      x = left >= EDGE ? left : Math.max(EDGE, W - w - EDGE)
+    }
+    let y = Math.min(Math.max(EDGE, frame.y), Math.max(EDGE, H - h - EDGE))
+    if (moved) {
+      // Kept on the stage, so it can never be dragged out of reach.
+      x = Math.min(Math.max(EDGE, frame.x + moved.x * frame.scale), Math.max(EDGE, W - w - EDGE))
+      y = Math.min(Math.max(EDGE, frame.y + moved.y * frame.scale), Math.max(EDGE, H - 32 - EDGE))
+    }
+    blockRect = { x: Math.round(x), y: Math.round(y), width: w, height: h }
+  }
+
+  // Drag the block by its header; the pointer keeps its grip point on the header.
+  function startDrag(e: React.PointerEvent<HTMLElement>, from: Rect | null) {
+    if (!from || !frame) return
+    e.preventDefault()
+    const el = e.currentTarget
+    el.setPointerCapture(e.pointerId)
+    const grab = { x: e.clientX - from.x, y: e.clientY - from.y }
+    const move = (ev: PointerEvent) => {
+      const f = frameRef.current
+      if (!f) return
+      setMoved({
+        x: (ev.clientX - grab.x - f.x) / f.scale,
+        y: (ev.clientY - grab.y - f.y) / f.scale,
+      })
+    }
+    const up = () => {
+      el.removeEventListener('pointermove', move)
+      el.removeEventListener('pointerup', up)
+      el.removeEventListener('pointercancel', up)
+    }
+    el.addEventListener('pointermove', move)
+    el.addEventListener('pointerup', up)
+    el.addEventListener('pointercancel', up)
+  }
+
+  // Add rule (nothing styles the element) and Only this one (its rule is shared): append an empty
+  // rule to the stylesheet, then the editor moves to it (plan 11 step 6). With no stylesheet yet,
+  // styles.css is created and linked from index.html.
+  const addRule = async (kind: 'add' | 'only') => {
+    const id = live.current.target
+    const f = live.current.files
+    const p = live.current.picked
+    if (!id || !f || !p?.selectors) return
+    await flush()
+    const cur = live.current.files ?? f
+    const sheet =
+      own?.file.endsWith('.css') && own.source
+        ? own.file
+        : 'styles.css' in cur.text
+          ? 'styles.css'
+          : (Object.keys(cur.text).find((n) => n.endsWith('.css')) ?? 'styles.css')
+    const selector = kind === 'add' ? p.selectors.add : p.selectors.only
+    const { text, line } = appendRule(cur.text[sheet] ?? '', selector)
+    const write: Record<string, string> = { [sheet]: text }
+    if (!(sheet in cur.text) && typeof cur.text['index.html'] === 'string')
+      write['index.html'] = linkStylesheet(cur.text['index.html'], sheet)
+    newRule.current = { file: sheet, selector, line }
+    try {
+      const r = await api.updateObject(id, cur.revision, write)
+      setFiles({ text: { ...cur.text, ...write }, revision: r.revision })
+    } catch (e) {
+      newRule.current = null
+      notify(
+        'error',
+        e instanceof ApiError && e.code === 'conflict'
+          ? `${sheet} changed somewhere else just now. Try again.`
+          : `Couldn't add the rule: ${(e as Error).message}`,
+      )
+    }
+  }
+
+  if (!target) return null
+  const label = picked ? `CSS of ${picked.name}` : 'CSS'
+  return (
+    <div className={s.layer} data-using={using || undefined} data-own-keys="">
+      {picking && hoverRect && hover && !using ? (
+        <PickOutline box={hoverRect} name={hover.name} deep={hover.deep} />
+      ) : null}
+      {pickedRect && picked && !using ? (
+        <PickOutline box={pickedRect} name={picked.name} variant="picked" />
+      ) : null}
+      {pickedRect && blockRect && !using ? <Funnel from={pickedRect} to={blockRect} /> : null}
+      {picked && blockRect ? (
+        // A click anywhere in the block keeps focus in it, so Backspace never reaches the canvas.
+        <div className={s.blockSlot} style={{ left: blockRect.x, top: blockRect.y }} tabIndex={-1}>
+          {lost ? (
+            <p className={s.note} role="status">
+              {picked.name} is no longer on the page. Pick it again.
+            </p>
+          ) : null}
+          {syntax ? (
+            <p className={s.note} role="status">
+              {syntax}
+            </p>
+          ) : brokenFile ? (
+            <p className={s.note} role="status">
+              {brokenFile}
+            </p>
+          ) : null}
+          {rules.length ? (
+            <CssRuleBlock
+              // A new edited rule starts from its own text.
+              key={own ? ruleKey(own) : 'none'}
+              {...(chosen >= 0 ? { editIndex: chosen } : {})}
+              onEditRule={(i) => {
+                const r = rules[i]
+                if (!r) return
+                void flush()
+                setEditKey(ruleKey(r))
+                // Straight into typing: focus the new rule's editor once it mounts.
+                requestAnimationFrame(() => blockRef.current?.querySelector('textarea')?.focus())
+              }}
+              ref={(el) => {
+                blockRef.current = el
+              }}
+              label={label}
+              rules={rules}
+              readOnly={!editable}
+              onHeadPointerDown={(e) => startDrag(e, blockRect)}
+              hintNames={hintNames}
+              {...(onOpenFile && target
+                ? { onOpenFile: (file: string, line: number) => onOpenFile(target, file, line) }
+                : {})}
+              hintElement={picked.facts ?? null}
+              onOnlyThis={() => void addRule('only')}
+              onValueChange={onText}
+              onValueCommit={() => void flush()}
+            />
+          ) : (
+            <p
+              className={s.note}
+              role="status"
+              ref={(el) => {
+                blockRef.current = el
+              }}
+            >
+              {files ? (
+                <>
+                  No rule in this object's CSS styles {picked.name}.{' '}
+                  <Button variant="secondary" onClick={() => void addRule('add')}>
+                    Add rule
+                  </Button>
+                </>
+              ) : (
+                'Reading the CSS…'
+              )}
+            </p>
+          )}
+        </div>
+      ) : null}
+      {picking && !picked ? (
+        <p className={s.hint} role="status">
+          Click an element to see its CSS · Ctrl for the smallest · Alt to use the object · Esc to
+          stop
+        </p>
+      ) : null}
+    </div>
+  )
+}

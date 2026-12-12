@@ -1,0 +1,40 @@
+/* Phase 4 picker layer: outlines, funnel and the CSS block, in screen space over the canvas.
+   Layout only; every look comes from @canvas/ui (PickOutline, Funnel, CssRuleBlock). */
+.layer {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-raised);
+  overflow: hidden;
+  pointer-events: none;
+}
+.blockSlot {
+  position: absolute;
+  outline: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+  pointer-events: auto;
+}
+.note {
+  width: var(--size-block);
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  color: var(--content-secondary);
+  font: var(--text-label);
+}
+/* What picking does, once, at the top of the canvas until something is picked. */
+.hint {
+  position: absolute;
+  top: var(--space-12);
+  left: 50%;
+  translate: -50% 0;
+  margin: 0;
+  padding: var(--space-4) var(--space-8);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--content-secondary);
+  font: var(--text-label);
+  white-space: nowrap;
+}

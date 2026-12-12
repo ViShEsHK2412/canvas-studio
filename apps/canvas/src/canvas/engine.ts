@@ -76,6 +76,21 @@ export interface EngineEvents {
     message: string,
     action?: { label: string; run: () => void },
   ) => void
+  /** Inspector messages from an object (planning/11 §3.2), and its page becoming ready again. */
+  object?: (id: string, msg: FromObject) => void
+  /** Esc, before the canvas handles it: return true when it was used (e.g. stop picking). */
+  escape?: () => boolean
+  /** A double-click on the canvas: the object under it, or null on empty canvas. */
+  dblclick?: (id: string | null) => void
+}
+
+/** Where an object's page sits on screen: its box relative to the stage and its scale (screen px per page px). */
+export interface FrameBox {
+  x: number
+  y: number
+  width: number
+  height: number
+  scale: number
 }
 
 export type Tool = 'select' | 'hand'
@@ -337,6 +352,7 @@ export class CanvasEngine {
     if (!entry) {
       const el = document.createElement('div')
       el.className = 'round'
+      // ds-allow raw-element: the engine builds round labels as plain DOM, outside React
       el.innerHTML =
         '<span class="round-name" dir="auto"></span><span class="round-count"></span><button type="button" class="round-btn" data-act="collapse"></button><button type="button" class="round-btn" data-act="reflow" title="Put this round\'s objects back in a row">Re-flow</button>'
       el.addEventListener('pointerdown', (e) => e.stopPropagation())
@@ -503,6 +519,11 @@ export class CanvasEngine {
     return { width: s.width, height: Math.max(100, s.height - 60) }
   }
 
+  resetZoom() {
+    const s = this.size()
+    this.setCamera(zoomAt(this.cam, 1 / this.cam.zoom, { x: s.width / 2, y: s.height / 2 }))
+  }
+
   zoomBy(factor: number) {
     const s = this.size()
     this.setCamera(zoomAt(this.cam, factor, { x: s.width / 2, y: s.height / 2 }))
@@ -522,6 +543,49 @@ export class CanvasEngine {
       else this.selection.add(id)
     }
     this.emitSelection()
+  }
+
+  /** Send a message to an object's page (dropped when it isn't mounted). */
+  postTo(id: string, msg: ToObject): boolean {
+    const o = this.objects.get(id)
+    if (!o?.port) return false
+    this.post(o, msg)
+    return true
+  }
+
+  /** The object's page box on screen, relative to the stage; null when it has no page mounted. */
+  frameBox(id: string): FrameBox | null {
+    const o = this.objects.get(id)
+    const f = o?.frame
+    if (!o || !f) return null
+    const r = f.getBoundingClientRect()
+    const s = this.stage.getBoundingClientRect()
+    return {
+      x: r.left - s.left,
+      y: r.top - s.top,
+      width: r.width,
+      height: r.height,
+      scale: r.width / o.view.width,
+    }
+  }
+
+  /** The object's box on screen (world position through the camera), mounted or not. */
+  objectBox(id: string): FrameBox | null {
+    const v = this.objects.get(id)?.view
+    if (!v) return null
+    const { x, y, zoom } = this.cam
+    return {
+      x: v.x * zoom + x,
+      y: v.y * zoom + y,
+      width: v.width * zoom,
+      height: v.height * zoom,
+      scale: zoom,
+    }
+  }
+
+  /** The id of the object being interacted with, if any. */
+  get enteredId() {
+    return this.entered
   }
 
   /** The object's display name (its id if unknown). */
@@ -655,6 +719,7 @@ export class CanvasEngine {
     const ws = await api.workspace()
     const scratch = ws.rounds.find((r) => r.name === 'Scratch')
     const files = {
+      // ds-allow raw-element: this is a new object's own starter page (user content), not editor UI
       'index.html':
         '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>Untitled</title>\n<link rel="stylesheet" href="styles.css">\n</head>\n<body>\n  <main>\n    <h1>Untitled</h1>\n    <button>Click me</button>\n  </main>\n  <script src="script.js"></script>\n</body>\n</html>\n',
       'styles.css':
@@ -730,11 +795,23 @@ export class CanvasEngine {
         }
         if (o.state === 'paused' || (this.moving && o.view.id !== this.entered))
           this.post(o, { type: 'pause' })
+        this.on.object?.(o.view.id, d)
+        break
+      case 'hover':
+      case 'picked':
+      case 'boxes':
+      case 'lost':
+      case 'using':
+      case 'pick-toggle':
+      case 'css-applied':
+        this.on.object?.(o.view.id, d)
         break
       case 'error':
         o.errors++
         o.el.classList.add('has-error')
         void api.reportError(o.view.id, d).catch(() => {})
+        // The files panel shows it at its line.
+        this.on.object?.(o.view.id, d)
         break
       case 'wheel': {
         if (!o.frame) break
@@ -760,7 +837,13 @@ export class CanvasEngine {
         break
       }
       case 'escape':
+        if (this.on.escape?.()) break
         if (this.entered === o.view.id) this.leave()
+        break
+      case 'zoom':
+        if (d.zoom === 'in') this.zoomBy(2)
+        else if (d.zoom === 'out') this.zoomBy(0.5)
+        else this.resetZoom()
         break
     }
   }
@@ -984,6 +1067,7 @@ export class CanvasEngine {
     listen(st, 'dblclick', (e) => {
       // Pointer capture retargets dblclick to the stage, so hit-test by position.
       const id = this.hit(e.clientX, e.clientY)
+      this.on.dblclick?.(id)
       if (id) this.enter(id)
     })
     listen(window, 'keydown', (e) => this.keyDown(e))
@@ -994,6 +1078,10 @@ export class CanvasEngine {
       }
     })
     listen(window, 'resize', () => this.motion())
+    // The stage also changes size when the files panel opens or is resized.
+    const resized = new ResizeObserver(() => this.motion())
+    resized.observe(this.stage)
+    this.disposers.push(() => resized.disconnect())
   }
 
   private hit(x: number, y: number) {
@@ -1114,8 +1202,13 @@ export class CanvasEngine {
 
   private keyDown(e: KeyboardEvent) {
     const t = e.target as HTMLElement
+    // Keys typed in app panels (the CSS block, its pickers) never reach the canvas: Backspace on the
+    // block's switch or in a colour picker must not delete the selected object.
     if (t.closest('input, textarea, [contenteditable="true"], .cm-editor')) return
+    // Esc still goes through: it stops picking, then closes the block.
+    if (e.key !== 'Escape' && t.closest('[data-own-keys]')) return
     if (e.key === 'Escape') {
+      if (this.on.escape?.()) return
       if (this.entered) this.leave()
       else if (this.selection.size) this.select([], false)
       return
@@ -1154,10 +1247,7 @@ export class CanvasEngine {
     }
     if (e.ctrlKey && e.key === '0') {
       e.preventDefault()
-      const s = this.size()
-      return void this.setCamera(
-        zoomAt(this.cam, 1 / this.cam.zoom, { x: s.width / 2, y: s.height / 2 }),
-      )
+      return void this.resetZoom()
     }
   }
 

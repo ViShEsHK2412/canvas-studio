@@ -91,6 +91,12 @@ export const api = {
       assets: string[]
       manifest: { revision: number; contentHash: string }
     }>('GET', `/api/objects/${id}`),
+  /** Write whole files, starting from `baseRevision`; 409 `conflict` when someone else wrote first. */
+  updateObject: (id: string, baseRevision: number, files: Record<string, string>) =>
+    call<{ revision: number; changed: string[] }>('PUT', `/api/objects/${id}`, {
+      baseRevision,
+      files,
+    }),
   createObjects: (body: unknown) =>
     call<{ round: string; ids: string[] }>('POST', '/api/objects', body),
   restoreObjects: (ids: string[]) =>
@@ -101,6 +107,15 @@ export const api = {
   camera: (c: Camera) => call('POST', '/api/camera', c),
   session: (selection: string[], visible: string[]) =>
     call('POST', '/api/session', { selection, visible }),
+  /** The element picked in an object, or null: Claude reads it from get_workspace. */
+  picked: (
+    p: {
+      object: string
+      name: string
+      path: string
+      rules: { file: string; line: number; selector: string; state?: string }[]
+    } | null,
+  ) => call('POST', '/api/picked', p ?? {}),
   reflow: (round: string) => call('POST', `/api/rounds/${round}/reflow`),
   patchRound: (round: string, patch: { name?: string; collapsed?: boolean }) =>
     call('PATCH', `/api/rounds/${round}`, patch),
