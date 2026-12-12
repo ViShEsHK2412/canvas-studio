@@ -6,9 +6,9 @@ body,
   margin: 0;
 }
 body {
-  background: var(--bg-canvas);
-  color: var(--fg);
-  font: var(--text-13) / 1.4 var(--font-sans);
+  background: var(--surface-canvas);
+  color: var(--content-primary);
+  font: var(--text-body);
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
@@ -51,13 +51,14 @@ body {
   position: absolute;
   /* No backing colour: at in-between zooms the browser rounds the frame and picture to whole
      pixels, and a white backing showed through as a bright 1px stripe on dark designs. */
-  outline: 1px solid var(--line);
+  outline: 1px solid var(--ring);
   contain: layout;
 }
 .obj.collapsed {
   display: none;
 }
 .obj iframe {
+  /* ds-allow raw-color: an object's page is white until its own CSS says otherwise, as in a browser */
   position: absolute;
   inset: 0;
   width: 100%;
@@ -89,9 +90,10 @@ body {
 }
 /* No picture yet and not live: a quiet placeholder with the name. */
 .obj:not(.has-snap):not(.mounted) {
-  background: var(--surface-1);
+  background: var(--surface-raised);
 }
 .obj:not(.has-snap):not(.mounted)::before {
+  /* ds-allow raw-color: a 2% stripe marks an object that hasn't loaded; no role is that faint */
   content: "";
   position: absolute;
   inset: 0;
@@ -104,6 +106,7 @@ body {
 
 /* Name above each object, constant screen size. */
 .obj-label {
+  font: var(--text-xs);
   position: absolute;
   left: 0;
   bottom: 100%;
@@ -114,32 +117,32 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: var(--text-11);
-  color: var(--fg-muted);
+  color: var(--content-secondary);
   pointer-events: auto;
 }
 .obj.selected .obj-label {
-  color: var(--fg);
+  color: var(--content-primary);
 }
 .obj.has-error .obj-label::after {
   content: " · error";
-  color: #f87171;
+  color: var(--danger);
 }
 
 .ring {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  box-shadow: 0 0 0 calc(1px * var(--inv)) #0d99ff;
+  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--accent);
   visibility: hidden;
 }
 .obj.selected .ring {
   visibility: visible;
 }
 .obj.entered .ring {
-  box-shadow: 0 0 0 calc(2px * var(--inv)) #0d99ff;
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent);
 }
 .resize {
+  /* ds-allow raw-color: the resize handle is white with an accent edge, like every canvas tool's handles */
   position: absolute;
   right: 0;
   bottom: 0;
@@ -147,7 +150,7 @@ body {
   height: calc(8px * var(--inv));
   transform: translate(50%, 50%);
   background: #fff;
-  box-shadow: 0 0 0 calc(1px * var(--inv)) #0d99ff;
+  box-shadow: 0 0 0 calc(1px * var(--inv)) var(--accent);
   cursor: nwse-resize;
   visibility: hidden;
 }
@@ -178,17 +181,17 @@ body {
 
 /* W × H under the object while it is being resized. */
 .obj.resizing::after {
+  font: var(--text-tag);
   content: attr(data-size);
   position: absolute;
   left: 50%;
   top: 100%;
   transform-origin: 50% 0;
   transform: translateX(-50%) scale(var(--inv)) translateY(8px);
-  padding: 2px 6px;
-  border-radius: var(--radius-inner);
-  background: #0d99ff;
-  color: #fff;
-  font-size: var(--text-11);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-none);
+  background: var(--accent-solid);
+  color: var(--content-on-accent);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
@@ -196,6 +199,7 @@ body {
 
 /* --- rounds --- */
 .round {
+  font: var(--text-label);
   position: absolute;
   /* Sits on the row's top edge, above the object names: constant screen size. */
   transform-origin: 0 0;
@@ -204,27 +208,26 @@ body {
   align-items: center;
   gap: 8px;
   white-space: nowrap;
-  color: var(--fg-muted);
-  font-size: var(--text-12);
+  color: var(--content-secondary);
   cursor: pointer;
 }
 .round-name {
-  color: var(--fg-2);
+  color: var(--content-primary);
   font-weight: 500;
   max-width: 480px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .round-count {
-  color: var(--fg-muted);
+  color: var(--content-secondary);
   font-variant-numeric: tabular-nums;
 }
 .round-btn {
   all: unset;
+  font: var(--text-xs);
   padding: 2px 6px;
-  border-radius: var(--radius-inner);
-  color: var(--fg-muted);
-  font-size: var(--text-11);
+  border-radius: var(--radius-none);
+  color: var(--content-secondary);
   visibility: hidden;
 }
 .round:hover .round-btn,
@@ -238,9 +241,11 @@ body {
     visibility: visible;
   }
 }
-.round-btn:hover {
-  background: var(--fill-hover);
-  color: var(--fg-2);
+@media (hover: hover) and (pointer: fine) {
+  .round-btn:hover {
+    background: var(--fill-hover);
+    color: var(--content-primary);
+  }
 }
 .round-btn:focus-visible {
   outline: 1px solid var(--focus);
@@ -248,15 +253,16 @@ body {
 
 /* --- chrome --- */
 .status {
+  font: var(--text-label);
   position: absolute;
-  right: 12px;
+  /* Beside the files panel when it's open. */
+  right: calc(12px + var(--panel-w, 0px));
   top: 12px;
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: calc(100% - 24px);
-  color: var(--fg-muted);
-  font-size: var(--text-12);
+  max-width: calc(100% - 24px - var(--panel-w, 0px));
+  color: var(--content-secondary);
 }
 .status-sel {
   display: flex;
@@ -277,27 +283,16 @@ body {
   flex: none;
 }
 .status b {
-  color: var(--fg-2);
+  color: var(--content-primary);
   font-weight: 500;
 }
 .status .offline {
-  color: #fbbf24;
+  color: var(--warning);
 }
+/* Button (ghost) from @canvas/ui; layout only here. */
 .zoom {
-  all: unset;
-  min-width: 40px;
-  padding: 4px 8px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  border-radius: var(--radius-6);
-  cursor: pointer;
-}
-.zoom:hover {
-  background: var(--fill-hover);
-  color: var(--fg-2);
-}
-.zoom:focus-visible {
-  outline: 1px solid var(--focus);
+  min-width: 48px;
+  justify-content: flex-end;
 }
 
 .empty {
@@ -307,35 +302,25 @@ body {
   place-content: center;
   text-align: center;
   pointer-events: none;
-  color: var(--fg-2);
+  color: var(--content-primary);
 }
 .empty p {
   margin: 0;
 }
+/* Button (secondary) from @canvas/ui; layout only here. */
 .empty .retry {
-  all: unset;
   justify-self: center;
-  margin-top: 12px;
-  padding: 6px 12px;
-  outline: 1px solid var(--line-strong);
-  color: var(--fg);
-  cursor: pointer;
+  margin-top: var(--space-12);
   pointer-events: auto;
 }
-.empty .retry:hover {
-  background: var(--fill-hover);
-}
-.empty .retry:focus-visible {
-  outline: 1px solid var(--focus);
-}
 .empty .hint {
-  color: var(--fg-muted);
+  color: var(--content-secondary);
   margin-top: 4px;
 }
 
 /* New objects (from the agent or the + button) fade in once. */
 .obj.enter {
-  animation: obj-enter 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  animation: obj-enter var(--dur-fast) var(--ease-out);
 }
 @keyframes obj-enter {
   from {
