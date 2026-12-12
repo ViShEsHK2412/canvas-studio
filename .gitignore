@@ -16,3 +16,6 @@ Thumbs.db
 sandbox/
 *.tsbuildinfo
 .claude/worktrees/
+workspace/
+workspace-*/
+design-system.md
