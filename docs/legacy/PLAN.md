@@ -283,6 +283,13 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 - [ ] Folder sandbox: file-touching commands limited to the project folder; all file access through one module *(FigCraft)*.
 - [ ] Integration: `claude mcp add` (stdio + http) docs, `.mcp.json`; Codex `config.toml` entry; **Claude Code plugin** in `plugin/` (MCP config, `canvas-design` SKILL.md, optional Stop hook enforcing screenshot+lint); same SKILL.md under `.agents/skills` for Codex.
 - [ ] **Eval harness:** ~20 design tasks run through `claude -p` and `codex exec`; track success, tool calls, tokens; plus fuzz/junk-parameter tests for every tool *(Anthropic tool-writing guidance, FigCraft tests)*.
+- [ ] From tango ([22](docs/research/22-tango-agent-bridge-and-patches.md)):
+  - `preview` flag on `write_html` / `edit_html` / `update_nodes`: screenshot of the result in the same call (T1).
+  - Static `warnings` on every write: unknown font (3 closest matches), zero-size or off-frame layers, empty text (T2).
+  - `get_guide({topics})`: concise core + topic index, each topic also a `canvas://guide/<topic>` resource; pacing advice "one section per call" in `core` (T3, T4).
+  - Sketch-from-code round trip: optional `source {file, line, note}` on nodes, `mark_baseline` / `get_changes` (diff by node id, property from → to), plugin commands `/sketch` and `/apply` (never commit) (T5).
+  - Variations: 2–4 frame copies side by side with Apply / Discard chips; Apply refused if the original changed since (T6).
+  - Screenshot by node id or unique name; agent server on/off switch in settings; port fallback range (T7, T9).
 - [ ] Verify early: Codex's 2026-07-28 opt-in key and its `structuredContent` vs `content` behavior (from older source; may have changed).
 
 **Done when:** from Claude Code or Codex, "design a pricing page on a new frame" streams in live, the agent screenshots and corrects it, and one `undo_turn` removes it.
@@ -291,7 +298,7 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 **Goal:** the agent sees real pixels and fixes its own mistakes.
 - [ ] Render service: 2–3 warm Playwright `chromium-headless-shell` "shell" pages with fonts, tokens and frame-runtime preloaded; trees patched in via `evaluate` (no `setContent`); raw CDP for per-job DSF and `optimizeForSpeed`; cache by `(frame, rev, width, dsf, theme)`; deterministic (fonts ready, animations/caret off, pinned flags).
 - [ ] `get_screenshot` full: `maxEdge` default 1568 (hard cap 2000), overview + zoomed crops, multiple widths, element map in returned-image pixel space; numbered marks **off by default** (weak evidence they help). Image tools return image + text only (Codex drops images when `structuredContent` is present).
-- [ ] `compare_to` / diff: pixelmatch 8 regions mapped to node ids; reference compare = side-by-side + similarity score.
+- [ ] `compare_to` / diff: pixelmatch 8 regions mapped to node ids; reference compare = side-by-side + similarity score + edge profile along the middle lines (tango Redline, [22](docs/research/22-tango-agent-bridge-and-patches.md) T8).
 - [ ] Tokens: DTCG 2025.10 `tokens.json` + resolver for modes; own compiler to CSS variables; token picker in panel; `tokenBindings`.
 - [ ] Measurement pass: one columnar `evaluate` collecting rects, computed styles, and background samples.
 - [ ] Lint engine (§6) with severities `error | warning | info | needs-review`, presets (`recommended`, `strict`, `accessibility`), `lint` + `fix:true`.
@@ -351,8 +358,11 @@ Reviewed with better-interface (+ animate, web-animation-design, stageshow n/a) 
 ### Phase 10 — Desktop (Electron) + in-canvas agent · M
 *(Research deferred until we get here.)* Electron shell running the same server; `capturePage` for screenshots; native menus; project folder association; in-canvas agent box running `claude -p` / `codex exec` with the canvas MCP; Windows packaging first.
 
+### Later — Motion & interaction
+*(Decision 6; research [09](docs/research/09-interactions-animation-dialkit.md) + [22](docs/research/22-tango-agent-bridge-and-patches.md) §4.)* Motion as data (states, interactions, timelines, `params`), sandboxed preview, agent-built DialKit panel. From tango: tuning controls are document data that the engine never clamps (only the control does), Reset returns to the agent's start values; springs as response/damping and easing as `cubic-bezier(...)` text; `get_changes` reports tuned motion in CSS / `motion/react` form.
+
 ### Backlog (only if needed)
-Sandboxed `run_script` tool · clickable prototype flows (motion Level 5) · Figma clipboard paste (kiwi decode) · `.fig` import · real code components on canvas · version-history UI · design-system extraction from an existing site · linesweeper (WASM) as a third boolean engine.
+Sandboxed `run_script` tool · clickable prototype flows (motion Level 5) · Figma clipboard paste (kiwi decode) · `.fig` import · real code components on canvas · version-history UI · design-system extraction from an existing site · linesweeper (WASM) as a third boolean engine · node/patch graph editor (Origami/tango style) as a second view over the motion data, only after Motion & interaction and clickable flows ([22](docs/research/22-tango-agent-bridge-and-patches.md) §5).
 
 ---
 
@@ -364,7 +374,7 @@ Tools are thin adapters over `packages/commands`. Every tool has annotations (`r
 
 | Tool | What it does | Phase |
 |---|---|---|
-| `get_guide` | Workflow, design rules, tool tips | 3 |
+| `get_guide` | Workflow, design rules, tool tips; `topics` for depth (tango) | 3 |
 | `get_canvas` | Pages, frames, positions, current selection | 3 |
 | `get_design` | `view: outline \| html \| jsx \| props`, token budget with collapse/expand, `data-id`s | 3 |
 | `create_frame` | New frame (name, size, position, page, optional initial HTML) | 3 |
@@ -373,6 +383,8 @@ Tools are thin adapters over `packages/commands`. Every tool has annotations (`r
 | `edit_html` | Batch of str_replace edits on serialized HTML, `baseRev` | 3 |
 | `update_nodes` | Atomic batch of ops: set props, rename, move, duplicate, delete, frame fit; later steps reference earlier results via `$ref`; one undo step | 3 |
 | `history` | `undo` / `redo` / `undo_turn` / `list` | 3 |
+| `baseline` | `mark` / `changes`: sketch-from-code round trip (tango `mark_baseline` / `get_changes`) | 3 |
+| `variations` | `create` / `apply` / `clear` (tango) | 3–4 |
 | `get_screenshot` | Real Chromium image, `maxEdge`, crop, widths, `compare_to` (before/after or reference) | 3 basic, 4 full |
 | `list_commands` / `run_command` | Discover and run any registry command (long tail) | 3 |
 | `lint` | Findings; `fix: true` applies safe fixes as one undo step | 4 |
@@ -447,6 +459,7 @@ Works when the editor is closed.
 | **tldraw / Excalidraw** | Camera/input handling, `inputMode` setting, canvas-drawn selection overlay | Idea |
 | **Paper** (product) | Shape of the agent tool list | Idea |
 | **Frameground** (MIT) | Project files on disk that agents and git can work with directly | Idea |
+| **tango** (MIT) | `preview` on writes, static warnings with closest matches, topic guide, pacing guide, sketch-from-code `mark_baseline`/`get_changes` + `/sketch` `/apply` plugin, variations, edge-profile compare; later: controls as data, motion as code-shaped values, patch graph (backlog) | Idea |
 | **GrapesJS** (BSD-3) | Tool naming, HTML/CSS parse/export ideas | Idea |
 
 This is personal use, so AGPL doesn't restrict us, but we still don't copy doop code so the project stays clean if it's ever shared.
@@ -502,3 +515,4 @@ This is personal use, so AGPL doesn't restrict us, but we still don't copy doop 
 | [08-paper-open-source](docs/research/08-paper-open-source.md) | Paper's public repos, agent plugins, tool names, shaders |
 | [09-interactions-animation-dialkit](docs/research/09-interactions-animation-dialkit.md) | Interactions/animation levels, motion data model, preview window, DialKit 2.x |
 | [10-inline-code-editing-lunagraph](docs/research/10-inline-code-editing-lunagraph.md) | Code panel beside the canvas, Lunagraph, survey of code+canvas tools |
+| [22-tango-agent-bridge-and-patches](docs/research/22-tango-agent-bridge-and-patches.md) | tango: agent tools, sketch-from-code round trip, variations, compare, motion controls, patch graph |
