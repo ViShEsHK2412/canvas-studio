@@ -356,7 +356,7 @@ export function Inspector({
           r.file === added.file &&
           !!r.source &&
           (r.selector.replace(/\s+/g, '') === added.selector.replace(/\s+/g, '') ||
-            Math.abs(r.line - added.line) <= 1),
+            r.line === added.line),
       )
     : -1
   useEffect(() => {
@@ -484,7 +484,24 @@ export function Inspector({
         : 'styles.css' in cur.text
           ? 'styles.css'
           : (Object.keys(cur.text).find((n) => n.endsWith('.css')) ?? 'styles.css')
-    const selector = kind === 'add' ? p.selectors.add : p.selectors.only
+    // Only this one keeps the edited rule's state: from input:hover it makes #email:hover, not #email.
+    const state = kind === 'only' ? own?.match.state : null
+    const selector =
+      kind === 'add'
+        ? p.selectors.add
+        : state
+          ? (p.selectors.onlyIn?.[state] ?? `${p.selectors.only}:${state}`)
+          : p.selectors.only
+    // Already there (a second click, or written by hand): edit that rule, never append a copy.
+    const squash = (sel: string) => sel.replace(/\s+/g, '')
+    const there = rules.find(
+      (r) => r.file === sheet && !!r.source && squash(r.selector) === squash(selector),
+    )
+    if (there) {
+      setEditKey(ruleKey(there))
+      requestAnimationFrame(() => blockRef.current?.querySelector('textarea')?.focus())
+      return
+    }
     const { text, line } = appendRule(cur.text[sheet] ?? '', selector)
     const write: Record<string, string> = { [sheet]: text }
     if (!(sheet in cur.text) && typeof cur.text['index.html'] === 'string')
