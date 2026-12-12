@@ -1,0 +1,497 @@
+/* Kitchen sink page layout. Tokens only: if something here needs a value the system lacks, that is a
+   gap to report, not a value to invent. Hairlines between cells, small labels, nothing decorative. */
+@layer app {
+  body {
+    background: var(--surface-base);
+    color: var(--content-primary);
+    font: var(--text-body);
+  }
+  .ks-page {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: var(--space-32) var(--space-24) var(--space-64);
+  }
+  .ks-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: var(--space-16);
+    padding-bottom: var(--space-24);
+    border-bottom: 1px solid var(--border);
+  }
+  .ks-h1 {
+    font: var(--text-title);
+  }
+  .ks-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+  }
+  .ks-nav a {
+    font: var(--text-label);
+    padding: var(--space-4) var(--space-8);
+    color: var(--content-secondary);
+    text-decoration: none;
+  }
+  .ks-nav a:hover {
+    background: var(--fill-hover);
+    color: var(--content-primary);
+  }
+  .ks-nav a:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .ks-section {
+    padding: var(--space-32) 0;
+    border-bottom: 1px solid var(--border);
+    scroll-margin-top: var(--space-16);
+  }
+  .ks-h2 {
+    font: var(--text-title);
+    margin-bottom: var(--space-16);
+  }
+  .ks-h3 {
+    font: var(--text-label);
+    color: var(--content-tertiary);
+    margin: var(--space-24) 0 var(--space-8);
+  }
+  .ks-meta,
+  .ks-name,
+  .ks-note {
+    font: var(--text-xs);
+    color: var(--content-tertiary);
+  }
+  .ks-note {
+    margin-top: var(--space-8);
+  }
+
+  /* Grid of cells divided by hairlines (gap shows the border colour behind the cells). */
+  .ks-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+    gap: 1px;
+  }
+  .ks-cell {
+    position: relative;
+    min-width: 0;
+    outline: 1px solid var(--border);
+    padding: var(--space-32) var(--space-16) var(--space-16);
+    background: var(--surface);
+  }
+  .ks-cell[data-wide] {
+    grid-column: 1 / -1;
+  }
+  .ks-name {
+    position: absolute;
+    top: var(--space-8);
+    left: var(--space-12);
+  }
+  .ks-cell-body {
+    min-width: 0;
+  }
+  .ks-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-8);
+  }
+  .ks-row-roomy {
+    gap: var(--space-12);
+  }
+  .ks-tight {
+    gap: var(--space-6);
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+  .ks-field-row {
+    flex-wrap: nowrap;
+  }
+  .ks-field-row > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
+  .ks-top {
+    align-items: flex-start;
+  }
+  /* The tool buttons on the tool bar's own surface, as in the app. */
+  .ks-tools {
+    gap: 0;
+    width: fit-content;
+    padding: var(--space-2);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+  }
+  .ks-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+
+  /* Colour */
+  .ks-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+  }
+  .ks-table {
+    width: 100%;
+    min-width: 860px;
+    border-collapse: collapse;
+  }
+  .ks-table th,
+  .ks-table td {
+    padding: var(--space-8);
+    border: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+  .ks-table th {
+    font: var(--text-xs);
+    width: 140px;
+    background: var(--surface-base);
+    color: var(--content-tertiary);
+  }
+  .ks-table td {
+    font: var(--text-body);
+  }
+  .ks-contrast {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .ks-ratio {
+    font: var(--text-tag);
+    color: var(--content-tertiary);
+  }
+  .ks-ratio[data-fails] {
+    color: var(--danger);
+  }
+  .ks-na {
+    font: var(--text-xs);
+    color: var(--content-disabled);
+  }
+  .ks-nest {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    padding: var(--space-16);
+  }
+  .ks-edges {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-12);
+    padding: var(--space-16);
+  }
+  .ks-edges > span {
+    font: var(--text-xs);
+    padding: var(--space-6) var(--space-8);
+    color: var(--content-secondary);
+  }
+  .ks-pick {
+    display: inline-block;
+    padding: var(--space-8) var(--space-12);
+    background: var(--content-primary);
+    color: var(--surface-canvas);
+    font: var(--text-title);
+  }
+  .ks-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+  }
+  .ks-bands {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .ks-bands > span {
+    font: var(--text-tag);
+    padding: var(--space-4) var(--space-8);
+    color: var(--content-primary);
+  }
+  .ks-code {
+    font: var(--text-code);
+  }
+  .ks-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+  }
+  .ks-swatch {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-8);
+    background: var(--surface);
+  }
+  .ks-swatch[data-unused] {
+    opacity: 0.5;
+  }
+  .ks-chip {
+    display: block;
+    height: var(--space-32);
+    box-shadow: var(--shadow-ring);
+  }
+
+  /* Type */
+  .ks-type-row {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr) 240px;
+    grid-template-areas: "name sample info" ". job job";
+    gap: var(--space-4) var(--space-16);
+    align-items: baseline;
+    padding: var(--space-12) 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .ks-type-row > :nth-child(4) {
+    grid-area: job;
+  }
+  .ks-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    max-width: 65ch;
+  }
+  .ks-nums {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    width: fit-content;
+  }
+
+  /* Shape */
+  .ks-box {
+    width: var(--space-64);
+    height: var(--space-64);
+    background: var(--fill-control);
+  }
+  .ks-shadows {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-32);
+    padding: var(--space-32);
+  }
+  .ks-shadow {
+    font: var(--text-tag);
+    display: grid;
+    place-items: center;
+    width: 160px;
+    height: 96px;
+    color: var(--content-secondary);
+  }
+  .ks-scale {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .ks-scale-row {
+    display: grid;
+    grid-template-columns: 120px 1fr;
+    align-items: center;
+    gap: var(--space-8);
+  }
+  .ks-bar {
+    display: block;
+    height: var(--space-8);
+    background: var(--accent);
+  }
+  .ks-square {
+    display: block;
+    background: var(--fill-active);
+  }
+
+  /* Motion */
+  .ks-motion {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    padding: var(--space-16);
+    border: 0;
+    background: var(--surface);
+    text-align: left;
+    cursor: pointer;
+  }
+  .ks-motion:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .ks-motion-thing {
+    display: block;
+    height: var(--size-control);
+    background: var(--fill-control);
+    transition-property: background-color, opacity;
+  }
+  .ks-motion-thing[data-kind="fill"][data-on] {
+    background: var(--fill-active);
+  }
+  .ks-motion-thing[data-kind="fade"] {
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+    opacity: 0;
+  }
+  .ks-motion-thing[data-kind="fade"][data-on] {
+    opacity: 1;
+  }
+
+  /* Icons */
+  .ks-icons {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+  }
+  .ks-icon {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-8);
+    margin: 0;
+    padding: var(--space-16) var(--space-8);
+    background: var(--surface);
+    color: var(--content-secondary);
+  }
+
+  /* Components */
+  .ks-pop {
+    width: 240px;
+    padding: var(--space-8) var(--space-12);
+  }
+  .ks-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--space-12);
+    padding: var(--space-16) 0;
+    color: var(--content-secondary);
+  }
+
+  /* Together: a slice of the canvas */
+  .ks-stage {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 420px) var(--size-block);
+    justify-content: start;
+    align-items: start;
+    /* 48px leaves room for the Funnel between the object and the block (decided on the canvas). */
+    gap: var(--space-48);
+    min-height: 720px;
+    padding: var(--space-48) var(--space-32) 96px;
+    background: var(--surface-canvas);
+    overflow: hidden;
+  }
+  .ks-object-label {
+    position: absolute;
+    bottom: calc(100% + var(--space-6));
+    left: 0;
+    font: var(--text-xs);
+    color: var(--content-tertiary);
+  }
+  .ks-object-wrap {
+    position: relative;
+  }
+  .ks-block {
+    min-width: 0;
+  }
+  .ks-fold {
+    width: var(--size-block);
+    max-width: 100%;
+  }
+  .ks-toolbar {
+    position: absolute;
+    left: 50%;
+    bottom: var(--space-16);
+    display: flex;
+    padding: var(--space-2);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+    translate: -50% 0;
+  }
+  .ks-statusline {
+    position: absolute;
+    right: var(--space-12);
+    bottom: var(--space-12);
+    display: flex;
+    align-items: center;
+    gap: var(--space-6);
+    font: var(--text-xs);
+    color: var(--content-secondary);
+  }
+  /* Picked element: outline, spacing bands and the accent tag on its top edge. */
+  .ks-picked {
+    position: relative;
+    display: block;
+    outline: 2px solid var(--accent);
+  }
+  .ks-tag-anchor {
+    position: absolute;
+    left: -1px;
+    bottom: 100%;
+    line-height: 0;
+  }
+
+  @media (max-width: 800px) {
+    .ks-page {
+      padding: var(--space-24) var(--space-12) var(--space-48);
+    }
+    .ks-stage {
+      grid-template-columns: minmax(0, 1fr);
+      padding: var(--space-48) var(--space-12) 120px;
+    }
+    .ks-type-row {
+      grid-template-columns: 1fr;
+      grid-template-areas: none;
+    }
+    .ks-type-row > :nth-child(4) {
+      grid-area: auto;
+    }
+    .ks-statusline {
+      bottom: calc(var(--size-control) + var(--space-32));
+    }
+  }
+}
+
+/* The sample object is user content (an iframe in the real app): its own page, light, its own font
+   sizes. Outside the design system on purpose. */
+.ks-object-page {
+  /* ds-allow raw-color: sample user content inside a canvas object, not editor chrome */
+  padding: 32px;
+  background: #fff;
+  color: #0a0a0a;
+  font-family: "Inter Variable", sans-serif;
+}
+.ks-object-eyebrow {
+  /* ds-allow raw-color: sample user content inside a canvas object, not editor chrome */
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6b6b6b;
+}
+.ks-object-h1 {
+  margin: 0 0 4px;
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.ks-object-p {
+  /* ds-allow raw-color: sample user content inside a canvas object, not editor chrome */
+  margin: 0 0 20px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: #444;
+}
+.ks-object-btn {
+  /* ds-allow raw-color: sample user content inside a canvas object, not editor chrome */
+  display: block;
+  text-align: center;
+  padding: 10px 18px;
+  background: #0a0a0a;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
