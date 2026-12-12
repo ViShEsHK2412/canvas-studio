@@ -24,14 +24,12 @@ body {
   outline: none;
   cursor: default;
 }
-/* Keyboard focus on the canvas itself (Tab cycles objects from here). */
+/* The canvas fills the window, so it shows no focus ring of its own (it read as a white border
+   around the app). Keyboard position is shown on the object instead: Tab selects objects, which
+   get the blue selection ring. */
 .stage {
   touch-action: none;
   user-select: none;
-}
-.stage:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: -1px;
 }
 .stage[data-tool="hand"],
 .stage[data-space] {
@@ -51,7 +49,8 @@ body {
 /* --- objects --- */
 .obj {
   position: absolute;
-  background: #fff;
+  /* No backing colour: at in-between zooms the browser rounds the frame and picture to whole
+     pixels, and a white backing showed through as a bright 1px stripe on dark designs. */
   outline: 1px solid var(--line);
   contain: layout;
 }
@@ -81,10 +80,11 @@ body {
 .obj.hi .snap-hi.ok {
   visibility: visible;
 }
-/* A live frame sits over its snapshot; while the camera moves only the snapshot shows
-   (research/10 S11). Frames without a snapshot stay visible so nothing goes blank. */
-.world.moving .obj.has-snap:not(.entered) iframe,
-.world.dragging .obj.has-snap.selected iframe {
+/* A live frame sits over its picture. It stays visible while the camera moves (paused, so it
+   costs little: research/10 S9, S12) instead of swapping to the picture and back, which popped at
+   the start and end of every zoom. A new frame stays hidden over its picture until its page has
+   painted (engine showFrame), so its white default never flashes. */
+.obj.has-snap:not(.frame-ready) iframe {
   visibility: hidden;
 }
 /* No picture yet and not live: a quiet placeholder with the name. */
