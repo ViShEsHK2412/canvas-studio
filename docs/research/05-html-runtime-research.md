@@ -44,7 +44,7 @@ From research 07's headless run and the CDP spike (headed):
 | `o<N>.obj.localhost` (one site) | flat (+1 for all objects) | yes |
 | `o<N>.localhost` (site per object) | +1 per object, ~35 MB each | no |
 
-Consequence: in the shared process, one object's busy main thread slows the other objects (not the app). A runaway loop in one object stalls all live objects until it is unloaded — planning/09 Phase 7 adds a hang guard.
+Consequence: in the shared process, one object's busy main thread slows the other objects (not the app). A runaway loop in one object stalls all live objects until it is unloaded — planning/09 Phase 8 adds a hang guard.
 
 ## 3. Lifecycle
 

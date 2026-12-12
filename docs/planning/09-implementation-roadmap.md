@@ -92,9 +92,11 @@ Tasks
 
 ---
 
-## Phase 4 · Code panel (M3) → step 3 of the loop · **PoC complete**
+## Phase 4 · Code panel (M3) → step 3 of the loop · **PoC complete** · in progress
 
-> **Planned in detail: [11 · CSS-first code panel with element picking](11-css-first-code-panel.md)** (decided 2026-12-12). Click an element inside an object and the panel shows only the CSS rules that style it, edited live; HTML and JS are second-tier tabs. Plan 11's steps and checks (A9–A13, B1–B3, E0–E7) replace the task list below.
+**Status 2026-12-13**: Phase 4 done, all eight steps of plan 11 §5 (design system, files panel, saving and conflicts, HTML/JS live loop, picker, CSS block, Add rule and Only this one, Claude), with CSS hints for every property Chrome supports. Review: [phase-4](../reviews/phase-4.md). Next: Phase 5 · Comments.
+
+> **Planned in detail: [11 · CSS popup with element picking](11-css-first-code-panel.md)** (decided 2026-12-12). Click an element inside an object and a scootch-style popup shows only its CSS, grouped by area (Type, Fill, Border, Layout, Spacing…), typed as code with no property tools, written live into the winning rule in `styles.css`; whole files are a second-tier panel. Built on the design system in `DESIGN.md`. Plan 11's steps and checks (A9–A13, B1–B3, E0–E7) replace the task list below.
 
 **Goal:** click an object, its code opens beside it, edits show live and save to the real files, and nothing the agent does can silently eat the user's edit (or the reverse).
 
@@ -111,7 +113,28 @@ Tasks
 
 ---
 
-## Phase 5 · Persistence hardening + history (M5 complete)
+## Phase 5 · Comments (next after Phase 4; was Phase 8 "Pins", moved up 2026-12-13)
+
+**Goal:** point at something on the canvas, write a note, and it reaches Claude Code; Claude makes the change in front of the user and the comment shows it's done. Decided with the user 2026-12-13: comments are the only way to ask from the canvas (no separate prompt box: bigger requests go in the Claude Code terminal, and a comment on empty canvas covers "make something here"). The + "New object" button was removed from the toolbar the same day; the comment tool takes its place.
+
+Tasks
+- Comment tool in the toolbar, shortcut **C**. One click places a comment on:
+  - **a spot** in an object (point relative to the object, follows it when moved or resized),
+  - **a whole object** (click its label or edge),
+  - **empty canvas** (a world point: "add a dark version here"; Claude places the new round near it).
+- Comment model in `workspace.json`: id, target (spot / object / canvas), text, status (open, working, done), created, resolved by.
+- Minimal UI (DESIGN.md, reference repos first: tldraw / Excalidraw / Figma comment pins): a small pin, a one-field composer (Enter sends, Shift+Enter new line, Esc cancels), open pins numbered, done pins dimmed and hideable.
+- MCP: `get_comments` (open ones, with the object's file context and a capture of the spot) and `resolve_comment`; the INSTRUCTIONS text says to resolve after the change lands.
+- Waking the session: a Claude Code Stop hook that waits for new comments (Twombly `hooks/hook.mjs` pattern, MIT, notice kept), so a comment reaches the running session without the user typing in the terminal.
+- States in the workbench (open, working, done, orphaned when the object is deleted) and the skill loop.
+
+**Done when:** a comment on a spot, on an object and on empty canvas each reaches Claude Code by hand with no terminal typing, Claude's change lands, and the pin turns done; MCP test through the SDK client; skill loop done.
+
+**Not:** no threads or replies, no multiple users, no prompt box.
+
+---
+
+## Phase 6 · Persistence hardening + history (M5 complete)
 
 **Goal:** nothing is ever lost, and earlier versions can be brought back.
 
@@ -125,7 +148,7 @@ Tasks
 
 ---
 
-## Phase 6 · Performance at scale (M6)
+## Phase 7 · Performance at scale (M6)
 
 **Goal:** 100–200 objects stay smooth; 500/1,000 measured and honest.
 
@@ -139,7 +162,7 @@ Tasks
 
 ---
 
-## Phase 7 · Polish pass + full acceptance
+## Phase 8 · Polish pass + full acceptance
 
 **Goal:** the user's daily driver.
 
@@ -149,19 +172,10 @@ Tasks
 
 ---
 
-## Phase 8 · Pins (next milestone, N1)
-
-**Goal:** point at a spot on a variant, write a note, and it reaches Claude Code — in front of the user, on the canvas.
-
-- Pin model in `workspace.json` (object id, relative point, text, status).
-- Pin UI on the canvas (minimal), resolved state.
-- MCP `get_pins` / `resolve_pin`; Claude Code Stop hook that waits for new pins (Twombly `hooks/hook.mjs` pattern, MIT) so the session wakes.
-
----
 
 ## Later (parked, in this order unless the user re-orders)
 
-1. Stars / notes / "hand-edited" badge (N2 — discuss with the user first).
+1. Stars / "hand-edited" badge (N2 — discuss with the user first; notes became Phase 5 comments).
 2. tango items from legacy research 22: `mark_baseline` / `get_changes`, variations helpers.
 3. Fork object into a new round.
 4. Electron shell — only if a native need appears (tray, global hotkey) or Phase 1 chose C.
@@ -174,6 +188,6 @@ Tasks
 | Live frames too heavy at 100 | 1 |
 | Per-frame freeze/capture impossible in plain Chrome | 1 (fallbacks B/C pre-planned) |
 | Agent and user overwrite each other | 3–4 (CAS + tests) |
-| CRLF / Windows file-watch quirks | 2, 5 |
-| CDN-dependent objects slow or offline | 1 (`--offline` stand-ins), 6 |
-| Infinite-loop object freezes the shared object renderer | 7 (hang guard) — and measured in 1 |
+| CRLF / Windows file-watch quirks | 2, 6 |
+| CDN-dependent objects slow or offline | 1 (`--offline` stand-ins), 7 |
+| Infinite-loop object freezes the shared object renderer | 8 (hang guard) — and measured in 1 |
