@@ -388,14 +388,48 @@ export class CanvasEngine {
   private applyCamera() {
     const { x, y, zoom } = this.cam
     this.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`
-    // Labels and rings keep a constant screen size through --inv. Changing it restyles and
-    // repaints everything in the world, so it is only written when the camera is still: during a
-    // zoom gesture labels scale with the world for a moment (measured: 23 → see research/10).
-    if (!this.moving) this.applyScaleVars()
+    // Labels and rings keep a constant screen size through --inv, so names and outlines never jump
+    // when a zoom ends. Still camera: one write on the world. Moving: written only on the elements
+    // that use it and are on screen (a write on the world restyles everything inside: ~5 ms/frame).
+    if (zoom === this.scaleZoom) return
+    if (this.moving) this.applyMotionScale()
+    else this.applyScaleVars()
+  }
+
+  private scaleZoom = 0
+  /** Elements given their own --inv during a zoom; cleared on settle. */
+  private motionScaled = new Set<HTMLElement>()
+
+  private applyMotionScale() {
+    const { x: cx, y: cy, zoom } = this.cam
+    const inv = String(1 / zoom)
+    const z = String(zoom)
+    const s = this.size()
+    const put = (el: HTMLElement) => {
+      el.style.setProperty('--inv', inv)
+      el.style.setProperty('--z', z)
+      this.motionScaled.add(el)
+    }
+    for (const o of this.objects.values()) {
+      const v = o.view
+      const x = v.x * zoom + cx
+      const y = v.y * zoom + cy
+      if (x > s.width || y > s.height || x + v.width * zoom < 0 || y + v.height * zoom < -40)
+        continue
+      // Selected objects also show a ring and a handle; everyone else only needs the name.
+      put(this.selection.has(v.id) ? o.el : o.label)
+    }
+    for (const r of this.rounds.values()) put(r.el)
   }
 
   private applyScaleVars() {
     const zoom = this.cam.zoom
+    this.scaleZoom = zoom
+    for (const el of this.motionScaled) {
+      el.style.removeProperty('--inv')
+      el.style.removeProperty('--z')
+    }
+    this.motionScaled.clear()
     this.world.style.setProperty('--inv', String(1 / zoom))
     this.world.style.setProperty('--z', String(zoom))
     // Rows sit ROW_GAP + LABEL_SPACE (480) apart. Far out, the labels no longer fit between rows and
@@ -656,12 +690,23 @@ export class CanvasEngine {
     f.title = o.view.name
     f.tabIndex = -1
     f.style.pointerEvents = 'none'
-    f.addEventListener('load', () => this.connect(o, f))
+    f.addEventListener('load', () => {
+      this.connect(o, f)
+      // Fallback if the page never says ready (stub blocked): show it anyway after a moment.
+      window.setTimeout(() => this.showFrame(o, f), 1500)
+    })
     o.frame = f
     o.state = 'loading'
     o.readyAt = 0
     o.el.append(f)
     o.el.classList.add('mounted')
+  }
+
+  /** Reveal a frame only once its page has painted, so its white default never flashes over the
+   * picture underneath. Two animation frames after `ready` is after the first paint. */
+  private showFrame(o: Obj, f: HTMLIFrameElement) {
+    if (o.frame !== f || o.el.classList.contains('frame-ready')) return
+    o.el.classList.add('frame-ready')
   }
 
   private connect(o: Obj, f: HTMLIFrameElement) {
@@ -679,6 +724,10 @@ export class CanvasEngine {
       case 'ready':
         o.readyAt = performance.now()
         if (o.state === 'loading') o.state = 'live'
+        {
+          const f = o.frame
+          if (f) requestAnimationFrame(() => requestAnimationFrame(() => this.showFrame(o, f)))
+        }
         if (o.state === 'paused' || (this.moving && o.view.id !== this.entered))
           this.post(o, { type: 'pause' })
         break
@@ -736,7 +785,7 @@ export class CanvasEngine {
     o.frame?.remove()
     o.frame = null
     o.state = 'unloaded'
-    o.el.classList.remove('mounted', 'paused')
+    o.el.classList.remove('mounted', 'paused', 'frame-ready')
   }
 
   /** Live budget pass (planning/05 §5): who is live, who pauses, who unloads. */
@@ -821,13 +870,16 @@ export class CanvasEngine {
     void this.captureNext()
   }
 
-  /** Take one snapshot of a settled, fully visible live frame whose picture is stale. */
+  /** Refresh pictures of settled, fully visible live frames: stale ones first, the rest every
+   * SNAPSHOT_REFRESH_MS. One capture of the whole window serves them all; each object is cropped
+   * out here. The window is never captured clipped: Chrome shows a clipped capture stretched over
+   * the visible window for a moment (the "object suddenly huge" flicker). */
   private async captureNext() {
     if (this.capturing || document.visibilityState !== 'visible') return
     const now = performance.now()
     const s = this.size()
     const blockers = this.obstacles()
-    let pick: Obj | null = null
+    const picks: { o: Obj; r: DOMRect; hash: string; stale: boolean }[] = []
     for (const o of this.objects.values()) {
       if (o.state !== 'live' || !o.frame || !o.readyAt || now - o.readyAt < SNAPSHOT_SETTLE_MS)
         continue
@@ -848,19 +900,39 @@ export class CanvasEngine {
         )
       )
         continue
-      if (!pick || stale) pick = o
-      if (stale) break
+      picks.push({ o, r, hash: o.view.contentHash, stale })
     }
-    if (!pick?.frame) return
+    if (!picks.length) return
+    picks.sort((a, b) => Number(b.stale) - Number(a.stale))
     this.capturing = true
-    const r = pick.frame.getBoundingClientRect()
-    pick.lastCapture = now
+    const cam = this.cam
     try {
-      await api.requestSnapshot(
-        pick.view.id,
-        { x: r.left, y: r.top, width: r.width, height: r.height },
-        pick.view.contentHash,
-      )
+      const blob = await api.captureWindow()
+      // The camera or an object moved while capturing: the rects no longer match the picture.
+      if (this.moving || this.drag || this.cam !== cam) return
+      const full = await createImageBitmap(blob)
+      const k = full.width / window.innerWidth
+      for (const { o, r, hash } of picks) {
+        if (!this.objects.has(o.view.id) || o.view.contentHash !== hash) continue
+        o.lastCapture = now
+        const w = Math.round(r.width * k)
+        const h = Math.round(r.height * k)
+        const c = new OffscreenCanvas(w, h)
+        c.getContext('2d')?.drawImage(
+          full,
+          r.left * k,
+          r.top * k,
+          r.width * k,
+          r.height * k,
+          0,
+          0,
+          w,
+          h,
+        )
+        const jpeg = await c.convertToBlob({ type: 'image/jpeg', quality: 0.9 })
+        await api.putSnapshot(o.view.id, await toBase64(jpeg), hash).catch(() => {})
+      }
+      full.close()
     } catch {
       // No window (opened in a normal browser tab) or capture failed: try again on the next refresh.
     } finally {
@@ -1111,4 +1183,13 @@ export class CanvasEngine {
     for (const o of this.objects.values()) this.unmount(o)
     this.world.remove()
   }
+}
+
+/** Blob → base64 without building a huge string one char at a time. */
+async function toBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(bin)
 }

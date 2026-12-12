@@ -104,11 +104,15 @@ export const api = {
   reflow: (round: string) => call('POST', `/api/rounds/${round}/reflow`),
   patchRound: (round: string, patch: { name?: string; collapsed?: boolean }) =>
     call('PATCH', `/api/rounds/${round}`, patch),
-  requestSnapshot: (
-    id: string,
-    rect: { x: number; y: number; width: number; height: number },
-    contentHash: string,
-  ) => call<{ ok: boolean }>('POST', `/api/objects/${id}/snapshot`, { rect, contentHash }),
+  /** Whole visible app page as a JPEG (no clip: see apps/server/src/frames/window.ts). */
+  captureWindow: async (): Promise<Blob> => {
+    const r = await fetch('/api/window/capture', { method: 'POST' })
+    if (!r.ok) throw new Error(`capture failed (${r.status})`)
+    return r.blob()
+  },
+  /** Save a picture the app cropped out of a window capture. */
+  putSnapshot: (id: string, data: string, contentHash: string) =>
+    call<{ ok: boolean }>('PUT', `/api/objects/${id}/snapshot`, { data, contentHash }),
   reportError: (id: string, error: unknown) => call('POST', `/api/objects/${id}/errors`, error),
 }
 

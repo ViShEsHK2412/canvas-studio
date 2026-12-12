@@ -79,3 +79,27 @@ Findings
 1. **Writing the counter-scale CSS variables (`--inv`, `--z`) every camera frame cost zoom 23 → 123 fps.** They restyle and repaint every label and ring in the world. Now written only when the camera settles; labels scale with the world for the length of a gesture.
 2. Snapshots at far zoom: a small copy (≤ 640 px, downscaled once in the browser with `createImageBitmap`) is shown by default and the full JPEG only when the object is wider than 640 px on screen. The measured gain was within noise on a warm page; kept for memory and decode cost.
 3. CSS-only file changes hot-swap without a reload (verified: same iframe, 0 `load` events, new rule applied); any other file change reloads the frame.
+
+## Zoom smoothness fix — 2026-12-12
+
+The user saw a white stripe on object edges and a flicker on every zoom. Causes and fixes, measured with a headless 2 s zoom gesture over the 24-ticker load test (5 live), fps / p95 frame time / main-thread style recalc:
+
+| Version | fps | p95 | style |
+|---|---|---|---|
+| Before: frames swapped for snapshots while moving, `--inv` only on settle | 131–137 | 7–14 ms | 40 ms |
+| Frames stay visible (paused), `--inv` on `.world` every frame | 94–99 | 21 ms | 843 ms |
+| …with labels on their own layer (`will-change`) | 78–91 | 21–28 ms | — (worse; reverted) |
+| **Shipped:** frames stay visible (paused), `--inv` written only on visible labels (and selected objects, round labels) while moving, back on `.world` at settle | **142–143** | **7 ms** | 203–232 ms |
+| Shipped, big zoom-out with every object selected | 119–132 | 7 ms | 187–256 ms |
+
+- White stripe: `.obj` had a white backing that showed through whole-pixel rounding at in-between zooms; removed.
+- Pop at start/end of each zoom: the live frame was swapped for its JPEG snapshot during motion. Paused frames stay visible instead (S9/S12 already showed paused frames are cheap).
+- White flash when frames go live after a zoom: a new iframe was shown before its page painted. It now stays hidden over its snapshot until two animation frames after the stub's `ready` (1.5 s fallback).
+- Names and rings jumped at the end of a zoom: `--inv` is now written every zoom frame, scoped to the elements on screen (a write on `.world` restyled every element: ~5 ms/frame).
+
+
+### The real flicker: clipped captures of the visible window — 2026-12-12
+
+The user's screen recording (`bug/` folder) showed the canvas window shrinking to a 447×300 box in its top-left corner, or one object filling the window, for a moment. Cause: the app refreshes object pictures (on settle when stale, and every 15 s per live object) with CDP `Page.captureScreenshot` **with a `clip`** on the visible app window. Chrome implements the clip by resizing the page's view to the clip for the capture, and the window shows that. Recorded over CDP screencast: a capture produced one frame of device size 190×120 (the clip) in a 1536×794 window.
+
+Fix: the server captures the **whole** window (no clip; `POST /api/window/capture`), and the app crops every settled, visible live frame out of that one picture with `OffscreenCanvas` and uploads it (`PUT /api/objects/:id/snapshot`). One capture now refreshes all visible objects. Verified on the real window: 10 forced captures, 10 pictures saved, 0 odd-size frames (before: 1 per capture).

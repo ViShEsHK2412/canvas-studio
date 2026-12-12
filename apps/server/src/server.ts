@@ -181,6 +181,14 @@ export async function startServer({
     const m = req.method
     if (parts[1] === 'health') return json(res, 200, { ok: true, window: !!appWindow })
     if (parts[1] === 'workspace' && m === 'GET') return json(res, 200, workspaceView())
+    if (parts[1] === 'window' && parts[2] === 'capture' && m === 'POST') {
+      // Whole visible app page as JPEG; the app crops settled live frames out of it.
+      if (!appWindow) return json(res, 503, { error: 'no_window' })
+      const shot = await appWindow.capture()
+      if (!shot) return json(res, 503, { error: 'capture_failed' })
+      res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' })
+      return void res.end(shot)
+    }
     if (parts[1] === 'camera' && m === 'POST') {
       store.setCamera(await readBody(req))
       return json(res, 200, { ok: true })
@@ -238,24 +246,16 @@ export async function startServer({
           res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' })
           return void res.end(await readFile(file))
         }
-        if (m === 'POST') {
-          // The app asks for a capture of a frame that is on screen and settled.
+        if (m === 'PUT') {
+          // The app uploads a picture it cropped out of a whole-window capture (POST /api/window/capture).
           const b = await readBody(req)
           const mf = store.manifest(id)
-          if (!appWindow) return json(res, 503, { error: 'no_window' })
-          const r = b.rect
-          if (
-            !r ||
-            ![r.x, r.y, r.width, r.height].every(
-              (n: unknown) => typeof n === 'number' && Number.isFinite(n),
-            ) ||
-            r.width < 8 ||
-            r.height < 8
-          ) {
-            throw new StoreError('invalid', 'Bad rect')
-          }
-          const shot = await appWindow.capture(r)
-          if (!shot) return json(res, 503, { error: 'capture_failed' })
+          if (typeof b.data !== 'string' || typeof b.contentHash !== 'string')
+            throw new StoreError('invalid', 'Expected { data: base64 JPEG, contentHash }')
+          const shot = Buffer.from(b.data, 'base64')
+          // JPEG magic bytes: anything else is not a picture we wrote.
+          if (shot.length < 100 || shot[0] !== 0xff || shot[1] !== 0xd8)
+            throw new StoreError('invalid', 'Not a JPEG')
           if (b.contentHash !== mf.contentHash) return json(res, 409, { error: 'stale' })
           saveSnapshot(id, mf.contentHash, shot)
           return json(res, 200, { ok: true, bytes: shot.length })

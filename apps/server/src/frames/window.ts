@@ -1,5 +1,6 @@
 // Opens the app in its own Chrome --app window and captures object pixels over CDP (planning/05 §6,
-// research 05 §5). Capture = Page.captureScreenshot with a clip on the app page; it only works for
+// research 05 §5). Capture = Page.captureScreenshot of the whole app page (no clip, see capture());
+// the app crops objects out of it. It only works for
 // frames that are on screen, which is when the app asks for it. Pausing is the stub's job, not CDP's.
 import { type ChildProcess, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -98,8 +99,10 @@ class Cdp {
 }
 
 export interface AppWindow {
-  /** JPEG of a rect of the app page (CSS px), or null if the window can't be captured now. */
-  capture(rect: { x: number; y: number; width: number; height: number }): Promise<Buffer | null>
+  /** JPEG of the whole visible app page, or null if the window can't be captured now. Never
+   * clipped: a clipped capture of a visible window makes Chrome show the clip stretched over the
+   * whole window for a frame (the "object suddenly huge" flicker). The app crops it itself. */
+  capture(): Promise<Buffer | null>
   close(): void
 }
 
@@ -194,7 +197,7 @@ export async function openAppWindow(opts: {
   launched = true
   let busy = Promise.resolve()
   return {
-    capture(rect) {
+    capture() {
       // One capture at a time; each has a deadline (a minimized window makes captures hang).
       const run = busy.then(async () => {
         if (!session) await attach().catch(() => {})
@@ -211,11 +214,7 @@ export async function openAppWindow(opts: {
         const shot = await cdp
           .send<{ data: string }>(
             'Page.captureScreenshot',
-            {
-              format: 'jpeg',
-              quality: 82,
-              clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height, scale: 1 },
-            },
+            { format: 'jpeg', quality: 90 },
             session,
             3000,
           )
