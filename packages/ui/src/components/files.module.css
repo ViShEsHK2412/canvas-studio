@@ -1,0 +1,162 @@
+@layer components {
+  /* Docked to the right edge, full height (plan 11 §4). Flat: it is part of the window, not a
+     floating card, so a hairline on its left edge instead of a shadow. */
+  .panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    color: var(--content-primary);
+    z-index: var(--z-raised);
+  }
+  .panel[data-inline] {
+    position: relative;
+    height: 320px;
+    max-width: 100%;
+  }
+  /* The grab strip straddles the left edge: 8px wide, the line itself stays 1px. */
+  .divider {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--space-4) * -1);
+    width: var(--space-8);
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+  .divider:hover,
+  .divider:focus-visible {
+    background: linear-gradient(var(--accent), var(--accent)) center / 2px 100% no-repeat;
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    height: var(--size-control);
+    padding: 0 var(--space-4) 0 var(--space-12);
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  .title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: var(--text-label);
+  }
+
+  /* VS Code editor tabs: the selected one is lit and underlined; the rest are muted. */
+  .tabs {
+    display: flex;
+    flex: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-6);
+    flex: none;
+    height: var(--size-control);
+    padding: 0 var(--space-12);
+    border: 0;
+    background: none;
+    color: var(--content-secondary);
+    font: var(--text-code);
+    cursor: pointer;
+    transition: color var(--dur-micro) var(--ease-out);
+  }
+  .tab:hover {
+    color: var(--content-primary);
+  }
+  .tab[aria-selected="true"] {
+    color: var(--content-primary);
+    box-shadow: inset 0 -2px 0 var(--accent);
+  }
+  .tab:focus-visible {
+    outline: 1px solid var(--focus);
+    outline-offset: -1px;
+  }
+  .dirty,
+  .problem {
+    width: var(--space-6);
+    height: var(--space-6);
+    border-radius: var(--radius-none);
+    flex: none;
+  }
+  .dirty {
+    background: var(--content-secondary);
+  }
+  .problem {
+    background: var(--danger);
+  }
+
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    flex-wrap: wrap;
+    padding: var(--space-8) var(--space-12);
+    border-bottom: 1px solid var(--border);
+    font: var(--text-label);
+    flex: none;
+  }
+  .banner[data-tone="warning"] {
+    box-shadow: inset 2px 0 0 var(--warning);
+  }
+  .banner[data-tone="error"] {
+    box-shadow: inset 2px 0 0 var(--danger);
+  }
+  .bannerText {
+    flex: 1 1 12em;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .bannerActions {
+    display: flex;
+    gap: var(--space-4);
+    margin-left: auto;
+  }
+
+  .body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .list {
+    margin: 0;
+    padding: var(--space-8) var(--space-12);
+    list-style: none;
+    font: var(--text-code);
+    color: var(--content-secondary);
+    overflow-y: auto;
+    height: 100%;
+    box-sizing: border-box;
+  }
+  .list li {
+    overflow-wrap: anywhere;
+  }
+  .empty {
+    margin: 0;
+    padding: var(--space-12);
+    font: var(--text-label);
+    color: var(--content-tertiary);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab {
+    transition: none;
+  }
+}
