@@ -11,7 +11,8 @@
       "!**/*.md",
       "!legacy",
       "!workspace",
-      "!workspace-*"
+      "!workspace-*",
+      "!packages/ui/src/theme.css"
     ]
   },
   "formatter": {

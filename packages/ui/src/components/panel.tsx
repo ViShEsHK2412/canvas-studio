@@ -43,7 +43,7 @@ function ResetButton({ title }: { title: string }) {
 }
 
 /**
- * Panel section (spec 17 §A). Header 32px, title 12/600 `--fg-2`, actions always visible on the
+ * Panel section (spec 17 §A). Header 32px, title 12/600 `--content-secondary`, actions always visible on the
  * right (FigCraft, open-pencil, Figma UI3). `collapsible` keeps a chevron toggle only where a
  * reference collapses (Pages, Layers); the Properties sections are always open, with no chevron.
  *
@@ -192,7 +192,7 @@ function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) =
         size={16}
         aria-hidden
         fill={item.level === 'error' ? 'currentColor' : 'none'}
-        stroke={item.level === 'error' ? 'var(--surface-1)' : 'currentColor'}
+        stroke={item.level === 'error' ? 'var(--surface-raised)' : 'currentColor'}
       />
       <p title={item.message}>
         <span className="visually-hidden">{item.level}: </span>

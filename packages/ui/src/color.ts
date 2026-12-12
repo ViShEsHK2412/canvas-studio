@@ -242,3 +242,14 @@ export function parseColorInput(text: string): { color: string; opacity?: number
   const plain = parseColor(opaque)?.alpha === undefined && opaque !== value
   return { color: plain ? opaque : formatHex(color), opacity: Math.round(color.alpha * 100) / 100 }
 }
+
+/** WCAG 2 contrast ratio between two opaque CSS colours, e.g. read from getComputedStyle. */
+export function contrastRatio(a: string, b: string): number {
+  const lum = (css: string) => {
+    const c = srgb(css)
+    const ch = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+  }
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}

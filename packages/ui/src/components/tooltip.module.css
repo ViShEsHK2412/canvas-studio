@@ -1,4 +1,5 @@
-/* Tooltip (DESIGN §9.13, §6): --surface-2, 1px --line, radius 6, 12/500 --fg-2, instant (§7). */
+/* Tooltip (DESIGN §9.13, §6): --fill-control, 1px white --ring edge, square, 12/500
+   --content-primary, instant (§7). */
 @layer components {
   .tooltip {
     position: fixed;
@@ -10,11 +11,11 @@
     gap: 8px;
     max-width: 240px;
     padding: 4px 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-6);
-    background: var(--surface-2);
-    color: var(--fg-2);
-    font: 500 var(--text-12) / 16px var(--font-sans);
+    border: 1px solid var(--ring);
+    border-radius: var(--radius-none);
+    background: var(--fill-control);
+    color: var(--content-primary);
+    font: var(--text-label);
     text-align: start;
     white-space: normal;
     overflow-wrap: anywhere;

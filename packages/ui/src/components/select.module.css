@@ -4,7 +4,7 @@
   .stack {
     display: flex;
     flex-direction: column;
-    gap: var(--row-gap);
+    gap: var(--space-4);
     min-width: 0;
   }
   /* Same caption as controls.module.css .caption (DESIGN §9.0). */
@@ -13,8 +13,9 @@
     height: 16px;
     padding-left: 2px;
     overflow: hidden;
-    color: var(--fg-muted);
-    font: 500 var(--text-11) / 16px var(--font-sans);
+    color: var(--content-secondary);
+    font: var(--text-xs);
+    line-height: 16px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -26,15 +27,15 @@
     gap: 4px;
     width: 100%;
     min-width: 0;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 6px 0 8px;
     border: 0;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
-    color: var(--fg-2);
-    font: 500 var(--text-12) / 1 var(--font-sans);
+    color: var(--content-primary);
+    font: var(--text-label);
     text-align: start;
-    transition: background-color var(--dur-hover) var(--ease);
+    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .value {
     flex: 1;
@@ -44,12 +45,12 @@
     white-space: nowrap;
   }
   .value[data-mixed] {
-    color: var(--fg-muted);
+    color: var(--content-secondary);
   }
   .chevron {
     flex: none;
     display: grid;
-    color: var(--fg-subtle);
+    color: var(--content-tertiary);
   }
   .trigger[data-popup-open] {
     background: var(--fill-hover);
@@ -59,7 +60,12 @@
     outline-offset: -2px;
   }
   .trigger[data-disabled] {
-    opacity: 0.5;
+    color: var(--content-disabled);
+    cursor: not-allowed;
+  }
+  .trigger[data-disabled] .value,
+  .trigger[data-disabled] .chevron {
+    color: inherit;
   }
   @media (hover: hover) and (pointer: fine) {
     .trigger:hover:not([data-disabled], [data-readonly]) {
@@ -79,48 +85,50 @@
     margin-right: -2px;
     padding: 0 4px;
     border: 0;
-    border-radius: var(--radius-inner);
+    border-radius: var(--radius-none);
     background: transparent;
-    color: var(--fg-icon);
-    font: 500 var(--text-11) / 1 var(--font-sans);
+    /* Text on the field fill: secondary for 4.5:1 (tertiary is 4.05:1 on fill-control). */
+    color: var(--content-secondary);
+    font: var(--text-xs);
     white-space: nowrap;
   }
   .fieldMenu[data-popup-open] {
-    background: var(--fill-selected);
-    color: var(--fg);
+    background: var(--fill-active);
+    color: var(--content-primary);
   }
   .fieldMenu:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 0;
   }
   .fieldMenu[data-disabled]:not([data-readonly]) {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
   }
   @media (hover: hover) and (pointer: fine) {
     .fieldMenu:hover:not([data-disabled]) {
-      background: var(--fill-hover-2);
-      color: var(--fg);
+      background: var(--fill-hover);
+      color: var(--content-primary);
     }
   }
 
   /* ---------- Popup: DESIGN §9.11 menu surface inside panels ---------- */
   .positioner {
-    z-index: 60;
+    z-index: var(--z-menu);
     outline: 0;
   }
   .popup {
+    /* ds-allow unknown-token: --available-height and --anchor-width are set by Base UI */
     box-sizing: border-box;
     max-height: var(--available-height);
     padding: 4px;
     overflow-y: auto;
     overscroll-behavior: contain;
-    border-radius: var(--radius-8);
-    background: var(--surface-1);
-    box-shadow: inset 0 0 0 1px var(--hairline);
-    color: var(--fg-2);
+    border-radius: var(--radius-none);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+    color: var(--content-primary);
     outline: 0;
     opacity: 1;
-    transition: opacity var(--dur-fade) var(--ease);
+    transition: opacity var(--dur-fast) var(--ease-out);
   }
   .popup[data-starting-style] {
     opacity: 0;
@@ -132,6 +140,7 @@
   }
   /* A select list is at least as wide as its trigger (Penpot); menus are 200–280 (DESIGN §9.11). */
   .list {
+    /* ds-allow unknown-token: --available-height and --anchor-width are set by Base UI */
     min-width: var(--anchor-width);
     max-width: 280px;
   }
@@ -147,16 +156,16 @@
     outline: 0;
   }
 
-  /* ---------- Rows: DESIGN §9.12 CardRow, radius 4, check · label [· Kbd] ---------- */
+  /* ---------- Rows: DESIGN §9.12 CardRow, square, check · label [· Kbd] ---------- */
   .item {
     display: flex;
     align-items: center;
     gap: 8px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 8px;
-    border-radius: var(--radius-inner);
-    color: var(--fg-2);
-    font: 500 var(--text-12) / 1 var(--font-sans);
+    border-radius: var(--radius-none);
+    color: var(--content-primary);
+    font: var(--text-label);
     white-space: nowrap;
     outline: 0;
     cursor: default;
@@ -164,14 +173,14 @@
   }
   .item[data-highlighted] {
     background: var(--fill-hover);
-    color: var(--fg);
+    color: var(--content-primary);
   }
   .item[data-selected],
   .item[data-checked] {
-    color: var(--fg);
+    color: var(--content-primary);
   }
   .item[data-disabled] {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
   }
   .check {
     flex: none;
@@ -179,7 +188,7 @@
     place-items: center;
     width: 16px;
     height: 16px;
-    color: var(--fg);
+    color: var(--content-primary);
     visibility: hidden;
   }
   .check[data-selected],
@@ -197,27 +206,28 @@
   /* A row's quiet trailing value (open-pencil FramePresetSelect "W × H", tabular numbers). */
   .detail {
     flex: none;
-    color: var(--fg-muted);
+    color: var(--content-secondary);
     font-variant-numeric: tabular-nums;
   }
   /* Grouped lists: a caption-sized heading over each group, a hairline between groups. */
   .group + .group {
     margin-top: 4px;
     padding-top: 4px;
-    border-top: 1px solid var(--divider);
+    border-top: 1px solid var(--border);
   }
   .groupLabel {
     display: flex;
     align-items: center;
     height: 24px;
     padding: 0 8px 0 32px;
-    color: var(--fg-muted);
-    font: 500 var(--text-11) / 16px var(--font-sans);
+    color: var(--content-secondary);
+    font: var(--text-xs);
+    line-height: 16px;
     user-select: none;
   }
   .separator {
     height: 1px;
     margin: 4px 0;
-    background: var(--divider);
+    background: var(--border);
   }
 }

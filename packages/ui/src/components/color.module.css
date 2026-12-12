@@ -8,11 +8,11 @@
     min-width: 0;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) 1px 48px;
-    grid-template-rows: var(--row-h);
+    grid-template-rows: var(--size-control-m);
     grid-auto-rows: auto;
     align-items: center;
     column-gap: 8px;
-    row-gap: var(--row-gap);
+    row-gap: var(--space-4);
   }
   .paint::before {
     content: "";
@@ -21,9 +21,9 @@
     z-index: -1;
     grid-row: 1;
     grid-column: 1 / -1;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
-    transition: background-color var(--dur-hover) var(--ease);
+    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .paint:not([data-readonly]):focus-within::before {
     background: var(--fill-hover);
@@ -33,10 +33,14 @@
     outline-offset: -2px;
   }
   .paint:has(input[aria-invalid="true"])::before {
-    box-shadow: inset 0 -1px 0 var(--fg);
+    box-shadow: inset 0 -1px 0 var(--content-primary);
   }
-  .paint:disabled {
-    opacity: 0.5;
+  .paint:disabled,
+  .paint[data-disabled] {
+    color: var(--content-disabled);
+  }
+  .paint:is(:disabled, [data-disabled]) :is(input, .valueLabel) {
+    color: inherit;
   }
   .paint > * {
     grid-row: 1;
@@ -54,8 +58,8 @@
   .paint > .divider {
     grid-column: 3;
     height: 16px;
-    /* FigCraft: a 1px divider inset top and bottom; --line-strong reads on the control fill. */
-    background: var(--line-strong);
+    /* FigCraft: a 1px divider inset top and bottom; --border-strong reads on the control fill. */
+    background: var(--border-strong);
   }
   /* The opacity number field (bare) and its scrubbable % at the end. */
   .paint > div {
@@ -76,7 +80,7 @@
   .line {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--row-gap);
+    gap: var(--space-4);
     align-items: start;
   }
   .line:not(:has(> .trailing)) {
@@ -84,8 +88,8 @@
   }
   .trailing {
     display: flex;
-    gap: var(--row-gap);
-    height: var(--row-h);
+    gap: var(--space-4);
+    height: var(--size-control-m);
     align-items: center;
   }
   .trailing > * {
@@ -98,15 +102,15 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 8px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
   }
   .valueLabel {
+    font: var(--text-label);
     overflow: hidden;
-    color: var(--fg-2);
-    font-size: var(--text-12);
+    color: var(--content-primary);
     font-weight: 500;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -115,7 +119,7 @@
   .pickerHead {
     display: flex;
     align-items: center;
-    gap: var(--row-gap);
+    gap: var(--space-4);
     padding: 8px 8px 0;
   }
   .pickerHead:not(:has(*)) {
@@ -129,7 +133,8 @@
   /* Neutral checkerboard shows through anything translucent. */
   .swatch,
   .alpha {
-    background: repeating-conic-gradient(#8f8f8f 0 25%, #d4d4d4 0 50%) 0 0 / 8px 8px;
+    background:
+      repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px;
   }
   .swatch {
     flex: none;
@@ -138,9 +143,9 @@
     height: 16px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-inner);
+    border-radius: var(--radius-none);
     overflow: hidden;
-    box-shadow: 0 0 0 1px var(--line);
+    box-shadow: 0 0 0 1px var(--ring);
     outline: 0;
   }
   .swatch:not(:has(span)) {
@@ -149,18 +154,18 @@
   .swatch span {
     position: absolute;
     inset: 0;
-    box-shadow: inset 0 0 0 1px var(--line);
+    box-shadow: inset 0 0 0 1px var(--ring);
   }
   .swatch:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
   }
   .swatch[aria-expanded="true"] {
-    box-shadow: 0 0 0 1px var(--line-strong);
+    box-shadow: 0 0 0 1px var(--border-strong);
   }
   @media (hover: hover) and (pointer: fine) {
     .swatch:hover {
-      box-shadow: 0 0 0 1px var(--line-strong);
+      box-shadow: 0 0 0 1px var(--border-strong);
     }
   }
   .hex {
@@ -172,7 +177,7 @@
   .picker {
     display: flex;
     flex-direction: column;
-    gap: var(--row-gap);
+    gap: var(--space-4);
     width: 240px;
     padding: 8px;
   }
@@ -190,19 +195,21 @@
     outline-offset: 2px;
   }
   .plane {
+    /* ds-allow raw-color: the picker draws the colours themselves */
     height: 160px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background:
       linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, var(--hue));
     cursor: crosshair;
   }
   .marker {
+    /* ds-allow raw-color: handles are pure white with a black edge so they show over any colour */
     position: absolute;
     width: 12px;
     height: 12px;
     margin: -6px 0 0 -6px;
     border: 2px solid #fff;
-    border-radius: 50%;
+    border-radius: var(--radius-none);
     box-shadow:
       0 0 0 1px #000,
       inset 0 0 0 1px #000;
@@ -212,9 +219,10 @@
   .track {
     height: 12px;
     margin: 4px 0;
-    border-radius: var(--radius-inner);
+    border-radius: var(--radius-none);
   }
   .hue {
+    /* ds-allow raw-color: the picker draws the colours themselves */
     background: linear-gradient(
       to right,
       #f00 0%,
@@ -229,16 +237,17 @@
   .alpha {
     background:
       linear-gradient(to right, transparent, var(--solid)),
-      repeating-conic-gradient(#8f8f8f 0 25%, #d4d4d4 0 50%) 0 0 / 8px 8px;
+      repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px;
   }
   .thumb {
+    /* ds-allow raw-color: handles are pure white with a black edge so they show over any colour */
     position: absolute;
     top: -2px;
     width: 12px;
     height: 16px;
     margin-left: -6px;
     border: 2px solid #fff;
-    border-radius: 3px;
+    border-radius: var(--radius-none);
     box-shadow:
       0 0 0 1px #000,
       inset 0 0 0 1px #000;
@@ -249,7 +258,7 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     grid-auto-flow: row dense;
-    gap: var(--row-gap);
+    gap: var(--space-4);
   }
 
   /* Document colours under the fields (Excalidraw top picks, Penpot file colours, Figma "On this
@@ -272,20 +281,21 @@
     height: 20px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-inner);
+    border-radius: var(--radius-none);
     overflow: hidden;
-    background: repeating-conic-gradient(#8f8f8f 0 25%, #d4d4d4 0 50%) 0 0 / 8px 8px;
-    box-shadow: 0 0 0 1px var(--line);
+    background:
+      repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 8px 8px;
+    box-shadow: 0 0 0 1px var(--ring);
   }
   .chip span {
     position: absolute;
     inset: 0;
-    box-shadow: inset 0 0 0 1px var(--line);
+    box-shadow: inset 0 0 0 1px var(--ring);
   }
   .chip[aria-pressed="true"] {
     box-shadow:
-      0 0 0 1px var(--surface-2, var(--line)),
-      0 0 0 2px var(--fg);
+      0 0 0 1px var(--fill-control, var(--ring)),
+      0 0 0 2px var(--content-primary);
   }
   .chip:focus-visible {
     outline: 2px solid var(--focus);
@@ -296,14 +306,14 @@
   }
   @media (hover: hover) and (pointer: fine) {
     .chip:hover:not(:disabled) {
-      box-shadow: 0 0 0 1px var(--line-strong);
+      box-shadow: 0 0 0 1px var(--border-strong);
     }
   }
 
   .note {
+    font: var(--text-label);
     padding: 0 2px;
-    color: var(--fg-muted);
-    font-size: var(--text-12);
+    color: var(--content-secondary);
     line-height: 1.4;
   }
 }

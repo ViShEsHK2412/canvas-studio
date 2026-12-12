@@ -17,14 +17,20 @@
     "test:watch": "vitest",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "biome check .",
-    "format": "biome check --write ."
+    "format": "biome check --write .",
+    "ds:theme": "node scripts/ds-theme.ts",
+    "ds:check": "node scripts/ds-theme.ts --check",
+    "ds:validate": "node scripts/ds-validate.ts",
+    "ds:baseline": "node scripts/ds-validate.ts --baseline"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@types/node": "26.6.11",
+    "@webref/css": "8.8.3",
     "node": "24.23.0",
     "playwright-core": "^1.66.0",
     "typescript": "7.0.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.1"
   }
 }

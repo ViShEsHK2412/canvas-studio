@@ -1,23 +1,23 @@
 /* Slider row (DESIGN §9.2). Fill, handle and ticks move instantly; only hover colors fade. */
 @layer components {
   .slider {
+    font: var(--text-label);
     position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 8px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
     overflow: hidden;
     cursor: ew-resize;
     touch-action: none;
     user-select: none;
-    font-size: var(--text-12);
     font-weight: 500;
     outline: 0;
-    transition: background-color var(--dur-hover) var(--ease);
+    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .slider:focus-visible {
     outline: 2px solid var(--focus);
@@ -25,7 +25,15 @@
   }
   .slider[aria-disabled="true"] {
     cursor: not-allowed;
-    opacity: 0.5;
+  }
+  .slider[aria-disabled="true"] :is(.label, .value) {
+    color: var(--content-disabled);
+  }
+  .slider[aria-disabled="true"] .fill {
+    background: var(--fill-hover);
+  }
+  .slider[aria-disabled="true"] :is(.handle, .ticks i) {
+    background: var(--content-disabled);
   }
   /* Edits paused (review 2f #7): full contrast, no drag cursor. */
   .slider[aria-readonly="true"] {
@@ -40,7 +48,7 @@
   }
   .slider[data-active] .fill,
   .slider:focus-visible .fill {
-    background: var(--fill-track-active);
+    background: var(--border-strong);
   }
 
   .handle {
@@ -49,8 +57,8 @@
     width: 2px;
     height: 16px;
     margin-left: -1px;
-    border-radius: 1px;
-    background: var(--fg);
+    border-radius: var(--radius-none);
+    background: var(--content-primary);
     pointer-events: none;
     visibility: hidden;
   }
@@ -59,16 +67,16 @@
     visibility: visible;
   }
   /* A bare track (beside a field that shows the value) has no text for the handle to collide with,
-     so its handle stays at rest in --fg-muted: at 100% the track reads as a slider, not an empty
+     so its handle stays at rest in --content-secondary: at 100% the track reads as a slider, not an empty
      disabled field (tldraw / Excalidraw opacity sliders keep their thumb visible, research 15 §2;
      review 2f #15). */
   .slider[data-bare] .handle {
     visibility: visible;
-    background: var(--fg-muted);
+    background: var(--content-secondary);
   }
   .slider[data-bare][data-active] .handle,
   .slider[data-bare]:focus-visible .handle {
-    background: var(--fg);
+    background: var(--content-primary);
   }
   .slider .handle[data-overlap="true"],
   .slider[data-editing] .handle {
@@ -85,7 +93,7 @@
     top: 11px;
     width: 1px;
     height: 6px;
-    background: var(--line-strong);
+    background: var(--border-strong);
   }
 
   .label,
@@ -98,40 +106,40 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: var(--fg-muted);
+    color: var(--content-secondary);
   }
   .value {
     flex: none;
     pointer-events: auto;
-    color: var(--fg-muted);
+    color: var(--content-secondary);
     font-variant-numeric: tabular-nums;
-    transition: color var(--dur-hover) var(--ease);
+    transition: color var(--dur-micro) var(--ease-out);
   }
   .slider[data-active] .value,
   .slider:focus-visible .value {
-    color: var(--fg);
+    color: var(--content-primary);
   }
-  /* On the brighter active fill, --fg-muted drops to 3.5:1; --fg-2 keeps the label at 7:1. */
+  /* On the brighter active fill, --content-secondary drops to 3.5:1; --content-primary keeps the label at 7:1. */
   .slider[data-active] .label,
   .slider:focus-visible .label {
-    color: var(--fg-2);
+    color: var(--content-primary);
   }
-  /* The unit takes the value's color: --fg-icon would be 3.7:1 on the fill. */
+  /* The unit takes the value's color: --content-tertiary would be 3.7:1 on the fill. */
   .unit {
     margin-left: 1px;
   }
 
   .edit {
+    font: var(--text-label);
     position: absolute;
     inset: 2px 2px 2px auto;
     width: 64px;
     padding: 0 6px;
     border: 0;
-    border-radius: var(--radius-inner);
-    background: var(--surface-1);
+    border-radius: var(--radius-none);
+    background: var(--surface-raised);
     box-shadow: inset 0 0 0 100px var(--fill-hover);
-    color: var(--fg);
-    font-size: var(--text-12);
+    color: var(--content-primary);
     font-weight: 500;
     text-align: right;
     font-variant-numeric: tabular-nums;
@@ -145,7 +153,7 @@
   .edit[aria-invalid="true"] {
     box-shadow:
       inset 0 0 0 100px var(--fill-hover),
-      inset 0 -1px 0 var(--fg);
+      inset 0 -1px 0 var(--content-primary);
   }
 
   @media (hover: hover) and (pointer: fine) {
@@ -153,20 +161,20 @@
       background: var(--fill-hover);
     }
     .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) .fill {
-      background: var(--fill-track-active);
+      background: var(--border-strong);
     }
     .slider:hover:not([aria-disabled="true"], [aria-readonly="true"], [data-editing])
       .handle:not([data-overlap="true"]) {
       visibility: visible;
     }
     .slider[data-bare]:hover:not([aria-disabled="true"], [aria-readonly="true"]) .handle {
-      background: var(--fg);
+      background: var(--content-primary);
     }
     .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) .value {
-      color: var(--fg);
+      color: var(--content-primary);
     }
     .slider:hover:not([aria-disabled="true"], [aria-readonly="true"]) .label {
-      color: var(--fg-2);
+      color: var(--content-primary);
     }
   }
 }

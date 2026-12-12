@@ -1,5 +1,7 @@
-/* Canvas Studio editor tokens — DESIGN.md §12. Monochrome, dark only, minimal motion. */
+/* Canvas Studio editor base. Tokens are generated from DESIGN.md into theme.css (never edit that
+   file by hand). Dark only, square, minimal motion. */
 @layer reset, tokens, base, components, app;
+@import "./theme.css" layer(tokens);
 
 @layer reset {
   *,
@@ -47,86 +49,18 @@
   }
 }
 
-@layer tokens {
-  :root {
-    color-scheme: dark;
-
-    --bg-0: #020202;
-    --bg-canvas: #0a0a0a;
-    --surface-1: #171717;
-    --surface-2: #222222;
-    --hairline: #262626;
-    --line: rgb(255 255 255 / 8%);
-    --line-strong: rgb(255 255 255 / 16%);
-    --divider: rgb(255 255 255 / 6%);
-    --fill-control: rgb(255 255 255 / 4%);
-    --fill-hover: rgb(255 255 255 / 7%);
-    --fill-hover-2: rgb(255 255 255 / 8%);
-    --fill-active: rgb(255 255 255 / 10%);
-    --fill-selected: rgb(255 255 255 / 11%);
-    --fill-track-active: rgb(255 255 255 / 16%);
-    /* Selected text in panel inputs: monochrome, so the only blue stays on the canvas (review 2g
-       #5). With --fg on top it measures about 7.8:1 over --surface-1. */
-    --text-selection: rgb(255 255 255 / 24%);
-    --fg: #fafafa;
-    --fg-2: #e5e5e5;
-    --fg-3: #d4d4d4;
-    --fg-muted: #a3a3a3;
-    --fg-icon: #8f8f8f;
-    --fg-subtle: #737373;
-    --fg-faint: #525252;
-    --inverse-bg: #ffffff;
-    --inverse-fg: #0a0a0a;
-    --focus: rgb(255 255 255 / 90%);
-    --glass: rgb(23 23 23 / 72%);
-    --glass-filter: blur(32px) saturate(100%) brightness(0.4);
-    --backdrop: rgb(0 0 0 / 55%);
-
-    --font-sans: "Inter Variable", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-    --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --text-11: 11px;
-    --text-12: 12px;
-    --text-13: 13px;
-    --text-14: 14px;
-    --text-18: 18px;
-
-    --row-h: 28px;
-    --row-gap: 4px;
-    --radius-inner: 4px;
-    --radius-6: 6px;
-    --radius-8: 8px;
-    --radius-18: 18px;
-    --radius-pill: 999px;
-
-    --dur-hover: 100ms;
-    --dur-fade: 100ms;
-    /* Hover and colour changes (animate skill: `ease` is the built-in for these). */
-    --ease: ease;
-
-    --shadow-dialog: 0 24px 64px rgb(0 0 0 / 45%);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    :root {
-      --dur-hover: 0ms;
-      --dur-fade: 0ms;
-    }
-  }
-
-  @media (prefers-reduced-transparency: reduce) {
-    :root {
-      --glass: #171717;
-      --glass-filter: none;
-    }
-  }
-}
-
 @layer base {
   html {
-    font: 16px / 1.5 var(--font-sans);
-    background: var(--bg-0);
-    color: var(--fg);
+    font: var(--text-body);
+    background: var(--surface-base);
+    color: var(--content-primary);
     -webkit-font-smoothing: antialiased;
+    /* A missing weight shows up as a regression, not as a smeared fake bold. */
+    font-synthesis: none;
+  }
+  /* No double-tap zoom delay on controls; components that own a drag axis set their own value. */
+  :where(button, a, input, select, textarea, label, [role="slider"], [role="button"]) {
+    touch-action: manipulation;
   }
 
   :focus:not(:focus-visible) {
@@ -136,7 +70,7 @@
   /* Text frames on the canvas are their own documents, so text being typed there keeps its own. */
   ::selection {
     background: var(--text-selection);
-    color: var(--fg);
+    color: var(--content-primary);
   }
 
   .visually-hidden {
@@ -171,11 +105,11 @@
     background: transparent;
   }
   :hover::-webkit-scrollbar-thumb {
-    background: var(--line-strong);
+    background: var(--border-strong);
   }
   ::-webkit-scrollbar-thumb:hover,
   ::-webkit-scrollbar-thumb:active {
-    background: var(--fg-faint);
+    background: var(--content-disabled);
   }
   ::-webkit-scrollbar-corner,
   ::-webkit-scrollbar-track {
@@ -199,5 +133,15 @@
   [data-selected],
   [data-active] {
     transition: none;
+  }
+}
+
+/* Platform floor, unlayered on purpose so no component can undercut it: iOS zooms the page into any
+   focused field set under 16px, so on touch every text field is 16px. Fine pointers keep the scale. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+  textarea,
+  select {
+    font-size: 16px;
   }
 }

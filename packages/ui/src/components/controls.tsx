@@ -48,7 +48,11 @@ export interface IconButtonProps extends Omit<ComponentPropsWithRef<'button'>, '
   label: string
   /** Shortcut shown as a Kbd in the tooltip, e.g. "Ctrl+Z". */
   shortcut?: string
-  size?: 'default' | 'small'
+  /**
+   * `tool`: a 40×40 canvas-toolbar button (visible 36×36 square, inset 2px). Pressed = the active
+   * tool, drawn inverse. Only for the floating tool bar; panels use `default` or `small`.
+   */
+  size?: 'default' | 'small' | 'tool'
   shape?: 'panel' | 'pill'
   /**
    * Why the action can't be used right now, e.g. "horizontal layouts only". The button then stays
@@ -100,6 +104,7 @@ export function IconButton({
       className={cx(
         s.iconButton,
         size === 'small' && s.small,
+        size === 'tool' && s.tool,
         shape === 'pill' && s.pill,
         className,
       )}
@@ -180,7 +185,7 @@ export function Wide({ children }: { children: ReactNode }) {
 
 /**
  * Caption on top of the rows it names (open-pencil PanelFieldGroup, FigCraft caption band, Figma
- * UI3): 11/500 `--fg-muted`, a 16px band, 4px above. The rows are a `group` named by the caption.
+ * UI3): 11/500 `--content-secondary`, a 16px band, 4px above. The rows are a `group` named by the caption.
  */
 export function FieldGroup({ caption, children }: { caption?: string; children: ReactNode }) {
   const id = useId()

@@ -1,0 +1,161 @@
+/* Font picker (Penpot font selector): the ColorPicker's 240px panel inside a Popover, a search
+   field on top (controls.module.css .field) and 24px rows, each name drawn in its own font. */
+@layer components {
+  .picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    width: 240px;
+    padding: 8px;
+  }
+
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--size-control-m);
+    padding: 0 6px;
+    border-radius: var(--radius-none);
+    background: var(--fill-control);
+    color: var(--content-tertiary);
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+  .search > svg {
+    flex: none;
+  }
+  .search:focus-within {
+    background: var(--fill-hover);
+  }
+  .search:has(input:focus-visible) {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .input {
+    font: var(--text-label);
+    flex: 1;
+    width: 0;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--content-primary);
+  }
+  .input::placeholder {
+    color: var(--content-tertiary);
+  }
+
+  /* Rows run edge to edge of the panel, as the hint list. */
+  .list {
+    max-height: 264px;
+    margin: 0 -8px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .list[hidden] {
+    display: none;
+  }
+  .caption {
+    height: 24px;
+    padding: 8px 10px 0;
+    overflow: hidden;
+    color: var(--content-secondary);
+    font: var(--text-xs);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: var(--size-control-s);
+    padding: 0 10px 0 6px;
+    color: var(--content-primary);
+    outline: 0;
+    cursor: default;
+    user-select: none;
+  }
+  .row[aria-selected="true"] {
+    background: var(--fill-hover);
+  }
+  /* The document's value: a blue check (selection is the accent). */
+  .check {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    color: var(--accent);
+  }
+  .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    /* The row is drawn in its own face, so only the size of --text-body is taken, not the shorthand. */
+    font-size: 13px;
+    line-height: var(--size-control-s);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .empty {
+    padding: 8px 2px;
+    color: var(--content-tertiary);
+    font: var(--text-label);
+  }
+
+  .more {
+    height: var(--size-control-m);
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-none);
+    background: var(--fill-control);
+    color: var(--content-secondary);
+    font: var(--text-label);
+    text-align: start;
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+  .more:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  .more:disabled {
+    color: var(--content-disabled);
+    cursor: not-allowed;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .search:hover {
+      background: var(--fill-hover);
+    }
+    .more:hover:not(:disabled) {
+      background: var(--fill-hover);
+      color: var(--content-primary);
+    }
+  }
+
+  @media (pointer: coarse) {
+    .picker {
+      width: 296px;
+    }
+    /* iOS zooms into a focused field under 16px. */
+    .input {
+      font-size: 16px;
+    }
+    .row {
+      height: 40px;
+    }
+    .search,
+    .more {
+      height: 40px;
+    }
+  }
+}

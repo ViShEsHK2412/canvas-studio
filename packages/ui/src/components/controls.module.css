@@ -2,23 +2,23 @@
 @layer components {
   /* ---------- Button ---------- */
   .button {
+    font: var(--text-label);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    height: var(--row-h);
-    padding: 0 10px;
+    gap: var(--space-6);
+    height: var(--size-control-m);
+    padding: 0 var(--space-8);
     border: 0;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
-    color: var(--fg-2);
-    font-size: var(--text-12);
+    color: var(--content-primary);
     font-weight: 500;
     white-space: nowrap;
     user-select: none;
     transition:
-      background-color var(--dur-hover) var(--ease),
-      color var(--dur-hover) var(--ease);
+      background-color var(--dur-micro) var(--ease-out),
+      color var(--dur-micro) var(--ease-out);
   }
   .button:active:not(:disabled) {
     background: var(--fill-active);
@@ -28,34 +28,33 @@
     outline-offset: 2px;
   }
   .button:disabled {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
     cursor: not-allowed;
   }
 
   .primary {
-    height: 36px;
-    padding: 0 14px;
-    border-radius: var(--radius-8);
-    background: var(--inverse-bg);
-    color: var(--inverse-fg);
-    font-size: var(--text-14);
+    font: var(--text-body);
+    height: var(--size-control);
+    padding: 0 var(--space-12);
+    border-radius: var(--radius-none);
+    background: var(--content-primary);
+    color: var(--surface-canvas);
     font-weight: 600;
   }
   .primary:active:not(:disabled) {
-    background: var(--fg-3);
+    background: var(--content-secondary);
   }
   .primary:disabled {
-    background: var(--fg-faint);
-    color: var(--inverse-fg);
-    opacity: 0.6;
+    background: var(--fill-control);
+    color: var(--content-disabled);
   }
   .secondary {
-    height: 36px;
-    padding: 0 14px;
-    border-radius: var(--radius-8);
+    font: var(--text-body);
+    height: var(--size-control);
+    padding: 0 var(--space-12);
+    border-radius: var(--radius-none);
     background: transparent;
-    box-shadow: inset 0 0 0 1px var(--line);
-    font-size: var(--text-14);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
   }
   .ghost {
     background: transparent;
@@ -64,11 +63,11 @@
   @media (hover: hover) and (pointer: fine) {
     .button:hover:not(:disabled) {
       background: var(--fill-hover);
-      color: var(--fg);
+      color: var(--content-primary);
     }
     .primary:hover:not(:disabled) {
-      background: var(--fg);
-      color: var(--inverse-fg);
+      background: color-mix(in oklab, var(--content-primary) 88%, var(--surface-canvas));
+      color: var(--surface-canvas);
     }
   }
 
@@ -81,38 +80,50 @@
     height: 28px;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: transparent;
-    color: var(--fg-icon);
+    color: var(--content-tertiary);
     transition:
-      background-color var(--dur-hover) var(--ease),
-      color var(--dur-hover) var(--ease);
+      background-color var(--dur-micro) var(--ease-out),
+      color var(--dur-micro) var(--ease-out);
   }
   .iconButton.small {
+    position: relative;
     width: 20px;
     height: 20px;
-    border-radius: var(--radius-inner);
-    color: var(--fg-subtle);
+    border-radius: var(--radius-none);
+    color: var(--content-tertiary);
+  }
+  /* 20×20 is below a comfortable target: grow the hit area 4px (12px on touch) without moving layout. */
+  .iconButton.small::before {
+    content: "";
+    position: absolute;
+    inset: calc(var(--space-4) * -1);
+  }
+  @media (pointer: coarse) {
+    .iconButton.small::before {
+      inset: calc(var(--space-12) * -1);
+    }
   }
   .iconButton.pill {
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-none);
   }
   .iconButton:active:not(:disabled, [aria-disabled="true"]) {
     background: var(--fill-active);
   }
   .iconButton[aria-pressed="true"],
   .iconButton[aria-expanded="true"] {
-    background: var(--fill-selected);
-    color: var(--fg);
+    background: var(--fill-active);
+    color: var(--content-primary);
   }
   /* Some of the selection on, some off: half the "on" fill (review 2g #7, APG tri-state toggle). */
   .iconButton[aria-pressed="mixed"] {
     background: var(--fill-control);
-    color: var(--fg);
+    color: var(--content-primary);
   }
   .iconButton.pill[aria-pressed="true"] {
-    background: var(--inverse-bg);
-    color: var(--inverse-fg);
+    background: var(--content-primary);
+    color: var(--surface-canvas);
   }
   .iconButton:focus-visible {
     outline: 2px solid var(--focus);
@@ -121,14 +132,58 @@
   /* aria-disabled: unavailable but focusable, so its reason can be read (IconButton `unavailable`). */
   .iconButton:disabled,
   .iconButton[aria-disabled="true"] {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
     cursor: not-allowed;
   }
   @media (hover: hover) and (pointer: fine) {
     .iconButton:hover:not(:disabled, [aria-disabled="true"]) {
-      background: var(--fill-hover-2);
-      color: var(--fg);
+      background: var(--fill-hover);
+      color: var(--content-primary);
     }
+  }
+
+  /* size="tool": the canvas tool bar. 40×40 hit target (--size-tool);
+     the visible 36×36 square is ::after, inset 2px, so touching buttons keep a 4px gap between
+     squares (tldraw `.tlui-button` ::after inset). The active tool is the inverse square. */
+  .iconButton.tool {
+    position: relative;
+    isolation: isolate;
+    width: var(--size-tool);
+    height: var(--size-tool);
+  }
+  .iconButton.tool,
+  .iconButton.tool:active,
+  .iconButton.tool:hover,
+  .iconButton.tool[aria-pressed="true"] {
+    background: transparent;
+  }
+  .iconButton.tool:focus-visible {
+    outline-offset: calc(var(--space-2) * -1);
+  }
+  .iconButton.tool::after {
+    content: "";
+    position: absolute;
+    inset: var(--space-2);
+    z-index: -1;
+    background: transparent;
+    transition: background-color var(--dur-micro) var(--ease-out);
+  }
+  .iconButton.tool:active:not(:disabled, [aria-disabled="true"])::after {
+    background: var(--fill-active);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .iconButton.tool:hover:not(:disabled, [aria-disabled="true"])::after {
+      background: var(--fill-hover);
+    }
+  }
+  .iconButton.tool[aria-pressed="true"],
+  .iconButton.tool[aria-pressed="true"]:hover {
+    color: var(--surface-canvas);
+  }
+  .iconButton.tool[aria-pressed="true"]::after,
+  .iconButton.tool[aria-pressed="true"]:hover::after {
+    transition: none;
+    background: var(--content-primary);
   }
 
   /* ---------- Field (number / text) ---------- */
@@ -137,11 +192,11 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 6px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
-    transition: background-color var(--dur-hover) var(--ease);
+    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .field:focus-within,
   .field[data-scrubbing] {
@@ -152,10 +207,16 @@
     outline-offset: -2px;
   }
   .field[data-invalid] {
-    box-shadow: inset 0 -1px 0 var(--fg);
+    box-shadow: inset 0 -1px 0 var(--content-primary);
   }
+  /* Disabled: text and icons in --content-disabled, no dimming of the box (opacity would also
+     fade the fill into whatever is behind it). */
   .field[data-disabled] {
-    opacity: 0.5;
+    color: var(--content-disabled);
+    cursor: not-allowed;
+  }
+  .field[data-disabled] * {
+    color: inherit;
   }
   /* Read-only (edits paused, review 2f #7): the value at its normal contrast, the plain field fill,
      no hover, focus only for reading and copying. */
@@ -168,7 +229,7 @@
       background: var(--fill-hover);
     }
     .field:hover:not([data-readonly]) .handle {
-      color: var(--fg-muted);
+      color: var(--content-secondary);
     }
   }
   /* A long text value fades over its last 20px when not being edited, like Layers names (open-pencil
@@ -187,14 +248,14 @@
     min-width: 0;
   }
   .fieldError {
+    font: var(--text-label);
     /* In a grid of fields: a row of its own, under them (rows fill densely, so the rest stay put). */
     grid-column: 1 / -1;
     display: flex;
     align-items: flex-start;
     gap: 6px;
     padding: 0 2px 0 8px;
-    color: var(--fg);
-    font-size: var(--text-12);
+    color: var(--content-primary);
     font-weight: 500;
     line-height: 1.4;
     overflow-wrap: anywhere;
@@ -204,13 +265,13 @@
   }
 
   .handle {
+    font: var(--text-label);
     flex: none;
     display: grid;
     place-items: center;
     min-width: 14px;
-    /* --fg-icon, not --fg-subtle: axis letters are text and need 4.5:1 on the field fill. */
-    color: var(--fg-icon);
-    font-size: var(--text-12);
+    /* Axis letters are text on fill-control: tertiary is 4.05:1 there, secondary 5.9:1. */
+    color: var(--content-secondary);
     font-weight: 500;
     user-select: none;
     touch-action: none;
@@ -219,10 +280,11 @@
     cursor: ew-resize;
   }
   .field[data-scrubbing] .handle {
-    color: var(--fg);
+    color: var(--content-primary);
   }
 
   .input {
+    font: var(--text-label);
     flex: 1;
     width: 0;
     min-width: 0;
@@ -231,8 +293,7 @@
     border: 0;
     outline: 0;
     background: transparent;
-    color: var(--fg-2);
-    font-size: var(--text-12);
+    color: var(--content-primary);
     font-weight: 500;
   }
   /* open-pencil / Penpot / Figma: the value is left-aligned right after the handle. */
@@ -250,6 +311,7 @@
     display: flex;
   }
   .suffix {
+    font: var(--text-label);
     position: absolute;
     inset: 0;
     display: flex;
@@ -257,7 +319,6 @@
     overflow: hidden;
     white-space: pre;
     pointer-events: none;
-    font-size: var(--text-12);
     font-weight: 500;
     font-variant-numeric: tabular-nums;
   }
@@ -274,7 +335,7 @@
   .field.bare {
     height: 100%;
     padding: 0;
-    border-radius: 0;
+    border-radius: var(--radius-none);
     background: transparent;
   }
   .field.bare:focus-within,
@@ -307,16 +368,17 @@
     overflow-wrap: anywhere;
   }
   .input::placeholder {
-    color: var(--fg-muted);
+    color: var(--content-secondary);
     opacity: 1;
   }
   .input:focus {
-    color: var(--fg);
+    color: var(--content-primary);
   }
   .unit {
+    font: var(--text-label);
     flex: none;
-    color: var(--fg-icon);
-    font-size: var(--text-12);
+    /* Text on fill-control: secondary for 4.5:1 (tertiary is 4.05:1). */
+    color: var(--content-secondary);
   }
 
   /* ---------- Fields row ----------
@@ -327,7 +389,7 @@
     grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)) 28px;
     grid-auto-flow: row dense;
     align-items: end;
-    gap: var(--row-gap);
+    gap: var(--space-4);
   }
   .fields[data-lane="none"] {
     grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
@@ -349,8 +411,9 @@
     height: 16px;
     padding-left: 2px;
     overflow: hidden;
-    color: var(--fg-muted);
-    font: 500 var(--text-11) / 16px var(--font-sans);
+    color: var(--content-secondary);
+    font: var(--text-xs);
+    line-height: 16px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -368,7 +431,7 @@
   .stack {
     display: flex;
     flex-direction: column;
-    gap: var(--row-gap);
+    gap: var(--space-4);
     min-width: 0;
   }
 
@@ -377,12 +440,13 @@
     min-width: 0;
     display: flex;
     gap: 2px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 2px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
   }
   .segment {
+    font: var(--text-label);
     position: relative;
     /* Equal widths while they fit; a longer label takes the room it needs, never overflows. */
     flex: 1 1 0;
@@ -390,13 +454,12 @@
     display: grid;
     place-items: center;
     padding: 0 6px;
-    border-radius: var(--radius-inner);
-    color: var(--fg-muted);
-    font-size: var(--text-12);
+    border-radius: var(--radius-none);
+    color: var(--content-secondary);
     font-weight: 500;
     white-space: nowrap;
     user-select: none;
-    transition: color var(--dur-hover) var(--ease);
+    transition: color var(--dur-micro) var(--ease-out);
   }
   .segment input {
     position: absolute;
@@ -405,43 +468,50 @@
     opacity: 0;
   }
   .segment:has(input:checked) {
-    background: var(--fill-selected);
-    color: var(--fg);
+    background: var(--fill-active);
+    color: var(--content-primary);
   }
   .segment:has(input:focus-visible) {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
   .segmented:not([data-readonly]) .segment:has(input:disabled) {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
   }
   @media (hover: hover) and (pointer: fine) {
     .segment:hover:not(:has(input:checked, input:disabled)) {
-      color: var(--fg-2);
+      color: var(--content-primary);
     }
   }
 
-  /* ---------- Checkbox row (Graphite CheckboxInput: 16px box, radius 2, mixed = 8×2 dash) ----------
+  /* ---------- Checkbox row (Graphite CheckboxInput: 16px square box, mixed = 8×2 dash) ----------
      The box leads, its label follows: never a label beside (before) a control. */
   .checkRow {
+    font: var(--text-label);
     display: flex;
     align-items: center;
     gap: 8px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 6px;
-    border-radius: var(--radius-6);
-    color: var(--fg-2);
-    font-size: var(--text-12);
+    border-radius: var(--radius-none);
+    color: var(--content-primary);
     font-weight: 500;
     user-select: none;
-    transition: background-color var(--dur-hover) var(--ease);
+    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .checkRow:has(input:disabled),
   .checkRow[data-readonly] {
     cursor: default;
   }
   .checkRow:has(input:disabled) {
-    opacity: 0.5;
+    color: var(--content-disabled);
+  }
+  .checkRow:has(input:disabled) .check {
+    box-shadow: inset 0 0 0 1px var(--content-disabled);
+  }
+  .checkRow:has(input:disabled) .check:checked {
+    background: var(--content-disabled);
+    box-shadow: none;
   }
   .check {
     appearance: none;
@@ -452,11 +522,11 @@
     width: 16px;
     height: 16px;
     margin: 0;
-    border-radius: 2px;
-    box-shadow: inset 0 0 0 1px var(--fg-subtle);
+    border-radius: var(--radius-none);
+    box-shadow: inset 0 0 0 1px var(--content-tertiary);
   }
   .check:checked {
-    background: var(--inverse-bg);
+    background: var(--content-primary);
     box-shadow: none;
   }
   .check:checked::before {
@@ -464,7 +534,7 @@
     width: 9px;
     height: 5px;
     margin-top: -2px;
-    border: solid var(--inverse-fg);
+    border: solid var(--surface-canvas);
     border-width: 0 0 2px 2px;
     rotate: -45deg;
   }
@@ -472,7 +542,7 @@
     content: "";
     width: 8px;
     height: 2px;
-    background: var(--fg);
+    background: var(--content-primary);
   }
   .check:focus-visible {
     outline: 2px solid var(--focus);
@@ -481,72 +551,106 @@
   @media (hover: hover) and (pointer: fine) {
     .checkRow:hover:not(:has(input:disabled), [data-readonly]) {
       background: var(--fill-hover);
-      color: var(--fg);
+      color: var(--content-primary);
     }
   }
 
   /* ---------- Switch row ---------- */
   .switchRow {
+    font: var(--text-label);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    height: var(--row-h);
+    height: var(--size-control-m);
     padding: 0 6px 0 8px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
-    color: var(--fg-muted);
-    font-size: var(--text-12);
+    color: var(--content-secondary);
     font-weight: 500;
     user-select: none;
     transition:
-      background-color var(--dur-hover) var(--ease),
-      color var(--dur-hover) var(--ease);
+      background-color var(--dur-micro) var(--ease-out),
+      color var(--dur-micro) var(--ease-out);
   }
   .switchRow:has(input:focus-visible) {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
   .switchRow:has(input:disabled) {
-    opacity: 0.5;
+    color: var(--content-disabled);
+  }
+  .switchRow .switch:disabled {
+    --track: var(--fill-hover);
+    --thumb: var(--content-disabled);
+  }
+  .switchRow .switch:disabled:checked {
+    --track: var(--content-disabled);
+    --thumb: var(--fill-control);
   }
   @media (hover: hover) and (pointer: fine) {
     .switchRow:hover:not(:has(input:disabled), [data-readonly]) {
       background: var(--fill-hover);
-      color: var(--fg-2);
+      color: var(--content-primary);
     }
   }
+  /* Optically even at every Windows display scale. At 100% this is a 16px track, a 2px gap and a 12px
+     thumb in a 28px row. Scaled as is, 125% makes those 20, 2.5 and 15 device pixels: the 5 spare pixels
+     can't split evenly, so the thumb sat 3px from the top and bottom but 2px from the side, and the track
+     sat 1px high in its row. So every length is picked to land on whole device pixels at each scale, with
+     even remainders: the gap and thumb then measure the same on all sides wherever the row lands. */
   .switch {
+    --h: 16px; /* track height */
+    --b: 2px; /* gap around the thumb */
+    --track: var(--fill-active);
+    --thumb: var(--content-tertiary);
     appearance: none;
     position: relative;
     flex: none;
+    box-sizing: border-box;
     width: 28px;
-    height: 16px;
+    height: var(--h);
     margin: 0;
-    border-radius: var(--radius-pill);
-    background: var(--fill-active);
+    border: 0; /* not a border: Chrome rounds border widths to whole CSS pixels (1.6px became 1px) */
+    border-radius: var(--radius-none);
+    background: var(--track);
   }
+  @media (resolution: 1.25dppx) {
+    .switch {
+      --h: 16.8px; /* 21dp in a 35dp row: 7 above, 7 below; 2dp gap, 17dp thumb */
+      --b: 1.6px;
+    }
+  }
+  @media (resolution: 1.75dppx) {
+    .switch {
+      --h: calc(27px / 1.75); /* 27dp in a 49dp row: 11 and 11; 3dp gap, 21dp thumb */
+      --b: calc(3px / 1.75);
+    }
+  }
+  /* A square thumb, the same gap on three sides. */
   .switch::before {
     content: "";
     position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    background: var(--fg-subtle);
+    top: var(--b);
+    bottom: var(--b);
+    left: var(--b);
+    width: calc(var(--h) - 2 * var(--b));
+    background: var(--thumb);
   }
   .switch:checked {
-    background: var(--inverse-bg);
+    --track: var(--content-primary);
+    --thumb: var(--surface-canvas);
   }
   .switch:checked::before {
-    left: 14px;
-    background: var(--inverse-fg);
+    left: auto;
+    right: var(--b);
   }
   /* Mixed (the selection disagrees): the thumb waits in the middle. */
+  .switch:indeterminate {
+    --thumb: var(--content-secondary);
+  }
   .switch:indeterminate::before {
-    left: 8px;
-    background: var(--fg-muted);
+    left: calc((28px - var(--h)) / 2 + var(--b));
   }
   .switch:focus-visible {
     outline: none;
@@ -559,33 +663,33 @@
     min-width: 16px;
     height: 18px;
     padding: 0 4px;
-    border-radius: var(--radius-inner);
-    box-shadow: inset 0 0 0 1px var(--line-strong);
-    color: var(--fg-muted);
-    font: 500 var(--text-11) / 1 var(--font-sans);
+    border-radius: var(--radius-none);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+    color: var(--content-secondary);
+    font: var(--text-xs);
   }
   .status {
+    font: var(--text-label);
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    color: var(--fg-muted);
-    font-size: var(--text-12);
+    color: var(--content-secondary);
     font-weight: 500;
   }
   .dot {
     flex: none;
     width: 8px;
     height: 8px;
-    border-radius: 50%;
+    border-radius: var(--radius-none);
   }
   .dot[data-kind="connected"] {
-    background: var(--fg);
+    background: var(--content-primary);
   }
   .dot[data-kind="connecting"] {
-    box-shadow: inset 0 0 0 1.5px var(--fg-subtle);
+    box-shadow: inset 0 0 0 1.5px var(--content-tertiary);
   }
   .dot[data-kind="stopped"] {
-    background: var(--fg-subtle);
+    background: var(--content-tertiary);
   }
 }
 
@@ -593,10 +697,15 @@
 @layer components {
   .anchor {
     display: inline-grid;
+    /* Only as wide as its 3×3 cells: a parent column (LabeledRow) would otherwise stretch the grey
+       background across the row and leave the cells in its corner. */
+    align-self: flex-start;
+    justify-self: start;
+    width: max-content;
     grid-template-columns: repeat(3, 24px);
     grid-auto-rows: 24px;
     padding: 2px;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: var(--fill-control);
   }
   .anchorCell {
@@ -612,22 +721,22 @@
     content: "";
     position: absolute;
     inset: 2px;
-    border-radius: var(--radius-inner);
+    border-radius: var(--radius-none);
   }
   .anchorCell span {
     position: relative;
     width: 4px;
     height: 4px;
-    border-radius: 1px;
-    /* --fg-subtle: 3.4:1 on the box, the minimum for a graphic that shows a choice (WCAG 1.4.11). */
-    background: var(--fg-subtle);
-    transition: background-color var(--dur-hover) var(--ease);
+    border-radius: var(--radius-none);
+    /* --content-tertiary: 3.4:1 on the box, the minimum for a graphic that shows a choice (WCAG 1.4.11). */
+    background: var(--content-tertiary);
+    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .anchorCell[aria-checked="true"]::before {
-    background: var(--fill-selected);
+    background: var(--fill-active);
   }
   .anchorCell[aria-checked="true"] span {
-    background: var(--fg);
+    background: var(--content-primary);
   }
   /* FigCraft layout_panel.rs: the active cell is a bar that also shows the direction,
      4×12 for a column, 12×4 for a row. */
@@ -646,12 +755,12 @@
   .anchorCell:disabled {
     cursor: not-allowed;
   }
-  .anchor[aria-disabled="true"] {
-    opacity: 0.5;
+  .anchor[aria-disabled="true"] .anchorCell span {
+    background: var(--content-disabled);
   }
   @media (hover: hover) and (pointer: fine) {
     .anchorCell:hover:not(:disabled, [aria-checked="true"]) span {
-      background: var(--fg-muted);
+      background: var(--content-secondary);
     }
   }
 }

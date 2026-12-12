@@ -2,6 +2,7 @@ import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { Select as BaseSelect } from '@base-ui/react/select'
 import { Check, ChevronDown } from 'lucide-react'
 import { Fragment, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import c from './controls.module.css'
 import { cx, Kbd, useReadOnly } from './controls.tsx'
 import s from './select.module.css'
 
@@ -267,7 +268,8 @@ export function MenuButton({
   return (
     <BaseMenu.Root modal={false} disabled={(disabled || readOnly) ?? false}>
       <BaseMenu.Trigger
-        className={className}
+        // A trigger with no styles of its own looks like a Button (it was a bare browser button).
+        className={className ?? c.button}
         aria-label={label}
         data-readonly={readOnly || undefined}
       >

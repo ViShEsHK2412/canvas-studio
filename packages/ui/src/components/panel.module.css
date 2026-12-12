@@ -1,7 +1,7 @@
 @layer components {
   /* ---------- Section (panel folder) ---------- */
   .section + .section {
-    border-top: 1px solid var(--divider);
+    border-top: 1px solid var(--border);
   }
 
   /* Header (spec 17 §A: FigCraft, open-pencil 32px header). The panel keeps an 8px scrollbar lane on
@@ -23,14 +23,14 @@
   .title,
   .toggle,
   .addHeader {
+    font: var(--text-label);
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
     min-width: 0;
     height: 100%;
-    color: var(--fg-2);
-    font-size: var(--text-12);
+    color: var(--content-primary);
     font-weight: 600;
   }
   .title {
@@ -42,10 +42,10 @@
   .addHeader {
     padding: 0;
     border: 0;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
     background: transparent;
     text-align: left;
-    transition: color var(--dur-hover) var(--ease);
+    transition: color var(--dur-micro) var(--ease-out);
   }
   .toggle span,
   .addHeader span {
@@ -54,10 +54,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Always shown, quiet (scootch .sc-fold-icon); brightens with the heading on hover. */
   .toggle svg {
-    color: var(--fg-subtle);
-    /* Shown only when it helps: on hover or keyboard focus, or while the section is closed. */
-    visibility: hidden;
+    color: var(--content-tertiary);
+    transition: color var(--dur-micro) var(--ease-out);
   }
   .toggle[aria-expanded="false"] svg,
   .toggle:focus-visible svg {
@@ -88,16 +88,16 @@
   }
   .emptyRow > button {
     position: relative;
-    z-index: 1;
+    z-index: var(--z-raised);
   }
   .addHeader {
-    color: var(--fg-muted);
+    color: var(--content-secondary);
   }
   .addHeader::after {
     content: "";
     position: absolute;
     inset: 0;
-    border-radius: var(--radius-6);
+    border-radius: var(--radius-none);
   }
   .addHeader:focus-visible {
     outline: none;
@@ -107,7 +107,7 @@
     outline-offset: -2px;
   }
   .addHeader:disabled {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
   }
   /* Same 20px lane and 14px glyph as a small IconButton + in a non-empty header. */
   .addIcon {
@@ -116,19 +116,19 @@
     place-items: center;
     width: 20px;
     height: 20px;
-    color: var(--fg-icon);
+    color: var(--content-tertiary);
     pointer-events: none;
-    transition: color var(--dur-hover) var(--ease);
+    transition: color var(--dur-micro) var(--ease-out);
   }
   .emptyRow:has(.addHeader:disabled) .addIcon {
-    color: var(--fg-faint);
+    color: var(--content-disabled);
   }
   @media (hover: hover) and (pointer: fine) {
     .toggle:hover,
     .toggle:hover svg,
     .addHeader:hover:not(:disabled),
     .emptyRow:has(.addHeader:hover:not(:disabled)) .addIcon {
-      color: var(--fg);
+      color: var(--content-primary);
       visibility: visible;
     }
   }
@@ -149,7 +149,7 @@
     position: fixed;
     left: 50%;
     bottom: 72px;
-    z-index: 50;
+    z-index: var(--z-toast);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -159,20 +159,20 @@
     pointer-events: none;
   }
   .toast {
+    font: var(--text-body);
     position: relative;
     display: flex;
     align-items: flex-start;
     gap: 8px;
     width: 100%;
     padding: 8px 8px 8px 12px;
-    border-radius: var(--radius-8);
-    outline: 1px solid var(--line);
-    color: var(--fg-2);
-    font-size: var(--text-13);
+    border-radius: var(--radius-none);
+    outline: 1px solid var(--ring);
+    color: var(--content-primary);
     pointer-events: auto;
     /* Interruptible (a transition, not keyframes): a replaced toast never restarts a fade. */
     opacity: 1;
-    transition: opacity var(--dur-fade) ease-out;
+    transition: opacity var(--dur-fast) var(--ease-out);
   }
   @starting-style {
     .toast {
@@ -185,8 +185,7 @@
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background: var(--glass);
-    backdrop-filter: var(--glass-filter);
+    background: var(--surface-raised);
   }
   /* A text action that sits on the message's first line (same 24px row as Dismiss). */
   .toastAction {
@@ -194,20 +193,22 @@
     flex: none;
     height: 24px;
     padding: 0 8px;
-    border-radius: var(--radius-inner);
-    color: var(--fg);
+    border-radius: var(--radius-none);
+    color: var(--content-primary);
     font-weight: 500;
     cursor: pointer;
   }
-  .toastAction:hover {
-    background: var(--fill-hover);
+  @media (hover: hover) and (pointer: fine) {
+    .toastAction:hover {
+      background: var(--fill-hover);
+    }
   }
   .toastAction:focus-visible {
     outline: 1px solid var(--focus);
   }
   .toast > svg {
     margin-top: 3px;
-    color: var(--fg);
+    color: var(--content-primary);
   }
   .toast p {
     display: -webkit-box;
@@ -220,7 +221,7 @@
     padding-top: 2px;
   }
   .toast[data-level="error"] p {
-    color: var(--fg);
+    color: var(--content-primary);
     font-weight: 500;
   }
 }
