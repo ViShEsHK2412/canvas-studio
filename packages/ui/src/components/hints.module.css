@@ -1,0 +1,95 @@
+/* CSS hints: the system's menu surface (select.module.css popup) holding code rows. Square, dark,
+   no motion; it appears and goes at once. */
+@layer components {
+  .list {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: var(--z-menu);
+    box-sizing: border-box;
+    min-width: 176px;
+    max-width: 340px;
+    /* Seven 24px rows and the padding: PageDown moves by seven. */
+    max-height: 176px;
+    padding: var(--space-4);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+    border-radius: var(--radius-none);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+    color: var(--content-secondary);
+    font: var(--text-code);
+  }
+  .list[data-inline] {
+    position: absolute;
+  }
+  .option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    height: var(--size-control-s);
+    padding: 0 var(--space-8);
+    border-radius: var(--radius-none);
+    white-space: nowrap;
+    outline: 0;
+    cursor: default;
+    user-select: none;
+  }
+  .option[aria-selected="true"] {
+    background: var(--fill-hover);
+    color: var(--content-primary);
+  }
+  .text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The typed part reads brighter, not highlighted. */
+  .text mark {
+    background: none;
+    color: var(--content-primary);
+  }
+  /* On the highlighted row everything is primary: the typed part keeps an underline instead. */
+  .option[aria-selected="true"] .text mark {
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .tag {
+    margin-left: auto;
+    padding-left: var(--space-8);
+    color: var(--content-tertiary);
+    font: var(--text-xs);
+  }
+  /* A property that can't affect the picked element: the row recedes; the tag's title says why. */
+  .option:has(.tag[data-no-effect]) {
+    color: var(--content-tertiary);
+  }
+  /* Colour values carry their swatch; the ring keeps white and near-black visible on the dark menu. */
+  .swatch {
+    /* ds-allow unknown-token: --swatch is the row's value, set inline by hints.tsx */
+    flex: none;
+    width: 10px;
+    height: 10px;
+    background: var(--swatch);
+    box-shadow: var(--shadow-ring);
+  }
+  /* Not a paintable colour (currentColor, transparent, a var): a struck box. */
+  .swatch[data-none] {
+    background: linear-gradient(
+      to top right,
+      transparent calc(50% - 0.5px),
+      var(--content-tertiary) 50%,
+      transparent calc(50% + 0.5px)
+    );
+  }
+  @media (pointer: coarse) {
+    .option {
+      height: 40px;
+    }
+    .list {
+      max-height: 248px;
+    }
+  }
+}
