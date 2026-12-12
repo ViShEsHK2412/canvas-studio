@@ -1,0 +1,189 @@
+// Runtime stub: injected by the server as the first script of every object page; never on disk.
+// Talks to the canvas app only over a MessagePort it receives from the app's origin.
+// Protocol types: ./index.ts. Keep it small and dependency-free.
+;(() => {
+  const cfg = window.__canvasConfig || {}
+  const APP = cfg.appOrigin
+  let port = null
+  const queue = []
+  const send = (msg) => (port ? port.postMessage(msg) : queue.length < 50 && queue.push(msg))
+
+  // --- errors and console ------------------------------------------------------------------
+  const rel = (url) => {
+    try {
+      const u = new URL(url, location.href)
+      return u.origin === location.origin ? u.pathname.replace(/^\//, '') : url
+    } catch {
+      return url
+    }
+  }
+  addEventListener(
+    'error',
+    (e) => {
+      const t = e.target
+      if (t && t !== window && (t.src || t.href)) {
+        send({
+          type: 'error',
+          kind: 'resource',
+          message: `Failed to load ${t.src || t.href}`,
+          file: rel(t.src || t.href),
+        })
+        return
+      }
+      send({
+        type: 'error',
+        kind: 'error',
+        message: String(e.message || e.error || 'Error'),
+        file: e.filename ? rel(e.filename) : undefined,
+        line: e.lineno,
+        column: e.colno,
+        stack: e.error?.stack ? String(e.error.stack).slice(0, 4000) : undefined,
+      })
+    },
+    true,
+  )
+  addEventListener('unhandledrejection', (e) => {
+    const r = e.reason
+    send({
+      type: 'error',
+      kind: 'rejection',
+      message: String(r?.message || r),
+      stack: r?.stack ? String(r.stack).slice(0, 4000) : undefined,
+    })
+  })
+  let budget = 100
+  setInterval(() => (budget = 100), 1000)
+  for (const level of ['log', 'info', 'warn', 'error']) {
+    const orig = console[level]
+    console[level] = (...args) => {
+      if (budget-- > 0) {
+        let text
+        try {
+          text = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')
+        } catch {
+          text = args.map(String).join(' ')
+        }
+        send({ type: 'console', level, text: text.slice(0, 2000) })
+      }
+      return orig.apply(console, args)
+    }
+  }
+
+  // --- cooperative pause (fallback when the app cannot freeze the frame itself) -------------
+  let paused = false
+  // Callbacks that fired while paused, keyed by function so a ticking interval is held once.
+  const held = new Map()
+  const raf = window.requestAnimationFrame.bind(window)
+  window.requestAnimationFrame = (cb) =>
+    raf((t) => {
+      if (paused) held.set(cb, [])
+      else cb(t)
+    })
+  const wrapTimer =
+    (orig) =>
+    (fn, ms, ...rest) => {
+      if (typeof fn !== 'function') return orig.call(window, fn, ms, ...rest)
+      return orig.call(
+        window,
+        (...a) => {
+          if (paused) held.set(fn, a)
+          else fn(...a)
+        },
+        ms,
+        ...rest,
+      )
+    }
+  window.setTimeout = wrapTimer(window.setTimeout)
+  window.setInterval = wrapTimer(window.setInterval)
+  let pausedAnims = []
+  let pausedMedia = []
+  const pause = () => {
+    if (paused) return
+    paused = true
+    pausedAnims = document.getAnimations().filter((a) => a.playState === 'running')
+    for (const a of pausedAnims) a.pause()
+    pausedMedia = [...document.querySelectorAll('video,audio')].filter((m) => !m.paused)
+    for (const m of pausedMedia) m.pause()
+    send({ type: 'paused' })
+  }
+  const resume = () => {
+    if (!paused) return
+    paused = false
+    for (const a of pausedAnims) a.play()
+    for (const m of pausedMedia) m.play().catch(() => {})
+    pausedAnims = []
+    pausedMedia = []
+    // Run each held callback once, on the next frame (a rAF callback gets the frame time).
+    const run = [...held]
+    held.clear()
+    raf((t) => {
+      for (const [cb, args] of run) cb(...(args.length ? args : [t]))
+    })
+    send({ type: 'resumed' })
+  }
+
+  // --- CSS hot swap ------------------------------------------------------------------------
+  const applyCss = (file, text) => {
+    let style = document.querySelector(`style[data-canvas-file="${CSS.escape(file)}"]`)
+    if (!style) {
+      style = document.createElement('style')
+      style.dataset.canvasFile = file
+      const link = [...document.querySelectorAll('link[rel~="stylesheet"]')].find(
+        (l) => rel(l.href) === file,
+      )
+      if (link) link.replaceWith(style)
+      else document.head.appendChild(style)
+    }
+    style.textContent = text
+    send({ type: 'css-applied', file })
+  }
+
+  // --- input relay -------------------------------------------------------------------------
+  addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      send({
+        type: 'wheel',
+        dx: e.deltaX,
+        dy: e.deltaY,
+        x: e.clientX,
+        y: e.clientY,
+        ctrl: true,
+        mode: e.deltaMode,
+      })
+    },
+    { passive: false, capture: true },
+  )
+  addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape') send({ type: 'escape' })
+    },
+    true,
+  )
+
+  // --- connect -----------------------------------------------------------------------------
+  addEventListener('message', (e) => {
+    if (e.origin !== APP || !e.data || e.data.type !== 'canvas:connect' || !e.ports[0]) return
+    port = e.ports[0]
+    port.onmessage = (m) => {
+      const d = m.data || {}
+      if (d.type === 'css' && typeof d.file === 'string' && typeof d.text === 'string')
+        applyCss(d.file, d.text)
+      else if (d.type === 'pause') pause()
+      else if (d.type === 'resume') resume()
+      else if (d.type === 'reload') location.reload()
+    }
+    for (const msg of queue.splice(0)) port.postMessage(msg)
+    send({ type: 'ready', href: location.href })
+  })
+  window.__canvasStub = {
+    pause,
+    resume,
+    get paused() {
+      return paused
+    },
+  }
+})()
