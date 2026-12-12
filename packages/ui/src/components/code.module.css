@@ -1,0 +1,462 @@
+/* Tag and CSS lines (scootch `.sc-tag`, `.sc-el`, `--sc-text-code`). Square, mono, no motion. */
+@layer components {
+  .tag {
+    font: var(--text-tag);
+    display: inline-block;
+    max-width: 100%;
+    /* Mono caps sit high in the 14px line; 1px off the top centres the ink (2 above, 4 below before). */
+    line-height: 13px;
+    padding: 1px var(--space-4) 0;
+    border-radius: var(--radius-none);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+    font-variant-numeric: tabular-nums;
+  }
+  .blockHead[data-movable] {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+  .blockHead[data-movable]:active {
+    cursor: grabbing;
+  }
+  .tag[data-tone="neutral"] {
+    background: var(--fill-control);
+    color: var(--content-secondary);
+  }
+  .tag[data-tone="accent"] {
+    background: var(--accent-solid);
+    color: var(--content-on-accent);
+  }
+
+  /* ---------- CssRuleBlock: decided on the canvas (rounds 3–9, object 28) ---------- */
+  .block {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: var(--size-block);
+    max-width: 100%;
+    /* A long rule scrolls inside the block instead of running far past the element. */
+    max-height: min(80vh, 720px);
+    background: var(--surface);
+    color: var(--content-primary);
+    box-shadow: var(--shadow-popover);
+  }
+  .blockHead {
+    font: var(--text-tag);
+    height: var(--size-block-head);
+    flex: none;
+    color: var(--content-on-accent);
+    background: var(--accent-solid);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-6);
+    padding: 0 var(--space-12) 0 var(--space-4);
+    font-variant-numeric: tabular-nums;
+  }
+  .blockFile {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  /* The file:line link: plain text in the header until hovered, then underlined (DevTools). */
+  .blockFileLink {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-underline-offset: 0.2em;
+  }
+  .blockFileLink:hover {
+    text-decoration: underline;
+  }
+  .blockFileLink:focus-visible {
+    outline: 1px solid var(--content-on-accent);
+    outline-offset: 1px;
+  }
+  /* The scrub switch: a RulerNeedle at size-icon; pressed is a white square with the icon in accent.
+     24px wide so the square stays whole pixels at 125% and 175%. */
+  .scrubSwitch {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-none);
+    background: none;
+    color: var(--content-on-accent-muted);
+    cursor: pointer;
+  }
+  .scrubSwitch::before {
+    content: "";
+    position: absolute;
+    inset: -3px -8px; /* 40 × 26: the header's full height, 40px wide */
+  }
+  @media (pointer: coarse) {
+    .scrubSwitch::before {
+      inset: -12px -10px; /* 44 × 44 on touch */
+    }
+  }
+  .scrubSwitch[aria-pressed="true"] {
+    background: var(--content-on-accent);
+    color: var(--accent-solid);
+  }
+  .scrubSwitch:focus-visible {
+    outline: 2px solid var(--content-on-accent);
+    outline-offset: 1px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .scrubSwitch[aria-pressed="false"]:hover {
+      color: var(--content-on-accent);
+    }
+  }
+  .blockBody {
+    padding: var(--space-4) 0 var(--space-12);
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .file {
+    font: var(--text-xs);
+    /* Starts on the code column (line numbers 32 + gap 12), like the selectors under it. */
+    padding: var(--space-8) var(--space-12) var(--space-2) calc(var(--space-32) + var(--space-12));
+    color: var(--content-tertiary);
+  }
+  .row,
+  .edit {
+    display: grid;
+    grid-template-columns: var(--space-32) minmax(0, 1fr);
+    column-gap: var(--space-12);
+    padding-inline-end: var(--space-12);
+  }
+  /* Line numbers are read ("line 29"), so they meet 4.5:1: tertiary is 5.2:1 on surface. */
+  .ln,
+  .gutter {
+    font: var(--text-code);
+    text-align: end;
+    color: var(--content-tertiary);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+  .gutter {
+    display: flex;
+    flex-direction: column;
+  }
+  /* A wrapped line keeps its number on its first row; the rest of its rows stay blank. */
+  .gutter > span {
+    height: calc(var(--rows, 1) * var(--size-code-line));
+  }
+  .edit[data-editing] .gutter [data-current] {
+    color: var(--accent);
+  }
+  .code {
+    font: var(--text-code);
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .indent {
+    padding-inline-start: 2ch;
+  }
+  .selector {
+    color: var(--content-primary);
+  }
+  /* The conditions a rule sits in, and a shared rule's reach: context, quieter than the code. */
+  .at {
+    color: var(--content-secondary);
+  }
+  .others {
+    color: var(--content-tertiary);
+    font: var(--text-xs);
+  }
+  /* A quiet text action next to "also styles N others" (DevTools' inline links). */
+  .onlyThis {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--content-secondary);
+    font: var(--text-xs);
+    cursor: pointer;
+    text-underline-offset: 0.2em;
+  }
+  .onlyThis:hover {
+    color: var(--content-primary);
+    text-decoration: underline;
+  }
+  .onlyThis:focus-visible {
+    outline: 1px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .property {
+    color: var(--code-property);
+  }
+  .punctuation {
+    color: var(--code-punctuation);
+  }
+  .value {
+    color: var(--code-value);
+  }
+  /* A colour or font family: a click opens its picker (the scrub numbers' dotted underline). */
+  .pickable {
+    text-decoration: underline dotted var(--content-tertiary);
+    text-underline-offset: 0.2em;
+  }
+  .token {
+    color: var(--code-token);
+  }
+  .row[data-overridden] .code {
+    text-decoration: line-through;
+  }
+  /* Beaten lines stay readable (tertiary, 5.2:1); the strike, not faint text, says they lost. */
+  .row[data-overridden] :is(.property, .value, .token, .punctuation) {
+    color: var(--content-tertiary);
+  }
+  /* The own rule: a textarea over a gutter, and one band behind the caret's row only. */
+  .edit {
+    position: relative;
+  }
+  .band {
+    position: absolute;
+    inset-inline: 0;
+    top: calc(var(--caret) * var(--size-code-line) + var(--band-offset) - 2px);
+    height: calc(var(--caret-rows, 1) * var(--size-code-line) + 4px);
+    background: var(--accent-tint);
+    pointer-events: none;
+    display: none;
+  }
+  .edit[data-editing] .band {
+    display: block;
+  }
+  /* The textarea's text is transparent; this layer under it carries the colours, so a line looks the
+     same typed, read-only or scrubbed. It scrolls sideways with the textarea. */
+  .editText {
+    position: relative;
+    min-width: 0;
+  }
+  .highlight {
+    font: var(--text-code);
+    position: absolute;
+    inset: 0;
+    padding-inline-start: 2ch;
+    overflow: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+    color: var(--code-value);
+  }
+  .input {
+    font: var(--text-code);
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0 0 0 2ch;
+    border: 0;
+    border-radius: var(--radius-none);
+    outline: 0;
+    resize: none;
+    overflow: hidden;
+    background: none;
+    color: transparent;
+    caret-color: var(--accent);
+    /* Long lines wrap (decided on the canvas): the highlight layer wraps the same way, and the gutter
+       and caret band follow its measured rows. */
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    position: relative;
+  }
+  /* iOS zooms into a focused field under 16px. Rows keep the 18px step, so the code stays aligned. */
+  @media (pointer: coarse) {
+    .input,
+    .highlight,
+    .ln,
+    .gutter,
+    .code {
+      font-size: 16px;
+    }
+  }
+
+  /* ---------- Scrub numbers: the own rule's numbers as sliders (plan 11) ---------- */
+  /* At least one code line; a long line wraps to more rows, as it does in code mode, so switching
+     modes moves nothing. */
+  .scrubRow {
+    position: relative;
+    grid-template-rows: minmax(var(--size-code-line), auto);
+  }
+  /* The ruler lies over the code column; the number under it stays put and keeps focus. */
+  .scrubRow > .ruler {
+    position: absolute;
+    inset-block: 0;
+    left: calc(var(--space-32) + var(--space-12));
+    right: var(--space-12);
+  }
+  .scrubNumber {
+    position: relative;
+    display: inline-block; /* touch-action is ignored on inline boxes */
+    padding: 0 2px;
+    margin: 0 -2px;
+    color: var(--code-value);
+    text-decoration: underline dotted var(--content-tertiary);
+    text-underline-offset: 0.2em;
+    cursor: ew-resize;
+    touch-action: pan-y;
+    user-select: none;
+    outline: 0;
+    font-variant-numeric: tabular-nums;
+  }
+  /* Taller than the glyphs (the full 18px line) without reaching into the next number. */
+  .scrubNumber::before {
+    content: "";
+    position: absolute;
+    inset: -2px -3px;
+  }
+  .scrubNumber:focus-visible {
+    background: var(--fill-control);
+    outline: 1px solid var(--focus);
+    outline-offset: 0;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .scrubNumber:hover {
+      background: var(--fill-control);
+    }
+  }
+
+  /* ---------- InlineRuler: decided on the canvas as "57 Tidy" ---------- */
+  .ruler {
+    position: relative;
+    height: var(--size-code-line);
+    overflow: hidden;
+    pointer-events: none;
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-ring);
+  }
+  /* Tape and shading fade out under the label (a mask, so it works over the shaded part too). */
+  .rulerScale {
+    position: absolute;
+    inset: 0;
+    mask-image: linear-gradient(
+      to right,
+      transparent var(--name-w),
+      #000 calc(var(--name-w) + var(--space-16))
+    );
+  }
+  .rulerTape {
+    position: absolute;
+    inset: 0;
+    background-repeat: repeat-x;
+    background-image:
+      linear-gradient(to right, var(--content-tertiary) 0 1px, transparent 1px),
+      linear-gradient(to right, var(--content-primary) 0 1px, transparent 1px);
+    background-size:
+      var(--px) 4px,
+      calc(var(--px) * 10) 8px;
+    background-position:
+      var(--z) 100%,
+      var(--z) 100%;
+  }
+  .rulerOut {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--shade);
+  }
+  /* Starts where the property it replaces starts (2ch into the code column). */
+  .rulerName {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    padding: 0 var(--space-4) 0 2ch;
+    font: var(--text-code);
+    color: var(--code-property);
+    white-space: nowrap;
+  }
+  .rulerValue {
+    position: absolute;
+    top: 0;
+    z-index: 1;
+    padding: 0 var(--space-4);
+    font: var(--text-tag);
+    line-height: 12px;
+    color: var(--content-on-accent);
+    background: var(--accent-solid);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .rulerNeedle {
+    position: absolute;
+    top: 12px;
+    bottom: 0;
+    width: 2px;
+    background: var(--accent-solid);
+  }
+
+  /* The picker open on a value: 8px beside the block, level with its top. */
+  .picker {
+    position: absolute;
+    top: 0;
+    left: calc(100% + var(--space-8));
+    z-index: 2;
+    /* Its own surface: it can land over the object or other canvas content. */
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+  }
+  .picker[data-side="left"] {
+    left: auto;
+    right: calc(100% + var(--space-8));
+  }
+  .picker[data-side="below"] {
+    left: 0;
+  }
+  /* A state rule (:hover, :active) is context, not editable: its names and braces go quiet, and a
+     blank row sets it apart from the element's own rule. */
+  /* Another rule you can edit: a click (or Enter) moves the editor to it. */
+  .rule[data-switchable] {
+    cursor: text;
+  }
+  .rule[data-switchable]:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .rule[data-state] {
+    padding-top: var(--size-code-line);
+  }
+  .rule[data-state] :is(.property, .punctuation, .selector) {
+    color: var(--content-tertiary);
+  }
+
+  /* ---------- Funnel: dotted element-to-block join ---------- */
+  /* Over the block: the block's edge dots sit on its own edge, flush with the blue header. */
+  .funnel {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .funnelFill {
+    fill: var(--accent-tint);
+    stroke: none;
+  }
+  .funnelPin {
+    fill: var(--accent);
+  }
+  .funnelLine {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 1.5;
+    stroke-dasharray: 2 4;
+  }
+}
