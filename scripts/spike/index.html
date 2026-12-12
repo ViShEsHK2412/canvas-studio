@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Runtime spike</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1e1e; font: 12px/1.4 system-ui, sans-serif; color: #ddd; }
+  #stage { position: fixed; inset: 0; overflow: hidden; touch-action: none; }
+  #world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+  .obj { position: absolute; background: #2a2a2a; outline: 1px solid #3a3a3a; }
+  .obj iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; pointer-events: none; }
+  .obj .label { position: absolute; left: 0; top: -28px; font-size: 18px; color: #888; white-space: nowrap; }
+  .obj.parked iframe { display: none; }
+  #world.moving iframe { visibility: hidden; }
+  .obj.parked-cv iframe { content-visibility: hidden; }
+  .round { position: absolute; font-size: 40px; color: #bbb; white-space: nowrap; }
+  #hud { position: fixed; left: 8px; bottom: 8px; background: #000a; padding: 6px 8px; border-radius: 6px; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="world"></div></div>
+<div id="hud"></div>
+<script type="module" src="spike.js"></script>
+</body>
+</html>
