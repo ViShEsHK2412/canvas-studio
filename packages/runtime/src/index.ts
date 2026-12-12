@@ -39,9 +39,10 @@ export type FromObject =
       facts: ElementFacts
       /**
        * Selectors for a new rule: `add` (DevTools' "New style rule": id, else tag.classes) and
-       * `only` (matches this element alone, specific enough to beat the rules on it now).
+       * `only` (matches this element alone, specific enough to beat the rules on it now; `onlyIn[state]` is the same for a
+       * state rule, e.g. `#email:hover` when the shared rule edited was `input:hover`).
        */
-      selectors: { add: string; only: string }
+      selectors: { add: string; only: string; onlyIn: Record<string, string> }
     }
   | { type: 'boxes'; picked: Box }
   | { type: 'lost' }

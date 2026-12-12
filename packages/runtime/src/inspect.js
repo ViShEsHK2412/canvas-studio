@@ -104,6 +104,32 @@
     return steps.join(' > ')
   }
 
+  /**
+   * The shortest unique selector built from the element up: each step is the id, else the classes
+   * (the tag when there are none), with :nth-of-type when a sibling shares it; steps joined by " > ",
+   * stopping as soon as the selector finds only this element (".field:nth-of-type(1)" before
+   * "fieldset:nth-of-type(1) > .field:nth-of-type(1)", never the whole path from body).
+   */
+  function shortPath(el, unique) {
+    const steps = []
+    for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
+      if (n.id) steps.unshift(`#${CSS.escape(n.id)}`)
+      else {
+        const tag = n.tagName.toLowerCase()
+        const cls = [...n.classList].map((c) => `.${CSS.escape(c)}`).join('')
+        const same = n.parentElement
+          ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName)
+          : []
+        const nth = same.length > 1 ? `:nth-of-type(${same.indexOf(n) + 1})` : ''
+        steps.unshift(`${cls || tag}${nth}`)
+      }
+      const sel = steps.join(' > ')
+      if (unique(sel)) return sel
+      if (n.id) break
+    }
+    return pathOf(el)
+  }
+
   const box = (el) => {
     const r = el.getBoundingClientRect()
     return { x: r.left, y: r.top, width: r.width, height: r.height }
@@ -317,8 +343,9 @@
               )
                 continue
               const states = [...new Set((part.match(STATE_RE) || []).map((s) => s.slice(1)))]
-              const plain =
-                part.replace(STATE_RE, '').replace(/(^|[\s>+~])(?=[\s>+~]|$)/g, '$1*') || '*'
+              // The selector with its states made always-true: :is(*) keeps the structure, so
+              // "a :hover" still means a descendant of a and "body > form" is left as it is.
+              const plain = part.replace(STATE_RE, ':is(*)')
               if (!safeMatches(el, plain)) continue
               const spec = specificity(part)
               if (!best || cmp(spec, best.spec) > 0) best = { part, spec, states, plain }
@@ -429,22 +456,32 @@
           ? `#${CSS.escape(parent.id)}`
           : `${parent.tagName.toLowerCase()}${[...parent.classList].map((c) => `.${CSS.escape(c)}`).join('')}`
         : null
-    let only =
+    const base =
       [add, `${tag}${id}${classes.join('')}`, parentSel && `${parentSel} > ${add}`].find(
         (s) => s && unique(s),
-      ) ?? pathOf(el)
-    const need = rules
-      .filter((r) => r.layer === null && !r.state)
-      .reduce((m, r) => (cmp(r.specificity, m) > 0 ? r.specificity : m), [0, 0, 0])
-    // Raise it until it ties or beats the strongest rule; a tie wins because the new rule comes last.
-    // Repeating the id or a class raises it (#a#a, .b.b); with neither, :root in front (:root:root a).
-    const base = only
-    for (let i = 1; i <= 6 && cmp(specificity(only), need) < 0; i++) {
-      if (need[0] > specificity(only)[0] && id) only = `${only}${id}`
-      else if (classes[0]) only = `${only}${classes[0]}`
-      else only = `${':root'.repeat(i)} ${base}`
+      ) ?? shortPath(el, unique)
+    // Raise `base` + `state` until it ties or beats every unlayered rule it competes with; a tie wins
+    // because the new rule comes last. Repeating the id or a class raises it (#a#a:hover, .b.b); with
+    // neither, :root in front (:root:root a). The plain rule competes with plain rules only (state
+    // rules must keep winning on hover); a :hover rule competes with plain and :hover rules.
+    const raise = (state) => {
+      const need = rules
+        .filter((r) => r.layer === null && (!r.state || r.state === state))
+        .reduce((m, r) => (cmp(r.specificity, m) > 0 ? r.specificity : m), [0, 0, 0])
+      const tail = state ? `:${state}` : ''
+      let sel = `${base}${tail}`
+      let head = base
+      for (let i = 1; i <= 6 && cmp(specificity(sel), need) < 0; i++) {
+        if (need[0] > specificity(sel)[0] && id) head = `${head}${id}`
+        else if (classes[0]) head = `${head}${classes[0]}`
+        else head = `${':root'.repeat(i)} ${base}`
+        sel = `${head}${tail}`
+      }
+      return sel
     }
-    return { add, only }
+    const onlyIn = {}
+    for (const r of rules) if (r.state && !(r.state in onlyIn)) onlyIn[r.state] = raise(r.state)
+    return { add, only: raise(null), onlyIn }
   }
 
   function pickEl(el) {
