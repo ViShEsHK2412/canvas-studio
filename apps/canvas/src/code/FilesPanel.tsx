@@ -98,8 +98,13 @@ export function FilesPanel({
   const [parseNote, setParseNote] = useState<Record<string, string>>({})
   const [runtime, setRuntime] = useState<Record<string, Problem[]>>({})
   const [mod, setMod] = useState<EditorModule | null>(null)
-  const [guard, setGuard] = useState<{ next: string } | null>(null)
+  /** Unsaved text stands in the way: `next` is the object to switch to, or null to close the panel. */
+  const [guard, setGuard] = useState<{ next: string | null } | null>(null)
+  /** A save that failed for a reason other than a conflict (offline, server error), per file. */
+  const [saveError, setSaveError] = useState<Record<string, string>>({})
   const [loadError, setLoadError] = useState<string | null>(null)
+  /** The open object went to the trash: offer it back. */
+  const [deleted, setDeleted] = useState<string | null>(null)
 
   const hostRef = useRef<HTMLDivElement>(null)
   const compareRef = useRef<HTMLDivElement>(null)
@@ -127,16 +132,22 @@ export function FilesPanel({
         ...ORDER.filter((f) => f in loaded.server),
         ...Object.keys(loaded.server)
           .filter((f) => !ORDER.includes(f))
-          .sort(),
+          .sort((a, b) => a.localeCompare(b)),
       ]
     : []
 
   // --- loading -------------------------------------------------------------------------------
 
+  const wanted = useRef<string | null>(null)
   const load = useCallback(async (id: string) => {
+    wanted.current = id
     setLoadError(null)
+    setDeleted(null)
     try {
       const o = await api.object(id)
+      // Selection moved on while this was in flight: a newer load owns the panel.
+      if (wanted.current !== id) return
+      setSaveError({})
       setLoaded({ id, revision: o.manifest.revision, server: o.files, assets: o.assets })
       setMine({})
       setConflict(null)
@@ -150,7 +161,7 @@ export function FilesPanel({
       )
     } catch (e) {
       setLoaded(null)
-      setLoadError((e as Error).message)
+      setLoadError(`Couldn't read the files: ${(e as Error).message.replace(/\.$/, '')}.`)
     }
   }, [])
 
@@ -200,10 +211,13 @@ export function FilesPanel({
           setMine((cur) => (cur[file] === text ? without(cur, file) : cur))
           // A reload follows an HTML/JS save: the old runtime errors no longer describe it.
           if (!file.endsWith('.css')) setRuntime({})
+          setSaveError((cur) => (file in cur ? without(cur, file) : cur))
         } catch (e) {
-          if (e instanceof ApiError && e.code === 'conflict') {
-            const d = e.detail as { revision: number; files: Record<string, string> } | undefined
-            if (!d) return
+          const d =
+            e instanceof ApiError && e.code === 'conflict'
+              ? (e.detail as { revision: number; files: Record<string, string> } | undefined)
+              : undefined
+          if (d) {
             // They changed other files only: ours still applies on top of theirs.
             if (d.files[file] === l.server[file]) {
               const next = { ...l, revision: d.revision, server: { ...d.files } }
@@ -217,12 +231,13 @@ export function FilesPanel({
             setConflict({ files: [file], by: 'external', revision: d.revision, theirs: d.files })
             return
           }
-          notify('error', `Couldn't save ${file}: ${(e as Error).message}`)
+          // Stays dirty and marked until a save works; retried on the next edit or Try again.
+          setSaveError((cur) => ({ ...cur, [file]: (e as Error).message }))
         }
       })
       return queue.current
     },
-    [notify, parseProblem],
+    [parseProblem],
   )
 
   const onText = useCallback(
@@ -265,6 +280,15 @@ export function FilesPanel({
     await queue.current
     return Object.keys(live.current.mine).length === 0
   }, [save])
+
+  /** Closing destroys the editors, so unsaved text must be saved or knowingly discarded first. */
+  const closePanel = useCallback(async () => {
+    if (Object.keys(live.current.mine).length && !(await flushAll())) {
+      setGuard({ next: null })
+      return
+    }
+    setOpen(false)
+  }, [flushAll])
 
   // --- following the selection ----------------------------------------------------------------
 
@@ -434,8 +458,7 @@ export function FilesPanel({
       },
       toggle(id) {
         if (live.current.open) {
-          void flushAll()
-          setOpen(false)
+          void closePanel()
           return
         }
         if (!id) {
@@ -452,6 +475,7 @@ export function FilesPanel({
           setLoaded(null)
           setMine({})
           setConflict(null)
+          setDeleted(l.id)
           setLoadError('This object was deleted.')
           return
         }
@@ -488,26 +512,33 @@ export function FilesPanel({
         })
       },
     }),
-    [flushAll, notify, switchTo],
+    [closePanel, notify, switchTo],
   )
 
   // Ctrl+Shift+E closes it from inside the editor too (the app's listener skips .cm-editor).
   if (!open) return null
 
-  const name = loaded ? (engine()?.nameOf(loaded.id) ?? loaded.id) : 'Files'
-  const tabs: FileTab[] = [
-    ...files.map((f) => ({
-      id: f,
-      label: f,
-      dirty: mine[f] !== undefined && mine[f] !== loaded?.server[f],
-      problem: parseNote[f]
-        ? `${f} ${parseNote[f]}: not saved`
-        : runtime[f]?.length
-          ? `${runtime[f]?.length} runtime error${runtime[f]?.length === 1 ? '' : 's'}`
-          : null,
-    })),
-    { id: ASSETS, label: 'assets' },
-  ]
+  // The object's name even before its files arrive (reading, failed, deleted).
+  const shownId = loaded?.id ?? deleted ?? target
+  const name = shownId ? (engine()?.nameOf(shownId) ?? shownId) : 'Files'
+  // No tabs until the files are in: an "assets" tab alone over an error reads as an empty object.
+  const tabs: FileTab[] = !loaded
+    ? []
+    : [
+        ...files.map((f) => ({
+          id: f,
+          label: f,
+          dirty: mine[f] !== undefined && mine[f] !== loaded?.server[f],
+          problem: parseNote[f]
+            ? `${f} ${parseNote[f]}: not saved`
+            : saveError[f]
+              ? `${f} isn't saved: ${saveError[f]}`
+              : runtime[f]?.length
+                ? `${runtime[f]?.length} runtime error${runtime[f]?.length === 1 ? '' : 's'}`
+                : null,
+        })),
+        { id: ASSETS, label: 'assets' },
+      ]
   const note = parseNote[tab]
   const banner = conflict ? (
     <FileBanner
@@ -536,6 +567,20 @@ export function FilesPanel({
     <FileBanner tone="error">
       {tab} {note}, so it isn't saved. The object keeps the last good version until you fix it.
     </FileBanner>
+  ) : Object.keys(saveError).length ? (
+    <FileBanner
+      tone="error"
+      actions={
+        <Button variant="secondary" onClick={() => void flushAll()}>
+          Try again
+        </Button>
+      }
+    >
+      {Object.entries(saveError)
+        .map(([f, m]) => `${f} isn't saved: ${m.replace(/\.$/, '')}`)
+        .join('. ')}
+      .
+    </FileBanner>
   ) : null
 
   return (
@@ -552,16 +597,33 @@ export function FilesPanel({
         tabs={tabs}
         tab={tab}
         onTabChange={setTab}
-        onClose={() => {
-          void flushAll()
-          setOpen(false)
-        }}
+        onClose={() => void closePanel()}
         banner={banner}
       >
         {loadError ? (
-          <p className={s.note} role="status">
-            {loadError}
-          </p>
+          <div className={s.note} role="alert">
+            <p>{loadError}</p>
+            {deleted ? (
+              <Button
+                variant="secondary"
+                onClick={() =>
+                  void api
+                    .restoreObjects([deleted])
+                    .then(() => {
+                      setDeleted(null)
+                      return load(deleted)
+                    })
+                    .catch((e) => setLoadError(`Couldn't restore it: ${(e as Error).message}`))
+                }
+              >
+                Restore object
+              </Button>
+            ) : target ? (
+              <Button variant="secondary" onClick={() => void load(target)}>
+                Try again
+              </Button>
+            ) : null}
+          </div>
         ) : !loaded || !mod ? (
           <p className={s.note} role="status">
             {loaded ? 'Loading the editor…' : 'Reading the files…'}
@@ -580,10 +642,14 @@ export function FilesPanel({
         open={!!guard}
         onClose={() => setGuard(null)}
         title="Unsaved changes"
-        description={`${Object.keys(mine).join(', ')} can't be saved yet: ${
-          Object.entries(parseNote)
-            .map(([f, n]) => `${f} ${n}`)
-            .join('; ') || 'someone else changed it'
+        description={`${
+          [
+            ...Object.entries(parseNote).map(([f, n]) => `${f} ${n}`),
+            ...Object.entries(saveError).map(
+              ([f, m]) => `${f} isn't saved: ${m.replace(/\.$/, '')}`,
+            ),
+            ...(conflict ? [`${byWho(conflict.by)} changed ${conflict.files.join(', ')}`] : []),
+          ].join('; ') || `${Object.keys(mine).join(', ')} can't be saved yet`
         }.`}
         actions={
           <>
@@ -600,9 +666,10 @@ export function FilesPanel({
                 setConflict(null)
                 live.current.conflict = null
                 if (next) void load(next)
+                else setOpen(false)
               }}
             >
-              Discard and switch
+              {guard?.next ? 'Discard and switch' : 'Discard and close'}
             </Button>
           </>
         }

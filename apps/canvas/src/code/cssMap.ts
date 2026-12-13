@@ -159,7 +159,12 @@ function htmlStyleRules(html: string): SourceRule[] {
     const at = (m.index ?? 0) + m[0].indexOf('>') + 1
     const lineOffset = html.slice(0, at).split('\n').length - 1
     for (const r of parseRules(m[1] ?? '') ?? [])
-      out.push({ ...r, index: out.length, line: r.line + lineOffset })
+      out.push({
+        ...r,
+        index: out.length,
+        line: r.line + lineOffset,
+        decls: r.decls.map((d) => ({ ...d, line: d.line + lineOffset })),
+      })
   }
   return out
 }
@@ -206,6 +211,7 @@ export function blockRules(
       ? source.decls.map((d) => ({
           property: d.property,
           value: d.important ? `${d.value} !important` : d.value,
+          line: d.line,
         }))
       : []
     rules.push({

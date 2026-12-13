@@ -147,6 +147,9 @@ export function Components() {
             <Button variant="secondary">Only this one</Button>
             <Button variant="ghost">100%</Button>
             <Button disabled>Add rule</Button>
+            <Button variant="accent">
+              Send to Claude <Kbd>Ctrl ↵</Kbd>
+            </Button>
           </div>
         </Cell>
         <Cell name="IconButton · default / small / unavailable / disabled">

@@ -30,9 +30,21 @@
     touch-action: none;
     outline: none;
   }
-  .divider:hover,
   .divider:focus-visible {
     background: linear-gradient(var(--accent), var(--accent)) center / 2px 100% no-repeat;
+  }
+  /* Only real hover lights the line, and only after the pointer rests (VS Code's sash delay), so
+     crossing the strip on the way to the panel doesn't flash it. */
+  @media (hover: hover) and (pointer: fine) {
+    .divider:hover {
+      background: linear-gradient(var(--accent), var(--accent)) center / 2px 100% no-repeat;
+      animation: sash-delay 300ms step-end;
+    }
+  }
+  @keyframes sash-delay {
+    from {
+      background: none;
+    }
   }
 
   .head {
@@ -58,7 +70,9 @@
     display: flex;
     flex: none;
     overflow-x: auto;
-    scrollbar-width: none;
+    /* A thin bar is the cue that more tabs sit past the edge. */
+    scrollbar-width: thin;
+    scrollbar-color: var(--fill-active) transparent;
     border-bottom: 1px solid var(--border);
   }
   .tab {
@@ -76,16 +90,18 @@
     cursor: pointer;
     transition: color var(--dur-micro) var(--ease-out);
   }
-  .tab:hover {
-    color: var(--content-primary);
+  @media (hover: hover) and (pointer: fine) {
+    .tab:hover {
+      color: var(--content-primary);
+    }
   }
   .tab[aria-selected="true"] {
     color: var(--content-primary);
     box-shadow: inset 0 -2px 0 var(--accent);
   }
   .tab:focus-visible {
-    outline: 1px solid var(--focus);
-    outline-offset: -1px;
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
   .dirty,
   .problem {
@@ -94,8 +110,9 @@
     border-radius: var(--radius-none);
     flex: none;
   }
+  /* Unsaved is a hollow square, a problem a filled red one: told apart by shape, not colour alone. */
   .dirty {
-    background: var(--content-secondary);
+    box-shadow: inset 0 0 0 1px var(--content-secondary);
   }
   .problem {
     background: var(--danger);
@@ -110,6 +127,21 @@
     border-bottom: 1px solid var(--border);
     font: var(--text-label);
     flex: none;
+    /* Grows open when it arrives (rare: a conflict, a problem), so the editor under it slides down
+       instead of jumping. Its buttons' focus rings sit inside the padding, so the clip never cuts them. */
+    overflow: clip;
+    /* A flex item's automatic minimum is its content: without this it can't start from 0. */
+    min-block-size: 0;
+    interpolate-size: allow-keywords;
+    transition-property: block-size, padding-block;
+    transition-duration: var(--dur-fast);
+    transition-timing-function: var(--ease-out);
+  }
+  @starting-style {
+    .banner {
+      block-size: 0;
+      padding-block: 0;
+    }
   }
   .banner[data-tone="warning"] {
     box-shadow: inset 2px 0 0 var(--warning);
@@ -117,8 +149,10 @@
   .banner[data-tone="error"] {
     box-shadow: inset 2px 0 0 var(--danger);
   }
+  /* Room for about 20em of text beside the buttons; with less, the buttons drop to their own row
+     instead of squeezing the text into a column. */
   .bannerText {
-    flex: 1 1 12em;
+    flex: 1 1 20em;
     min-width: 0;
     overflow-wrap: anywhere;
   }
@@ -144,8 +178,11 @@
     height: 100%;
     box-sizing: border-box;
   }
+  /* A long path wraps with a hanging indent, so its second line can't pass for the next file. */
   .list li {
     overflow-wrap: anywhere;
+    padding-inline-start: 2ch;
+    text-indent: -2ch;
   }
   .empty {
     margin: 0;

@@ -43,7 +43,8 @@
     color: var(--content-primary);
   }
   .input::placeholder {
-    color: var(--content-tertiary);
+    /* On a fill, tertiary falls under 4.5:1; secondary holds (as the field's placeholder does). */
+    color: var(--content-secondary);
   }
 
   /* Rows run edge to edge of the panel, as the hint list. */

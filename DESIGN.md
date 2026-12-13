@@ -110,6 +110,8 @@ motion:
   dur-micro: 120ms
   dur-fast: 160ms
   ease-out: "cubic-bezier(0.22, 1, 0.36, 1)"
+  dur-move: 240ms
+  ease-move: "cubic-bezier(0.77, 0, 0.175, 1)"
 layers:
   z-raised: 1
   z-toolbar: 10
@@ -164,8 +166,10 @@ for (Use); an Avoid line names the mistake and what to use instead.
 - **focus**: Keyboard focus outline, 2px (7.6:1 on surface).
   - Use: `:focus-visible` on every control.
 - **accent**: Selection only (6.3:1 on surface).
-  - Use: the picked element's outline, selection ring, active marker, the caret.
-  - Avoid: fills under white text (3.0:1). Use `accent-solid`.
+  - Use: the picked element's outline, selection ring, active marker, the caret, comment outlines
+    and number chips, and the one `Button variant="accent"` (Send to Claude).
+  - Avoid: any other fill under white text (3.0:1). Use `accent-solid`. Send to Claude is the
+    user's deliberate exception (comments variant 10, 2026-12-13).
 - **accent-faint**: Hover outline while picking.
   - Use: the element under the pointer before it is picked.
 - **accent-tint**: A 10% blue wash.
@@ -229,8 +233,11 @@ Separators inside a surface use `border`. No glass, no blur.
 ## Motion
 
 Minimal. Hover and colour changes fade over `dur-micro`; a popup or the picker outline fades in over
-`dur-fast`; state changes (pressed, selected, checked) are instant. Everything uses `ease-out`.
-Under `prefers-reduced-motion` both durations are 0.
+`dur-fast`; state changes (pressed, selected, checked) are instant. Everything uses `ease-out`,
+except something already on screen that travels to a new place (objects re-flowed or arranged by
+Claude, toasts making room for each other): it moves over `dur-move` on `ease-move`, so the eye can
+follow it. Nothing started from the keyboard animates. Under `prefers-reduced-motion` all three
+durations are 0.
 
 ## Components
 

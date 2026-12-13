@@ -179,6 +179,11 @@
       opacity: 0;
     }
   }
+  .toast[data-leaving] {
+    opacity: 0;
+    pointer-events: none;
+    transition-duration: var(--dur-micro);
+  }
   .toast::before {
     content: "";
     position: absolute;

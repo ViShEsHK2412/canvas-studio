@@ -9,6 +9,11 @@ export const buttonMeta = {
       instead: '<IconButton label="…">',
     },
     {
+      when: 'variant="accent" for anything but handing the comment batch to Claude',
+      why: 'Blue means selection and "this goes to Claude"; a second blue action makes neither readable.',
+      instead: '<Button variant="primary">',
+    },
+    {
       when: 'Choosing one value out of 2–4 options',
       why: 'A row of Buttons does not say which one is selected.',
       instead: '<Segmented>',

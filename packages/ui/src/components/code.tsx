@@ -1,3 +1,4 @@
+import { X } from 'lucide-react'
 import {
   type ComponentPropsWithoutRef,
   type ReactNode,
@@ -65,13 +66,15 @@ export interface CssDeclaration {
   value: string
   /** Replaced by a later rule: struck through. */
   overridden?: boolean
+  /** Its line in the file, when known: a rule written on one line keeps one number. */
+  line?: number
 }
 
 export interface CssRule {
   selector: string
   /** File the rule lives in, e.g. "styles.css". */
   file: string
-  /** Line of the selector; declarations follow on the next lines. */
+  /** Line of the selector; declarations follow on the next lines. 0 = no line (style="", unparsed). */
   line: number
   declarations: readonly CssDeclaration[]
   /**
@@ -199,6 +202,7 @@ export function CssRuleBlock({
   editIndex,
   onEditRule,
   onOpenFile,
+  onClose,
   onOnlyThis,
   className,
   ref,
@@ -239,6 +243,8 @@ export function CssRuleBlock({
   onEditRule?: (index: number) => void
   /** The header's file:line becomes a link that opens the whole file there (DevTools' source link). */
   onOpenFile?: (file: string, line: number) => void
+  /** Adds a close button at the right of the header (the block also closes on Esc). */
+  onClose?: () => void
   /** The edited rule styles other elements too: offer a new rule for this element alone. */
   onOnlyThis?: () => void
   ref?: Ref<HTMLElement>
@@ -505,6 +511,29 @@ export function CssRuleBlock({
   const shift = lines.length - own.declarations.length
   const lineOf = (r: CssRule) =>
     r.file === own.file && r.line > own.line ? r.line + shift : r.line
+  // Gutter numbers are the file's lines: from each declaration's own line when known, so a one-line
+  // rule never shows invented 2, 3, 4. No line (style="", a sheet that doesn't parse): no numbers.
+  const declLine = (r: CssRule, at: number, i: number) => {
+    if (r.line <= 0) return ''
+    const d = r.declarations[i]
+    return d?.line ? d.line + at - r.line : at + 1 + i
+  }
+  const braceLine = (r: CssRule, at: number, count: number, edited: boolean) => {
+    if (r.line <= 0) return ''
+    const last = r.declarations.at(-1)?.line
+    if (edited || !last) return at + 1 + count
+    return (last === r.line ? last : last + 1) + at - r.line
+  }
+  const where = own.line > 0 ? `:${own.line}` : ''
+  const slash = own.file.lastIndexOf('/') + 1
+  // Long paths give way from the middle: the folder first, then the name; the line always shows.
+  const fileLabel = (
+    <>
+      {slash ? <span className={s.blockDir}>{own.file.slice(0, slash)}</span> : null}
+      <span className={s.blockBase}>{own.file.slice(slash)}</span>
+      {where ? <span className={s.blockLine}>{where}</span> : null}
+    </>
+  )
 
   return (
     <section
@@ -556,16 +585,27 @@ export function CssRuleBlock({
           <button
             type="button"
             className={`${s.blockFile} ${s.blockFileLink}`}
-            title={`Open ${own.file} at line ${own.line} (Ctrl+Shift+E)`}
-            onClick={() => onOpenFile(own.file, own.line)}
+            title={`Open ${own.file}${own.line > 0 ? ` at line ${own.line}` : ''} (Ctrl+Shift+E)`}
+            onClick={() => onOpenFile(own.file, Math.max(1, own.line))}
           >
-            {own.file}:{own.line}
+            {fileLabel}
           </button>
         ) : (
-          <span className={s.blockFile}>
-            {own.file}:{own.line}
+          <span className={s.blockFile} title={`${own.file}${where}`}>
+            {fileLabel}
           </span>
         )}
+        {onClose ? (
+          <button
+            type="button"
+            className={s.blockClose}
+            aria-label="Close"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <X size={14} aria-hidden />
+          </button>
+        ) : null}
       </header>
       <div className={s.blockBody}>
         {rules.map((r, index) => {
@@ -601,7 +641,7 @@ export function CssRuleBlock({
             >
               {showFile ? <div className={s.file}>{r.file}</div> : null}
               <div className={s.row}>
-                <span className={s.ln}>{at}</span>
+                <span className={s.ln}>{at > 0 ? at : ''}</span>
                 <code className={s.code}>
                   {r.at?.length ? <span className={s.at}>{r.at.join(' ')} </span> : null}
                   <span className={s.selector}>{r.selector}</span>
@@ -609,7 +649,7 @@ export function CssRuleBlock({
                   {r.others ? (
                     <span className={s.others}>
                       {' '}
-                      also styles {r.others} {r.others === 1 ? 'other' : 'others'}
+                      also styles {r.others.toLocaleString()} {r.others === 1 ? 'other' : 'others'}
                     </span>
                   ) : null}
                 </code>
@@ -619,7 +659,13 @@ export function CssRuleBlock({
                   <ScrubLine
                     // biome-ignore lint/suspicious/noArrayIndexKey: a line's position is its identity while scrubbing
                     key={i}
-                    n={r.line + 1 + i}
+                    n={
+                      lines.length === r.declarations.length
+                        ? Number(declLine(r, at, i)) || 0
+                        : r.line > 0
+                          ? at + 1 + i
+                          : 0
+                    }
                     line={l}
                     ranges={ranges.current}
                     id={i}
@@ -656,7 +702,7 @@ export function CssRuleBlock({
                         data-current={i === caret || undefined}
                         style={{ '--rows': rows[i] ?? 1 } as React.CSSProperties}
                       >
-                        {r.line + 1 + i}
+                        {lines.length === r.declarations.length ? declLine(r, at, i) : at + 1 + i}
                       </span>
                     ))}
                   </span>
@@ -743,7 +789,7 @@ export function CssRuleBlock({
                     className={s.row}
                     data-overridden={d.overridden || undefined}
                   >
-                    <span className={s.ln}>{at + 1 + i}</span>
+                    <span className={s.ln}>{declLine(r, at, i)}</span>
                     <code className={`${s.code} ${s.indent}`}>
                       <span className={s.property}>{d.property}</span>
                       <span className={s.punctuation}>: </span>
@@ -755,7 +801,9 @@ export function CssRuleBlock({
                 ))
               )}
               <div className={s.row}>
-                <span className={s.ln}>{at + 1 + count}</span>
+                <span className={s.ln}>
+                  {braceLine(r, at, count, mine && lines.length !== r.declarations.length)}
+                </span>
                 <code className={s.code}>
                   <span className={s.punctuation}>{'}'}</span>
                 </code>
@@ -847,7 +895,7 @@ function ScrubLine({
   if (!d) {
     return (
       <div className={`${s.row} ${s.scrubRow}`}>
-        <span className={s.ln}>{n}</span>
+        <span className={s.ln}>{n > 0 ? n : ''}</span>
         <code className={`${s.code} ${s.indent}`}>{line}</code>
       </div>
     )

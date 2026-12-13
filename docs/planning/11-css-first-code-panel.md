@@ -215,4 +215,4 @@ Each step ends with tests passing, typecheck and lint clean.
 
 ## 9. Not in Phase 4
 
-No property controls beyond number scrubbing (no colour pickers or drag handles on the canvas); no forced `:hover` through the Chrome protocol; no Tailwind class editing; no format-on-save; no version history (Phase 6).
+No property controls beyond number scrubbing (no colour pickers or drag handles on the canvas); no forced `:hover` through the Chrome protocol; no Tailwind class editing; no format-on-save; no version history (Phase 7).

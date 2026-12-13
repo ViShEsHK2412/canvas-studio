@@ -59,12 +59,16 @@
   .tag {
     margin-left: auto;
     padding-left: var(--space-8);
-    color: var(--content-tertiary);
+    color: var(--content-secondary);
     font: var(--text-xs);
   }
   /* A property that can't affect the picked element: the row recedes; the tag's title says why. */
   .option:has(.tag[data-no-effect]) {
     color: var(--content-tertiary);
+  }
+  /* The highlighted row sits on fill-hover, where tertiary is under 4.5:1. */
+  .option[aria-selected="true"]:has(.tag[data-no-effect]) {
+    color: var(--content-secondary);
   }
   /* Colour values carry their swatch; the ring keeps white and near-black visible on the dark menu. */
   .swatch {

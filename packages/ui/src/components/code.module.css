@@ -58,10 +58,22 @@
     font-variant-numeric: tabular-nums;
   }
   .blockFile {
+    display: flex;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .blockDir,
+  .blockBase {
     min-width: 0;
     overflow: hidden;
-    white-space: nowrap;
     text-overflow: ellipsis;
+  }
+  /* The folder gives way first, then the name; :line never does. */
+  .blockDir {
+    flex-shrink: 1000;
+  }
+  .blockLine {
+    flex-shrink: 0;
   }
   /* The file:line link: plain text in the header until hovered, then underlined (DevTools). */
   .blockFileLink {
@@ -82,7 +94,15 @@
   }
   /* The scrub switch: a RulerNeedle at size-icon; pressed is a white square with the icon in accent.
      24px wide so the square stays whole pixels at 125% and 175%. */
-  .scrubSwitch {
+  /* The close button: the scrub switch's box, pushed to the end with the file link before it. */
+  .blockHead:has(.blockClose) {
+    padding-inline-end: var(--space-4);
+  }
+  .blockHead:has(.blockClose) .blockFile {
+    margin-inline-start: auto;
+  }
+  .scrubSwitch,
+  .blockClose {
     position: relative;
     display: inline-flex;
     flex: none;
@@ -97,13 +117,15 @@
     color: var(--content-on-accent-muted);
     cursor: pointer;
   }
-  .scrubSwitch::before {
+  .scrubSwitch::before,
+  .blockClose::before {
     content: "";
     position: absolute;
     inset: -3px -8px; /* 40 × 26: the header's full height, 40px wide */
   }
   @media (pointer: coarse) {
-    .scrubSwitch::before {
+    .scrubSwitch::before,
+    .blockClose::before {
       inset: -12px -10px; /* 44 × 44 on touch */
     }
   }
@@ -111,12 +133,14 @@
     background: var(--content-on-accent);
     color: var(--accent-solid);
   }
-  .scrubSwitch:focus-visible {
+  .scrubSwitch:focus-visible,
+  .blockClose:focus-visible {
     outline: 2px solid var(--content-on-accent);
     outline-offset: 1px;
   }
   @media (hover: hover) and (pointer: fine) {
-    .scrubSwitch[aria-pressed="false"]:hover {
+    .scrubSwitch[aria-pressed="false"]:hover,
+    .blockClose:hover {
       color: var(--content-on-accent);
     }
   }

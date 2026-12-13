@@ -127,16 +127,10 @@
     box-shadow: var(--shadow-popover);
     color: var(--content-primary);
     outline: 0;
-    opacity: 1;
-    transition: opacity var(--dur-fast) var(--ease-out);
   }
-  .popup[data-starting-style] {
-    opacity: 0;
-  }
-  /* Closes instantly (DESIGN §9.11). */
+  /* Opens and closes instantly: opened from the keyboard and many times a day (DESIGN §9.11). */
   .popup[data-ending-style] {
     opacity: 0;
-    transition: none;
   }
   /* A select list is at least as wide as its trigger (Penpot); menus are 200–280 (DESIGN §9.11). */
   .list {

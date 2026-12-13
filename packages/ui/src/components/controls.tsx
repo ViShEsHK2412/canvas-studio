@@ -30,7 +30,8 @@ export function ReadOnly({ when, children }: { when: boolean; children: ReactNod
 export const useReadOnly = () => useContext(ReadOnlyContext)
 
 export interface ButtonProps extends ComponentPropsWithRef<'button'> {
-  variant?: 'panel' | 'primary' | 'secondary' | 'ghost'
+  /** `accent`: the one blue action that hands work to Claude (Send to Claude). Nowhere else. */
+  variant?: 'panel' | 'primary' | 'accent' | 'secondary' | 'ghost'
 }
 
 export function Button({ variant = 'panel', className, type = 'button', ...rest }: ButtonProps) {

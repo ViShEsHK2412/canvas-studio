@@ -22,3 +22,13 @@
   font: var(--text-label);
   color: var(--content-tertiary);
 }
+/* A failure is read, not skimmed: full-contrast text, the button below it. */
+.note[role="alert"] {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-8);
+  color: var(--content-primary);
+}
+.note[role="alert"] p {
+  margin: 0;
+}

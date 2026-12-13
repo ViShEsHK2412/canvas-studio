@@ -23,6 +23,11 @@
   .button:active:not(:disabled) {
     background: var(--fill-active);
   }
+  /* Press lands on pointerdown; only the release fades back. */
+  .button:active:not(:disabled),
+  .iconButton:active:not(:disabled, [aria-disabled="true"]) {
+    transition-duration: 0ms;
+  }
   .button:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
@@ -48,6 +53,29 @@
     background: var(--fill-control);
     color: var(--content-disabled);
   }
+  .accent {
+    font: var(--text-body);
+    height: var(--size-control);
+    padding: 0 var(--space-12);
+    border-radius: var(--radius-none);
+    background: var(--accent);
+    color: var(--content-on-accent);
+    font-weight: 600;
+  }
+  .accent:active:not(:disabled) {
+    background: var(--accent-solid);
+  }
+  .accent:disabled {
+    background: var(--fill-control);
+    color: var(--content-disabled);
+  }
+  /* A shortcut inside the blue button: no box, the label's colour at 70%. */
+  .accent .kbd {
+    box-shadow: none;
+    color: inherit;
+    opacity: 1;
+    font-weight: 500;
+  }
   .secondary {
     font: var(--text-body);
     height: var(--size-control);
@@ -68,6 +96,10 @@
     .primary:hover:not(:disabled) {
       background: color-mix(in oklab, var(--content-primary) 88%, var(--surface-canvas));
       color: var(--surface-canvas);
+    }
+    .accent:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--accent) 88%, var(--accent-solid));
+      color: var(--content-on-accent);
     }
   }
 
@@ -166,7 +198,6 @@
     inset: var(--space-2);
     z-index: -1;
     background: transparent;
-    transition: background-color var(--dur-micro) var(--ease-out);
   }
   .iconButton.tool:active:not(:disabled, [aria-disabled="true"])::after {
     background: var(--fill-active);
@@ -201,13 +232,16 @@
   .field:focus-within,
   .field[data-scrubbing] {
     background: var(--fill-hover);
+    /* Focus and scrub press land at once; leaving fades back. */
+    transition-duration: 0ms;
   }
   .field:has(input:focus-visible, textarea:focus-visible) {
     outline: 2px solid var(--focus);
     outline-offset: -2px;
   }
+  /* An error says so three ways (DESIGN.md danger): red line, red icon, readable text. */
   .field[data-invalid] {
-    box-shadow: inset 0 -1px 0 var(--content-primary);
+    box-shadow: inset 0 -1px 0 var(--danger);
   }
   /* Disabled: text and icons in --content-disabled, no dimming of the box (opacity would also
      fade the fill into whatever is behind it). */
@@ -261,7 +295,9 @@
     overflow-wrap: anywhere;
   }
   .fieldError svg {
+    flex: none;
     margin-top: 1px;
+    color: var(--danger);
   }
 
   .handle {

@@ -134,6 +134,34 @@
   [data-active] {
     transition: none;
   }
+  /* …and the parts that draw the state (a tool's square, a segment's label), or the old state fades. */
+  :is(
+    [aria-pressed],
+    [aria-selected],
+    [aria-checked],
+    label:has(> :checked),
+    [data-selected],
+    [data-active]
+  )::before,
+  :is(
+    [aria-pressed],
+    [aria-selected],
+    [aria-checked],
+    label:has(> :checked),
+    [data-selected],
+    [data-active]
+  )::after,
+  :is(
+      [aria-pressed],
+      [aria-selected],
+      [aria-checked],
+      label:has(> :checked),
+      [data-selected],
+      [data-active]
+    )
+    > * {
+    transition: none;
+  }
 }
 
 /* Platform floor, unlayered on purpose so no component can undercut it: iOS zooms the page into any

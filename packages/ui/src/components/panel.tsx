@@ -8,7 +8,16 @@ import {
   TriangleAlert,
   X,
 } from 'lucide-react'
-import { createContext, type ReactNode, useContext, useId, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react'
 import { IconButton, useReadOnly } from './controls.tsx'
 import s from './panel.module.css'
 
@@ -147,6 +156,9 @@ export interface ToastItem {
   message: string
   /** One optional action, e.g. Undo after a delete. Running it also dismisses the toast. */
   action?: { label: string; run: () => void }
+  /** Dismisses itself after this many ms of being seen (paused while hovered, focused or the tab
+   * is hidden). Leave out to keep it until dismissed (errors). */
+  ttl?: number
 }
 
 const ICONS = { info: Info, warning: TriangleAlert, error: CircleAlert } as const
@@ -159,9 +171,14 @@ export function Toasts({
   items: readonly ToastItem[]
   onDismiss: (id: string) => void
 }) {
+  const stack = useRef<HTMLDivElement>(null)
+  const alerts = useRef<HTMLDivElement>(null)
+  useMakeRoom(stack, items)
+  useMakeRoom(alerts, items)
   return (
     <>
-      <div className={s.toasts} role="status" aria-live="polite">
+      {/* data-capture-hide: an app grabbing its window for a picture hides toasts for that frame. */}
+      <div ref={stack} className={s.toasts} role="status" aria-live="polite" data-capture-hide>
         {items
           .filter((t) => t.level !== 'error')
           .map((t) => (
@@ -169,7 +186,9 @@ export function Toasts({
           ))}
       </div>
       <div
+        ref={alerts}
         className={s.toasts}
+        data-capture-hide
         style={{ bottom: 'auto', top: 56 }}
         role="alert"
         aria-live="assertive"
@@ -184,10 +203,97 @@ export function Toasts({
   )
 }
 
+/**
+ * When a toast arrives or leaves, the ones already shown travel to their new place instead of
+ * jumping (FLIP). A move still running is picked up from where it is, never restarted.
+ */
+function useMakeRoom(ref: { current: HTMLElement | null }, items: unknown) {
+  const tops = useRef(new Map<Element, number>())
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure whenever the list changes
+  useLayoutEffect(() => {
+    const box = ref.current
+    if (!box) return
+    const root = getComputedStyle(document.documentElement)
+    const duration = Number.parseFloat(root.getPropertyValue('--dur-move')) || 0
+    const easing = root.getPropertyValue('--ease-move').trim() || 'ease-in-out'
+    const next = new Map<Element, number>()
+    for (const el of box.children) {
+      // Where it is on screen now, part way through a move included.
+      const offset = new DOMMatrixReadOnly(getComputedStyle(el).transform).m42
+      for (const a of el.getAnimations()) if (a.id === 'make-room') a.cancel()
+      const top = el.getBoundingClientRect().top
+      next.set(el, top)
+      const was = tops.current.get(el)
+      if (was === undefined || !duration) continue
+      const dy = was + offset - top
+      if (Math.abs(dy) < 1) continue
+      const a = el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], {
+        duration,
+        easing,
+      })
+      a.id = 'make-room'
+    }
+    tops.current = next
+  }, [items])
+}
+
 function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) => void }) {
   const Icon = ICONS[item.level]
+  const [leaving, setLeaving] = useState(false)
+  const el = useRef<HTMLDivElement>(null)
+  // A quiet fade out, then gone (opacity only; instant under reduced motion, where durations are 0).
+  const leave = () => {
+    setLeaving(true)
+    // Wait as long as the exit fade runs (.toast[data-leaving] uses --dur-micro; 0 under reduced
+    // motion), read from the token rather than a copy of it.
+    const d = getComputedStyle(document.documentElement).getPropertyValue('--dur-micro')
+    setTimeout(() => onDismiss(item.id), Number.parseFloat(d) || 0)
+  }
+  const leaveRef = useRef(leave)
+  leaveRef.current = leave
+  // The lifetime counts only while the toast can be read: paused on hover, focus and a hidden tab,
+  // then resumed with what was left.
+  useEffect(() => {
+    const ttl = item.ttl
+    const node = el.current
+    if (!ttl || !node) return
+    let left = ttl
+    let started = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const held = new Set<string>()
+    const run = () => {
+      if (held.size || timer) return
+      started = performance.now()
+      timer = setTimeout(() => leaveRef.current(), left)
+    }
+    const hold = (why: string) => {
+      held.add(why)
+      if (!timer) return
+      clearTimeout(timer)
+      timer = undefined
+      left = Math.max(0, left - (performance.now() - started))
+    }
+    const release = (why: string) => {
+      held.delete(why)
+      run()
+    }
+    const on: [EventTarget, string, () => void][] = [
+      [node, 'pointerenter', () => hold('hover')],
+      [node, 'pointerleave', () => release('hover')],
+      [node, 'focusin', () => hold('focus')],
+      [node, 'focusout', () => release('focus')],
+      [document, 'visibilitychange', () => (document.hidden ? hold('hidden') : release('hidden'))],
+    ]
+    for (const [t, type, fn] of on) t.addEventListener(type, fn)
+    if (document.hidden) held.add('hidden')
+    run()
+    return () => {
+      clearTimeout(timer)
+      for (const [t, type, fn] of on) t.removeEventListener(type, fn)
+    }
+  }, [item.ttl])
   return (
-    <div className={s.toast} data-level={item.level}>
+    <div ref={el} className={s.toast} data-level={item.level} data-leaving={leaving || undefined}>
       <Icon
         size={16}
         aria-hidden
@@ -204,13 +310,13 @@ function Toast({ item, onDismiss }: { item: ToastItem; onDismiss: (id: string) =
           className={s.toastAction}
           onClick={() => {
             item.action?.run()
-            onDismiss(item.id)
+            leave()
           }}
         >
           {item.action.label}
         </button>
       )}
-      <IconButton label="Dismiss" size="small" onClick={() => onDismiss(item.id)}>
+      <IconButton label="Dismiss" size="small" onClick={leave}>
         <X size={14} aria-hidden />
       </IconButton>
     </div>

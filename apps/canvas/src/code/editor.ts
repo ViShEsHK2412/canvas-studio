@@ -28,7 +28,7 @@ import {
   indentOnInput,
   syntaxHighlighting,
 } from '@codemirror/language'
-import { type Diagnostic, forceLinting, linter, lintGutter, lintKeymap } from '@codemirror/lint'
+import { type Diagnostic, linter, lintGutter, lintKeymap, setDiagnostics } from '@codemirror/lint'
 import { MergeView } from '@codemirror/merge'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { EditorSelection, EditorState, type Extension } from '@codemirror/state'
@@ -297,7 +297,20 @@ export function createEditor(
     },
     setProblems(problems) {
       external = problems
-      forceLinting(view)
+      // Set them now, and again after any lint run already in flight: that run read the old list
+      // and its result lands a few microtasks later, which would put a cleared problem back.
+      const apply = () => {
+        if (!view.dom.isConnected) return
+        const own = lang === 'js' ? jsParseError(view.state) : null
+        view.dispatch(
+          setDiagnostics(
+            view.state,
+            toDiagnostics(view.state, own ? [own, ...external] : external),
+          ),
+        )
+      }
+      apply()
+      setTimeout(apply, 0)
     },
     parseError: () => (lang === 'js' ? jsParseError(view.state) : null),
     reveal(line) {

@@ -3,7 +3,16 @@
 // this draws the outlines, the funnel and the block in screen space, maps the rules to file lines
 // (cssMap.ts), applies edits live and saves them into the real stylesheet.
 import type { Box, FromObject } from '@canvas/runtime'
-import { Button, CssRuleBlock, Funnel, namesFrom, PickOutline, type Rect } from '@canvas/ui'
+import {
+  Button,
+  CssRuleBlock,
+  Funnel,
+  IconButton,
+  namesFrom,
+  PickOutline,
+  type Rect,
+} from '@canvas/ui'
+import { X } from 'lucide-react'
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { CanvasEngine, FrameBox } from '../canvas/engine.ts'
 import { ApiError, api } from '../state/api.ts'
@@ -83,6 +92,14 @@ export function Inspector({
   const newRule = useRef<{ file: string; selector: string; line: number } | null>(null)
   // The last edit made a stylesheet that doesn't parse (shown live, not saved).
   const [syntax, setSyntax] = useState<string | null>(null)
+  /** Reading the object's files failed: shown in the block with Retry. */
+  const [filesError, setFilesError] = useState<string | null>(null)
+  /** The last save failed: the edit stays queued and this stays up until a save succeeds. */
+  const [saveError, setSaveError] = useState<string | null>(null)
+  /** Someone else changed the file being edited: theirs is shown, ours waits for Keep mine. */
+  const [conflict, setConflict] = useState<{ id: string; file: string; text: string } | null>(null)
+  /** Bumped when the files are replaced from outside, so the editor drops its own copy. */
+  const [reset, setReset] = useState(0)
   // Names the object defines across all its stylesheets and <style> blocks (for the hints).
   const hintNamesOf = useMemo(() => {
     const text = files?.text ?? {}
@@ -116,12 +133,13 @@ export function Inspector({
   )
 
   const loadFiles = useCallback(async (id: string) => {
+    setFilesError(null)
     try {
       const o = await api.object(id)
       if (live.current.target !== id) return
       setFiles({ text: o.files, revision: o.manifest.revision })
-    } catch {
-      // The object went away; the block closes when it does.
+    } catch (e) {
+      if (live.current.target === id) setFilesError((e as Error).message)
     }
   }, [])
 
@@ -142,30 +160,36 @@ export function Inspector({
     try {
       const r = await api.updateObject(p.id, f.revision, { [p.file]: p.text })
       setFiles((cur) => (cur ? { ...cur, revision: r.revision } : cur))
+      setSaveError(null)
+      setConflict((c) => (c && c.file === p.file ? null : c))
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'conflict') {
-        const d = e.detail as { revision: number; files: Record<string, string> } | undefined
-        if (!d) return
+      const d =
+        e instanceof ApiError && e.code === 'conflict'
+          ? (e.detail as { revision: number; files: Record<string, string> } | undefined)
+          : undefined
+      if (d) {
         // Someone else wrote another file: ours still applies on top of theirs.
         if (d.files[p.file] === f.text[p.file] || d.files[p.file] === p.text) {
           setFiles({ text: { ...d.files, [p.file]: p.text }, revision: d.revision })
           pending.current = p
           return void flush()
         }
-        // They changed the same file: never overwrite their edit. Their version wins on screen.
+        // They changed the same file: never overwrite their edit silently. Theirs is shown (the
+        // editor reloads from it); ours stays one click away until the user picks.
         setFiles({ text: d.files, revision: d.revision })
+        live.current.files = { text: d.files, revision: d.revision }
+        setReset((n) => n + 1)
         const theirs = d.files[p.file]
         if (typeof theirs === 'string')
           engine()?.postTo(p.id, { type: 'css', file: p.file, text: theirs })
-        notify(
-          'warning',
-          `${p.file} changed somewhere else while you typed. Your last edit wasn't saved; type it again on top of theirs.`,
-        )
+        setConflict(p)
         return
       }
-      notify('error', `Couldn't save ${p.file}: ${(e as Error).message}`)
+      // Keep the edit queued (unless a newer one replaced it) and say so until a save works.
+      pending.current ??= p
+      setSaveError(`${p.file} isn't saved: ${(e as Error).message}`)
     }
-  }, [engine, notify])
+  }, [engine])
 
   const close = useCallback(() => {
     void flush()
@@ -183,6 +207,9 @@ export function Inspector({
     setEditKey(null)
     clearTimeout(syntaxTimer.current)
     setSyntax(null)
+    setFilesError(null)
+    setSaveError(null)
+    setConflict(null)
     setFiles(null)
     setTarget(null)
     setPickingBoth(false)
@@ -429,12 +456,33 @@ export function Inspector({
     const H = stageSize.height
     const w = blockSize.width || 380
     const h = blockSize.height || 200
-    let x = frame.x + frame.width + GAP
-    if (x + w > W - EDGE) {
-      const left = frame.x - GAP - w
-      x = left >= EDGE ? left : Math.max(EDGE, W - w - EDGE)
-    }
-    let y = Math.min(Math.max(EDGE, frame.y), Math.max(EDGE, H - h - EDGE))
+    const clampX = (v: number) => Math.min(Math.max(EDGE, v), Math.max(EDGE, W - w - EDGE))
+    const clampY = (v: number) => Math.min(Math.max(EDGE, v), Math.max(EDGE, H - h - EDGE))
+    // Beside the object, then above or below it; where none fits, the place that covers the least
+    // of the picked element (never parked on top of what's being edited).
+    const el = pickedRect ?? { x: frame.x, y: frame.y, width: frame.width, height: frame.height }
+    const tries = [
+      { x: frame.x + frame.width + GAP, y: frame.y },
+      { x: frame.x - GAP - w, y: frame.y },
+      { x: frame.x, y: frame.y + frame.height + GAP },
+      { x: frame.x, y: frame.y - GAP - h },
+      { x: el.x + el.width + EDGE, y: el.y },
+      { x: el.x - EDGE - w, y: el.y },
+      { x: el.x, y: el.y + el.height + EDGE },
+      { x: el.x, y: el.y - EDGE - h },
+    ]
+    const fits = (t: { x: number; y: number }) =>
+      t.x >= EDGE && t.y >= EDGE && t.x + w <= W - EDGE && t.y + h <= H - EDGE
+    const covers = (t: { x: number; y: number }) =>
+      Math.max(0, Math.min(t.x + w, el.x + el.width) - Math.max(t.x, el.x)) *
+      Math.max(0, Math.min(t.y + h, el.y + el.height) - Math.max(t.y, el.y))
+    const best =
+      tries.find(fits) ??
+      tries
+        .map((t) => ({ x: clampX(t.x), y: clampY(t.y) }))
+        .reduce((a, b) => (covers(b) < covers(a) ? b : a))
+    let x = clampX(best.x)
+    let y = clampY(best.y)
     if (moved) {
       // Kept on the stage, so it can never be dragged out of reach.
       x = Math.min(Math.max(EDGE, frame.x + moved.x * frame.scale), Math.max(EDGE, W - w - EDGE))
@@ -521,10 +569,25 @@ export function Inspector({
     }
   }
 
+  // Keep mine: write our version over theirs, on top of the revision we now have.
+  const keepMine = () => {
+    const c = conflict
+    const f = live.current.files
+    if (!c || !f) return
+    setConflict(null)
+    const next = { ...f, text: { ...f.text, [c.file]: c.text } }
+    setFiles(next)
+    live.current.files = next
+    setReset((n) => n + 1)
+    engine()?.postTo(c.id, { type: 'css', file: c.file, text: c.text })
+    pending.current = c
+    void flush()
+  }
+
   if (!target) return null
   const label = picked ? `CSS of ${picked.name}` : 'CSS'
   return (
-    <div className={s.layer} data-using={using || undefined} data-own-keys="">
+    <div className={s.layer} data-using={using || undefined} data-own-keys="" data-capture-hide>
       {picking && hoverRect && hover && !using ? (
         <PickOutline box={hoverRect} name={hover.name} deep={hover.deep} />
       ) : null}
@@ -534,25 +597,73 @@ export function Inspector({
       {pickedRect && blockRect && !using ? <Funnel from={pickedRect} to={blockRect} /> : null}
       {picked && blockRect ? (
         // A click anywhere in the block keeps focus in it, so Backspace never reaches the canvas.
-        <div className={s.blockSlot} style={{ left: blockRect.x, top: blockRect.y }} tabIndex={-1}>
+        <div
+          className={s.blockSlot}
+          style={{ left: blockRect.x, top: blockRect.y }}
+          tabIndex={-1}
+          // The whole slot (notes and block) is what the outline and funnel point at.
+          ref={(el) => {
+            blockRef.current = el
+          }}
+        >
           {lost ? (
-            <p className={s.note} role="status">
-              {picked.name} is no longer on the page. Pick it again.
-            </p>
+            <div className={`${s.note} ${s.noteRow}`}>
+              <p className={s.noteText} role="status">
+                {picked.name} is no longer on the page.
+              </p>
+              <Button variant="secondary" onClick={() => target && start(target)}>
+                Pick again
+              </Button>
+            </div>
+          ) : null}
+          {conflict ? (
+            <div className={`${s.note} ${s.noteRow}`} data-tone="error">
+              <p className={s.noteText} role="alert">
+                {conflict.file} changed somewhere else while you typed. Theirs is shown; your edit
+                isn't saved.
+              </p>
+              <Button variant="secondary" onClick={keepMine}>
+                Keep mine
+              </Button>
+              <IconButton label="Keep theirs" size="small" onClick={() => setConflict(null)}>
+                <X size={14} aria-hidden />
+              </IconButton>
+            </div>
+          ) : null}
+          {saveError ? (
+            <div className={`${s.note} ${s.noteRow}`} data-tone="error">
+              <p className={s.noteText} role="alert">
+                {saveError}.
+              </p>
+              <Button variant="secondary" onClick={() => void flush()}>
+                Try again
+              </Button>
+            </div>
           ) : null}
           {syntax ? (
-            <p className={s.note} role="status">
+            <p className={s.note} data-tone="error" role="status">
               {syntax}
             </p>
           ) : brokenFile ? (
-            <p className={s.note} role="status">
+            <p className={s.note} data-tone="error" role="status">
               {brokenFile}
             </p>
+          ) : own && !editable && own.line > 0 && !own.file.endsWith('.css') ? (
+            <div className={`${s.note} ${s.noteRow}`}>
+              <p className={s.noteText} role="status">
+                This rule is in a &lt;style&gt; block in {own.file}, so it's read-only here.
+              </p>
+              {onOpenFile && target ? (
+                <Button variant="secondary" onClick={() => onOpenFile(target, own.file, own.line)}>
+                  Open {own.file}
+                </Button>
+              ) : null}
+            </div>
           ) : null}
           {rules.length ? (
             <CssRuleBlock
               // A new edited rule starts from its own text.
-              key={own ? ruleKey(own) : 'none'}
+              key={`${own ? ruleKey(own) : 'none'}#${reset}`}
               {...(chosen >= 0 ? { editIndex: chosen } : {})}
               onEditRule={(i) => {
                 const r = rules[i]
@@ -561,9 +672,6 @@ export function Inspector({
                 setEditKey(ruleKey(r))
                 // Straight into typing: focus the new rule's editor once it mounts.
                 requestAnimationFrame(() => blockRef.current?.querySelector('textarea')?.focus())
-              }}
-              ref={(el) => {
-                blockRef.current = el
               }}
               label={label}
               rules={rules}
@@ -575,34 +683,39 @@ export function Inspector({
                 : {})}
               hintElement={picked.facts ?? null}
               onOnlyThis={() => void addRule('only')}
+              onClose={close}
               onValueChange={onText}
               onValueCommit={() => void flush()}
             />
           ) : (
-            <p
-              className={s.note}
-              role="status"
-              ref={(el) => {
-                blockRef.current = el
-              }}
-            >
-              {files ? (
-                <>
-                  No rule in this object's CSS styles {picked.name}.{' '}
-                  <Button variant="secondary" onClick={() => void addRule('add')}>
-                    Add rule
-                  </Button>
-                </>
-              ) : (
-                'Reading the CSS…'
-              )}
-            </p>
+            <div className={`${s.note} ${s.noteRow}`} data-tone={filesError ? 'error' : undefined}>
+              {/* The words are the live region; the buttons stay outside it. */}
+              <p className={s.noteText} role={filesError ? 'alert' : 'status'}>
+                {filesError
+                  ? `Couldn't read the CSS: ${filesError}.`
+                  : files
+                    ? `No rule in this object's CSS styles ${picked.name}.`
+                    : 'Reading the CSS…'}
+              </p>
+              {filesError ? (
+                <Button variant="secondary" onClick={() => target && void loadFiles(target)}>
+                  Try again
+                </Button>
+              ) : files ? (
+                <Button variant="secondary" onClick={() => void addRule('add')}>
+                  Add rule
+                </Button>
+              ) : null}
+              <IconButton label="Close" shortcut="Esc" size="small" onClick={close}>
+                <X size={14} aria-hidden />
+              </IconButton>
+            </div>
           )}
         </div>
       ) : null}
       {picking && !picked ? (
         <p className={s.hint} role="status">
-          Click an element to see its CSS · Ctrl for the smallest · Alt to use the object · Esc to
+          Click an element to see its CSS · Ctrl-click: innermost · Alt-click: whole object · Esc to
           stop
         </p>
       ) : null}

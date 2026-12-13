@@ -9,6 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  useEffect,
   useId,
   useRef,
 } from 'react'
@@ -59,6 +60,10 @@ export function FilePanel({
 }: FilePanelProps) {
   const id = useId()
   const tabRefs = useRef(new Map<string, HTMLButtonElement>())
+  // The selected tab stays in view when it changes (a file link, a click on a half-hidden tab).
+  useEffect(() => {
+    tabRefs.current.get(tab)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [tab])
   const clamp = (w: number) => Math.round(Math.min(maxWidth, Math.max(minWidth, w)))
 
   const dragDivider = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -164,13 +169,13 @@ export function FilePanel({
             onKeyDown={tabKey}
           >
             {t.label}
-            {t.dirty ? (
-              <span className={s.dirty}>
-                <span className="visually-hidden">(unsaved)</span>
-              </span>
-            ) : t.problem ? (
+            {t.problem ? (
               <span className={s.problem}>
                 <span className="visually-hidden">(has a problem)</span>
+              </span>
+            ) : t.dirty ? (
+              <span className={s.dirty}>
+                <span className="visually-hidden">(unsaved)</span>
               </span>
             ) : null}
           </button>
