@@ -10,8 +10,12 @@
     "npm": ">=11"
   },
   "scripts": {
-    "start": "npm run build -w @canvas/canvas && node apps/server/src/main.ts --open",
-    "dev": "node apps/server/src/main.ts --dev --open",
+    "start": "npm run build -w @canvas/canvas && electron apps/desktop",
+    "dev": "electron apps/desktop --dev",
+    "start:chrome": "npm run build -w @canvas/canvas && node apps/server/src/main.ts --open",
+    "dev:chrome": "node apps/server/src/main.ts --dev --open",
+    "desktop:build": "node scripts/desktop-build.mjs",
+    "desktop:check": "node scripts/check-desktop.mjs",
     "standins": "node scripts/standins.mjs",
     "test": "vitest run",
     "test:watch": "vitest",

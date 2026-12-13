@@ -1,0 +1,76 @@
+// The desktop app (apps/desktop/main.mjs) starts this server as a child with an IPC channel. Pictures
+// are taken by Electron in main: the app window with capturePage, objects in a hidden offscreen
+// window. This file is the server's half of that channel. No IPC channel means plain Node: null.
+
+import type { Shooter, ShotRequest } from './thumbs.ts'
+import type { AppWindow } from './window.ts'
+
+type Reply = { t: 'res'; id: number; ok: boolean; data?: string; errors?: string[]; error?: string }
+export type ShellMessage =
+  | { t: 'ready'; origin: string }
+  | { t: 'req'; id: number; op: 'window' }
+  | ({ t: 'req'; id: number; op: 'shoot' } & ShotRequest)
+  | { t: 'idle' }
+
+export interface Shell {
+  window: AppWindow
+  shooter: Shooter
+  ready(origin: string): void
+  /** Main asked us to stop (window closed). */
+  onStop(fn: () => void): void
+}
+
+export function electronShell(): Shell | null {
+  const send = process.send?.bind(process)
+  if (!send || process.env.CANVAS_SHELL !== 'electron') return null
+  let next = 0
+  const pending = new Map<number, (r: Reply) => void>()
+  const stops: (() => void)[] = []
+  process.on('message', (m: Reply | { t: 'stop' }) => {
+    if (m.t === 'stop') for (const f of stops) f()
+    else if (m.t === 'res') {
+      pending.get(m.id)?.(m)
+      pending.delete(m.id)
+    }
+  })
+  // The channel must not keep the process alive by itself.
+  process.channel?.unref()
+  const ask = (msg: { op: 'window' } | ({ op: 'shoot' } & ShotRequest), ms: number) =>
+    new Promise<Reply>((resolve) => {
+      const id = ++next
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        resolve({ t: 'res', id, ok: false, error: 'timeout' })
+      }, ms)
+      pending.set(id, (r) => {
+        clearTimeout(timer)
+        resolve(r)
+      })
+      send({ t: 'req', id, ...msg } as ShellMessage)
+    })
+  return {
+    window: {
+      async capture() {
+        const r = await ask({ op: 'window' }, 3000)
+        return r.ok && r.data ? Buffer.from(r.data, 'base64') : null
+      },
+      close() {},
+    },
+    shooter: {
+      async shoot(req) {
+        const r = await ask({ op: 'shoot', ...req }, 20_000)
+        if (!r.ok || !r.data) throw new Error(r.error ?? 'capture failed')
+        return { data: Buffer.from(r.data, 'base64'), errors: r.errors ?? [] }
+      },
+      async idle() {
+        send({ t: 'idle' } satisfies ShellMessage)
+      },
+    },
+    ready(origin) {
+      send({ t: 'ready', origin } satisfies ShellMessage)
+    },
+    onStop(fn) {
+      stops.push(fn)
+    },
+  }
+}

@@ -32,7 +32,8 @@ export const LIVE_STAY_PX = 200
 const SETTLE_MS = 150
 const SNAPSHOT_SETTLE_MS = 600
 const SNAPSHOT_REFRESH_MS = 15_000
-const DRAG_THRESHOLD = 3
+/** Wobble allowed before a press becomes a drag: mouse 3px, pen 6px, touch 10px. */
+const DRAG_THRESHOLD: Record<string, number> = { mouse: 3, pen: 6, touch: 10 }
 /** Full-size JPEGs scaled down to a few % cost raster time on every pan (measured: 112 → 144 fps
  * at fit-all with 100 objects when they were hidden), so far zoom shows a small copy. */
 const SNAP_SMALL = 640
@@ -82,6 +83,15 @@ export interface EngineEvents {
   escape?: () => boolean
   /** A double-click on the canvas: the object under it, or null on empty canvas. */
   dblclick?: (id: string | null) => void
+  /**
+   * The comment tool (roadmap Phase 5): a press on an object (its label = the whole object) or a box
+   * dragged around objects. client = the press point in screen px.
+   */
+  comment?: (
+    at:
+      | { kind: 'object'; id: string; label: boolean; client: { x: number; y: number } }
+      | { kind: 'group'; ids: string[] },
+  ) => void
 }
 
 /** Where an object's page sits on screen: its box relative to the stage and its scale (screen px per page px). */
@@ -93,7 +103,7 @@ export interface FrameBox {
   scale: number
 }
 
-export type Tool = 'select' | 'hand'
+export type Tool = 'select' | 'hand' | 'comment'
 
 const objectOrigin = (id: string) => `${location.protocol}//${id}.obj.localhost:${location.port}`
 
@@ -115,6 +125,8 @@ export class CanvasEngine {
   private wheelStep = createWheelSteps(detectWheelPlatform(navigator.platform, navigator.userAgent))
   private ticker = 0
   private capturing = false
+  private captureBackoff = 0
+  private captureRetryAt = 0
   private sessionTimer = 0
   /** The user's own create/restore is about to echo back as objects.created: no "new objects" toast. */
   private quietCreatesUntil = 0
@@ -134,6 +146,21 @@ export class CanvasEngine {
         origins: Map<string, { x: number; y: number }>
         target: string
         additive: boolean
+        /** Shift-press on an object already selected: it leaves the selection on release, not press. */
+        toggleOff: boolean
+      }
+    | {
+        kind: 'marquee'
+        x: number
+        y: number
+        id: number
+        /** Stage px where the drag began. */
+        sx: number
+        sy: number
+        started: boolean
+        mode: 'replace' | 'add' | 'remove'
+        base: Set<string>
+        hits: string[]
       }
     | { kind: 'resize'; x: number; y: number; id: number; target: string; w: number; h: number } =
     null
@@ -184,6 +211,7 @@ export class CanvasEngine {
       if (o) this.loadSnapshot(o, msg.at, msg.contentHash)
       return
     }
+    if (msg.type !== 'store') return
     const e = msg.event
     const before = new Map([...this.objects].map(([id, o]) => [id, o.view.contentHash]))
     const ws = await api.workspace()
@@ -198,6 +226,8 @@ export class CanvasEngine {
       for (const id of e.ids) {
         const el = this.objects.get(id)?.el
         if (!el) continue
+        // Under reduced motion there is no animation, so animationend never fires: skip it.
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) continue
         el.classList.add('enter')
         el.addEventListener('animationend', () => el.classList.remove('enter'), { once: true })
       }
@@ -251,7 +281,11 @@ export class CanvasEngine {
     hi.addEventListener('load', () => hi.classList.add('ok'))
     const label = document.createElement('div')
     label.className = 'obj-label'
-    label.dir = 'auto'
+    // The name truncates on its own, so a marker after it (· error) always stays in view.
+    const labelName = document.createElement('span')
+    labelName.className = 'obj-name'
+    labelName.dir = 'auto'
+    label.append(labelName)
     const ring = document.createElement('div')
     ring.className = 'ring'
     const handle = document.createElement('div')
@@ -323,7 +357,12 @@ export class CanvasEngine {
 
   private updateObject(o: Obj, v: ObjectView) {
     const sizeChanged = !o.view || o.view.width !== v.width || o.view.height !== v.height
+    const from = o.view && { x: o.view.x, y: o.view.y }
     o.view = v
+    // Moved by Re-flow, Claude or another window (never by this pointer: a drag's own echo lands
+    // where the object already is): it travels there, so the eye can follow it.
+    const dragged = this.drag?.kind === 'move' && this.drag.origins.has(v.id)
+    if (from && !dragged && (from.x !== v.x || from.y !== v.y)) this.glide(o, from)
     const s = o.el.style
     s.left = `${v.x}px`
     s.top = `${v.y}px`
@@ -331,8 +370,9 @@ export class CanvasEngine {
     s.height = `${v.height}px`
     s.zIndex = String(v.z)
     s.setProperty('--w', String(v.width))
-    o.label.textContent = v.name
-    o.label.title = `${v.name} · ${v.id}`
+    const name = v.name.trim() || 'Untitled'
+    ;(o.label.firstElementChild as HTMLElement).textContent = name
+    o.label.title = `${name} · ${v.id}`
     if (sizeChanged && o.snapHash !== v.contentHash) o.lastCapture = 0
   }
 
@@ -354,14 +394,19 @@ export class CanvasEngine {
       el.className = 'round'
       // ds-allow raw-element: the engine builds round labels as plain DOM, outside React
       el.innerHTML =
-        '<span class="round-name" dir="auto"></span><span class="round-count"></span><button type="button" class="round-btn" data-act="collapse"></button><button type="button" class="round-btn" data-act="reflow" title="Put this round\'s objects back in a row">Re-flow</button>'
+        '<button type="button" class="round-name" data-act="select" dir="auto"></button><span class="round-count"></span><button type="button" class="round-btn" data-act="collapse"></button><button type="button" class="round-btn" data-act="reflow" title="Put this round\'s objects back in a row">Re-flow</button>'
       el.addEventListener('pointerdown', (e) => e.stopPropagation())
       el.addEventListener('click', (e) => {
         const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act
         const round = this.rounds.get(r.id)?.round
         if (!round) return
-        if (act === 'collapse') void api.patchRound(round.id, { collapsed: !round.collapsed })
-        else if (act === 'reflow') void api.reflow(round.id)
+        const fail = (what: string) => (err: unknown) =>
+          this.on.notice('error', `Couldn't ${what} ${round.name}: ${(err as Error).message}`)
+        if (act === 'collapse')
+          void api
+            .patchRound(round.id, { collapsed: !round.collapsed })
+            .catch(fail(round.collapsed ? 'show' : 'hide'))
+        else if (act === 'reflow') void api.reflow(round.id).catch(fail('re-flow'))
         else this.select(this.membersOf(round.id), false)
       })
       this.world.append(el)
@@ -371,7 +416,12 @@ export class CanvasEngine {
     entry.round = r
     entry.el.style.left = `${r.origin.x}px`
     entry.el.style.top = `${r.origin.y + LABEL_SPACE}px`
-    ;(entry.el.querySelector('.round-name') as HTMLElement).textContent = r.name
+    ;(entry.el.querySelector('.round-name') as HTMLElement).textContent =
+      r.name.trim() || 'Untitled'
+    ;(entry.el.querySelector('.round-name') as HTMLElement).setAttribute(
+      'aria-label',
+      `Select round ${r.name.trim() || 'Untitled'}`,
+    )
     entry.el.title = r.prompt ? `${r.name}\n“${r.prompt}”` : r.name
     const n = this.membersOf(r.id).length
     ;(entry.el.querySelector('.round-count') as HTMLElement).textContent = r.collapsed
@@ -390,6 +440,8 @@ export class CanvasEngine {
   private applyCollapse() {
     for (const o of this.objects.values()) {
       const hidden = o.view.hidden || !!this.rounds.get(o.view.round)?.round.collapsed
+      // Shown again: fades back in (styles.css .obj.reveal). Never on first load.
+      if (!hidden && o.el.classList.contains('collapsed')) o.el.classList.add('reveal')
       o.el.classList.toggle('collapsed', hidden)
       if (hidden && o.state !== 'unloaded') this.unmount(o)
     }
@@ -590,7 +642,8 @@ export class CanvasEngine {
 
   /** The object's display name (its id if unknown). */
   nameOf(id: string): string {
-    return this.objects.get(id)?.view.name ?? id
+    const v = this.objects.get(id)?.view
+    return v ? v.name.trim() || 'Untitled' : id
   }
 
   private emitSelection() {
@@ -752,7 +805,7 @@ export class CanvasEngine {
     f.src = `${objectOrigin(o.view.id)}/`
     f.setAttribute('sandbox', SANDBOX)
     f.setAttribute('allow', 'clipboard-write; fullscreen')
-    f.title = o.view.name
+    f.title = o.view.name.trim() || 'Untitled'
     f.tabIndex = -1
     f.style.pointerEvents = 'none'
     f.addEventListener('load', () => {
@@ -985,7 +1038,7 @@ export class CanvasEngine {
         continue
       picks.push({ o, r, hash: o.view.contentHash, stale })
     }
-    if (!picks.length) return
+    if (!picks.length || now < this.captureRetryAt) return
     picks.sort((a, b) => Number(b.stale) - Number(a.stale))
     this.capturing = true
     const cam = this.cam
@@ -1016,8 +1069,12 @@ export class CanvasEngine {
         await api.putSnapshot(o.view.id, await toBase64(jpeg), hash).catch(() => {})
       }
       full.close()
+      this.captureBackoff = 0
     } catch {
-      // No window (opened in a normal browser tab) or capture failed: try again on the next refresh.
+      // No window (a normal browser tab) or capture failed: back off 2s, 4s… up to a minute, so a
+      // tab without a window doesn't ask on every tick.
+      this.captureBackoff = Math.min(60_000, Math.max(2000, this.captureBackoff * 2))
+      this.captureRetryAt = performance.now() + this.captureBackoff
     } finally {
       this.capturing = false
     }
@@ -1115,9 +1172,19 @@ export class CanvasEngine {
     }
     const id = target.closest<HTMLElement>('.obj')?.dataset.id
     if (this.entered && id !== this.entered) this.leave()
+    if (id && this.tool === 'comment') {
+      this.on.comment?.({
+        kind: 'object',
+        id,
+        label: !!target.closest('.obj-label'),
+        client: { x: e.clientX, y: e.clientY },
+      })
+      return
+    }
     if (id) {
-      if (e.shiftKey) this.select([id], true)
-      else if (!this.selection.has(id)) this.select([id], false)
+      const toggleOff = e.shiftKey && this.selection.has(id)
+      if (e.shiftKey && !toggleOff) this.select([id], true)
+      else if (!e.shiftKey && !this.selection.has(id)) this.select([id], false)
       const origins = new Map<string, { x: number; y: number }>()
       for (const sid of this.selection) {
         const o = this.objects.get(sid)
@@ -1132,12 +1199,77 @@ export class CanvasEngine {
         origins,
         target: id,
         additive: e.shiftKey,
+        toggleOff,
       }
     } else {
-      if (!e.shiftKey && this.selection.size) this.select([], false)
-      this.drag = { kind: 'pan', x: e.clientX, y: e.clientY, id: e.pointerId }
-      this.stage.dataset.panning = ''
+      // Plain drag on empty canvas draws a selection box (Figma); Shift adds, Shift+Ctrl removes.
+      // Panning is Space + drag, the middle button, the hand tool and two-finger scroll.
+      const r = this.stage.getBoundingClientRect()
+      const mode = e.shiftKey ? (e.ctrlKey || e.metaKey ? 'remove' : 'add') : 'replace'
+      if (mode === 'replace' && this.selection.size && this.tool !== 'comment')
+        this.select([], false)
+      this.drag = {
+        kind: 'marquee',
+        x: e.clientX,
+        y: e.clientY,
+        id: e.pointerId,
+        sx: e.clientX - r.left,
+        sy: e.clientY - r.top,
+        started: false,
+        mode,
+        base: new Set(this.selection),
+        hits: [],
+      }
     }
+  }
+
+  private marqueeEl: HTMLDivElement | null = null
+
+  private updateMarquee(
+    d: Extract<NonNullable<CanvasEngine['drag']>, { kind: 'marquee' }>,
+    e: PointerEvent,
+  ) {
+    const r = this.stage.getBoundingClientRect()
+    const ex = e.clientX - r.left
+    const ey = e.clientY - r.top
+    const box = {
+      x: Math.min(d.sx, ex),
+      y: Math.min(d.sy, ey),
+      width: Math.abs(ex - d.sx),
+      height: Math.abs(ey - d.sy),
+    }
+    if (!this.marqueeEl) {
+      this.marqueeEl = document.createElement('div')
+      this.marqueeEl.className = 'marquee'
+      this.stage.append(this.marqueeEl)
+    }
+    Object.assign(this.marqueeEl.style, {
+      left: `${box.x}px`,
+      top: `${box.y}px`,
+      width: `${box.width}px`,
+      height: `${box.height}px`,
+    })
+    // An object counts when it is fully inside the box (open-pencil marquee.ts, MIT).
+    const z = this.cam.zoom
+    const wx = (box.x - this.cam.x) / z
+    const wy = (box.y - this.cam.y) / z
+    const ww = box.width / z
+    const wh = box.height / z
+    d.hits = [...this.objects.values()]
+      .filter((o) => {
+        const v = o.view
+        if (v.hidden || this.rounds.get(v.round)?.round.collapsed) return false
+        return v.x >= wx && v.y >= wy && v.x + v.width <= wx + ww && v.y + v.height <= wy + wh
+      })
+      .map((o) => o.view.id)
+    if (this.tool === 'comment') {
+      this.selection = new Set(d.hits)
+    } else {
+      const next = new Set(d.mode === 'replace' ? [] : d.base)
+      for (const h of d.hits) d.mode === 'remove' ? next.delete(h) : next.add(h)
+      this.selection = next
+    }
+    this.emitSelection()
   }
 
   private pointerMove(e: PointerEvent) {
@@ -1149,8 +1281,12 @@ export class CanvasEngine {
       d.x = e.clientX
       d.y = e.clientY
       this.setCamera(pan(this.cam, dx, dy))
+    } else if (d.kind === 'marquee') {
+      if (!d.started && Math.hypot(dx, dy) < (DRAG_THRESHOLD[e.pointerType] ?? 3)) return
+      d.started = true
+      this.updateMarquee(d, e)
     } else if (d.kind === 'move') {
-      if (!d.started && Math.hypot(dx, dy) < DRAG_THRESHOLD) return
+      if (!d.started && Math.hypot(dx, dy) < (DRAG_THRESHOLD[e.pointerType] ?? 3)) return
       d.started = true
       this.world.classList.add('dragging')
       for (const [id, start] of d.origins) {
@@ -1175,13 +1311,79 @@ export class CanvasEngine {
     }
   }
 
+  /**
+   * Plays an object's move from `from` to where it now is (both in canvas units, so the move is
+   * drawn inside the zoomed world). A move still running is picked up from where it is.
+   */
+  private glide(o: Obj, from: { x: number; y: number }) {
+    const root = getComputedStyle(document.documentElement)
+    const duration = Number.parseFloat(root.getPropertyValue('--dur-move')) || 0
+    const m = new DOMMatrixReadOnly(getComputedStyle(o.el).transform)
+    for (const a of o.el.getAnimations()) if (a.id === 'glide') a.cancel()
+    const dx = from.x + m.m41 - o.view.x
+    const dy = from.y + m.m42 - o.view.y
+    if (!duration || (Math.abs(dx) < 1 && Math.abs(dy) < 1)) return
+    const a = o.el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], {
+      duration,
+      easing: root.getPropertyValue('--ease-move').trim() || 'ease-in-out',
+    })
+    a.id = 'glide'
+  }
+
+  /**
+   * Puts dragged objects back where they were: a failed save glides them home so you see where
+   * they went; Esc (a key) puts them back at once.
+   */
+  private restoreMoves(origins: Map<string, { x: number; y: number }>, glide = false) {
+    for (const [id, p] of origins) {
+      const o = this.objects.get(id)
+      if (!o) continue
+      const from = { x: o.view.x, y: o.view.y }
+      o.view.x = p.x
+      o.view.y = p.y
+      o.el.style.left = `${p.x}px`
+      o.el.style.top = `${p.y}px`
+      if (glide) this.glide(o, from)
+    }
+  }
+
+  private restoreSize(id: string, w: number, h: number) {
+    const o = this.objects.get(id)
+    if (!o) return
+    o.view.width = w
+    o.view.height = h
+    o.el.style.width = `${w}px`
+    o.el.style.height = `${h}px`
+    o.el.style.setProperty('--w', String(w))
+    o.el.classList.remove('resizing')
+  }
+
   private pointerUp(e: PointerEvent) {
     const d = this.drag
     if (!d || d.id !== e.pointerId) return
     this.drag = null
     delete this.stage.dataset.panning
     this.world.classList.remove('dragging')
-    if (d.kind === 'move' && !d.started && !d.additive && this.selection.size > 1) {
+    if (d.kind === 'marquee') {
+      this.marqueeEl?.remove()
+      this.marqueeEl = null
+      if (d.started && this.tool === 'comment') {
+        const ids = d.hits
+        this.select([], false)
+        if (ids.length >= 2) this.on.comment?.({ kind: 'group', ids })
+        else if (ids.length === 1)
+          this.on.comment?.({
+            kind: 'object',
+            id: ids[0] as string,
+            label: true,
+            client: { x: e.clientX, y: e.clientY },
+          })
+      }
+      return
+    }
+    if (d.kind === 'move' && !d.started && d.toggleOff) {
+      this.select([d.target], true)
+    } else if (d.kind === 'move' && !d.started && !d.additive && this.selection.size > 1) {
       // A click (no drag) on one object of a multi-selection selects just that object.
       this.select([d.target], false)
     } else if (d.kind === 'move' && d.started) {
@@ -1189,14 +1391,19 @@ export class CanvasEngine {
         const v = this.objects.get(id)?.view as ObjectView
         return { id, x: v.x, y: v.y }
       })
-      void api.layout(moves).catch((err) => this.on.notice('error', (err as Error).message))
+      const origins = d.origins
+      void api.layout(moves).catch((err) => {
+        this.restoreMoves(origins, true)
+        this.on.notice('error', `Couldn't move: ${(err as Error).message}. Moved back.`)
+      })
     } else if (d.kind === 'resize') {
       this.objects.get(d.target)?.el.classList.remove('resizing')
       const v = this.objects.get(d.target)?.view
       if (v)
-        void api
-          .layout([{ id: v.id, width: v.width, height: v.height }])
-          .catch((err) => this.on.notice('error', (err as Error).message))
+        void api.layout([{ id: v.id, width: v.width, height: v.height }]).catch((err) => {
+          this.restoreSize(d.target, d.w, d.h)
+          this.on.notice('error', `Couldn't resize: ${(err as Error).message}. Size put back.`)
+        })
     }
   }
 
@@ -1208,6 +1415,19 @@ export class CanvasEngine {
     // Esc still goes through: it stops picking, then closes the block.
     if (e.key !== 'Escape' && t.closest('[data-own-keys]')) return
     if (e.key === 'Escape') {
+      const d = this.drag
+      if (d && d.kind !== 'pan') {
+        this.drag = null
+        this.world.classList.remove('dragging')
+        if (d.kind === 'move') this.restoreMoves(d.origins)
+        else if (d.kind === 'resize') this.restoreSize(d.target, d.w, d.h)
+        else {
+          this.marqueeEl?.remove()
+          this.marqueeEl = null
+          this.select([...d.base], false)
+        }
+        return
+      }
       if (this.on.escape?.()) return
       if (this.entered) this.leave()
       else if (this.selection.size) this.select([], false)

@@ -1,4 +1,5 @@
-// Closes the app window of a running workspace (the server stops with it).
+// Closes the Chrome app window of a running workspace (the server stops with it). The desktop app
+// is closed like any window; check-app --electron closes the one it launched.
 //   node scripts/close-app.mjs [workspaceDir]
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'

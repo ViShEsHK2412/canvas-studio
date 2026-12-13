@@ -1,7 +1,8 @@
 // canvas-studio server: one process for the app, object origins, REST/WebSocket and (Phase 3) MCP.
-//   node apps/server/src/main.ts [--workspace DIR] [--port 4317] [--dev] [--open]
+//   node apps/server/src/main.ts [--workspace DIR] [--port 4317] [--dev] [--open] [--app-dist DIR]
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { electronShell } from './frames/shell.ts'
 import { openAppWindow } from './frames/window.ts'
 import { startServer } from './server.ts'
 
@@ -11,6 +12,7 @@ const { values } = parseArgs({
     port: { type: 'string' },
     dev: { type: 'boolean', default: false },
     open: { type: 'boolean', default: false },
+    'app-dist': { type: 'string' },
   },
 })
 
@@ -20,6 +22,8 @@ const workspaceDir = resolve(
 )
 const port = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
 const log = (m: string) => console.error(`[server] ${m}`)
+// Started by the desktop app: it owns the window and takes the pictures.
+const shell = electronShell()
 
 try {
   const server = await startServer({
@@ -28,8 +32,9 @@ try {
     log,
     ...(values.dev
       ? { viteRoot: resolve(repo, 'apps/canvas') }
-      : { appDist: resolve(repo, 'apps/canvas/dist') }),
+      : { appDist: resolve(values['app-dist'] ?? resolve(repo, 'apps/canvas/dist')) }),
     staticDirs: { '/spike/': resolve(repo, 'scripts/spike') },
+    ...(shell ? { shooter: shell.shooter } : {}),
   })
   log(`http://127.0.0.1:${port}  workspace ${workspaceDir}${values.dev ? '  (dev)' : ''}`)
   let stopping = false
@@ -42,7 +47,13 @@ try {
   process.on('SIGINT', () => void shutdown())
   process.on('SIGTERM', () => void shutdown())
 
-  if (values.open) {
+  if (shell) {
+    server.setWindow(shell.window)
+    shell.onStop(() => void shutdown())
+    shell.ready(server.appOrigin)
+  }
+
+  if (values.open && !shell) {
     // Closing the app window stops the server (one app, one lifetime).
     const w = await openAppWindow({
       url: `${server.appOrigin}/`,

@@ -47,6 +47,14 @@ body {
 }
 
 /* --- objects --- */
+/* A comment's live picture (comments/Comments.tsx grab): our own overlays sit out that one frame.
+   Opacity, not visibility: a hidden composer would lose focus and drop what the user types. */
+html[data-capturing] :is([data-capture-hide], .ring, .resize),
+html[data-capturing] .obj.resizing::after {
+  opacity: 0;
+  transition: none;
+}
+
 .obj {
   position: absolute;
   /* No backing colour: at in-between zooms the browser rounds the frame and picture to whole
@@ -54,8 +62,21 @@ body {
   outline: 1px solid var(--ring);
   contain: layout;
 }
+/* Hide and Show on a round fade its objects out and back in (a click, a few times a day). */
+.obj {
+  transition-property: opacity, display;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
+}
 .obj.collapsed {
   display: none;
+  opacity: 0;
+}
+@starting-style {
+  .obj.reveal {
+    opacity: 0;
+  }
 }
 .obj iframe {
   /* ds-allow raw-color: an object's page is white until its own CSS says otherwise, as in a browser */
@@ -114,17 +135,23 @@ body {
   transform: scale(var(--inv));
   padding-bottom: 4px;
   max-width: calc(var(--w) * var(--z) * 1px);
+  display: flex;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   color: var(--content-secondary);
   pointer-events: auto;
+}
+.obj-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .obj.selected .obj-label {
   color: var(--content-primary);
 }
 .obj.has-error .obj-label::after {
-  content: " · error";
+  content: "\00a0· error";
+  flex: none;
   color: var(--danger);
 }
 
@@ -212,6 +239,7 @@ body {
   cursor: pointer;
 }
 .round-name {
+  all: unset;
   color: var(--content-primary);
   font-weight: 500;
   max-width: 480px;
@@ -228,17 +256,25 @@ body {
   padding: 2px 6px;
   border-radius: var(--radius-none);
   color: var(--content-secondary);
-  visibility: hidden;
+  /* Hidden by opacity, not visibility, so Tab still reaches Hide and Re-flow. */
+  opacity: 0;
+  position: relative;
+}
+/* The visible button is 18px tall; its hit area grows to 26px (the 8px gap keeps neighbours apart). */
+.round-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 .round:hover .round-btn,
 .round.active .round-btn,
 .round.collapsed .round-btn,
-.round-btn:focus-visible {
-  visibility: visible;
+.round:focus-within .round-btn {
+  opacity: 1;
 }
 @media (hover: none) {
   .round-btn {
-    visibility: visible;
+    opacity: 1;
   }
 }
 @media (hover: hover) and (pointer: fine) {
@@ -247,8 +283,10 @@ body {
     color: var(--content-primary);
   }
 }
-.round-btn:focus-visible {
-  outline: 1px solid var(--focus);
+.round-btn:focus-visible,
+.round-name:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
 /* --- chrome --- */
@@ -260,6 +298,9 @@ body {
   top: 12px;
   display: flex;
   align-items: center;
+  /* The box is sized by the name's full width but the name stops at 420px; the leftover space goes
+     on the left, so zoom stays in its corner. */
+  justify-content: flex-end;
   gap: 12px;
   max-width: calc(100% - 24px - var(--panel-w, 0px));
   color: var(--content-secondary);
@@ -313,6 +354,17 @@ body {
   margin-top: var(--space-12);
   pointer-events: auto;
 }
+/* Shown only when the first read is slow: a fast load never flashes it. */
+.empty.reading {
+  margin: 0;
+  color: var(--content-tertiary);
+  animation: reading-delay 400ms step-end;
+}
+@keyframes reading-delay {
+  from {
+    visibility: hidden;
+  }
+}
 .empty .hint {
   color: var(--content-secondary);
   margin-top: 4px;
@@ -331,4 +383,20 @@ body {
   .obj.enter {
     animation: none;
   }
+}
+
+/* Selection box (roadmap Phase 5 step 4): plain drag on empty canvas, Figma's look in our blue. */
+.marquee {
+  position: absolute;
+  pointer-events: none;
+  border: 1px solid var(--accent);
+  background: var(--accent-tint);
+}
+.stage[data-tool="comment"] {
+  cursor: crosshair;
+}
+
+/* The live region around the selection line; it must not add a box of its own. */
+.status-live {
+  display: contents;
 }

@@ -6,7 +6,16 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stubTag } from '@canvas/runtime'
 import { type WebSocket, WebSocketServer } from 'ws'
-import { Snapshots, ThumbRenderer } from './frames/thumbs.ts'
+import {
+  type CaptureRole,
+  type Comment,
+  Comments,
+  checkCaptures,
+  checkTarget,
+  targetObjects,
+  type UploadedCaptures,
+} from './comments.ts'
+import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
@@ -25,8 +34,10 @@ export interface ServerOptions {
   /** Extra static folders served on the app origin, e.g. { '/spike/': 'scripts/spike' }. */
   staticDirs?: Record<string, string>
   log?: (msg: string) => void
-  /** Render missing snapshots with a headless Chrome (default on). */
+  /** Render missing snapshots with a hidden page (default on). */
   thumbnails?: boolean
+  /** The hidden page: headless Chrome unless given (the desktop app passes its offscreen window). */
+  shooter?: Shooter
 }
 
 /** What the app tells the server about the user's view, for get_workspace (planning/04). */
@@ -49,6 +60,12 @@ export interface Session {
 
 const require = createRequire(import.meta.url)
 const MAX_BODY = 20 * 1024 * 1024
+/** Comment pictures: long edge Claude takes without resizing (research 11, Anthropic limits). */
+const CAPTURE_EDGE = 1456
+/** A group comment re-renders at most this many of its objects. */
+const MAX_GROUP_CROPS = 4
+/** Send waits this long for comment pictures still rendering. */
+const SEND_WAIT_MS = 5000
 
 export async function startServer({
   workspaceDir,
@@ -58,6 +75,7 @@ export async function startServer({
   staticDirs = {},
   log = () => {},
   thumbnails: thumbsEnabled = true,
+  shooter,
 }: ServerOptions) {
   const store = new Store(workspaceDir)
   for (const w of store.warnings) log(`workspace: ${w}`)
@@ -65,9 +83,14 @@ export async function startServer({
   const thumbsDir = join(store.canvasDir, 'thumbs')
   const appOrigin = `http://127.0.0.1:${port}`
   const appOrigins = new Set([appOrigin])
-  const stubSource = readFileSync(require.resolve('@canvas/runtime/stub.js'), 'utf8')
+  // The packaged desktop app ships these two files beside its server bundle (desktop-build.mjs).
+  const runtimeFile = (f: string) =>
+    process.env.CANVAS_RUNTIME_DIR
+      ? join(process.env.CANVAS_RUNTIME_DIR, f)
+      : require.resolve(`@canvas/runtime/${f}`)
+  const stubSource = readFileSync(runtimeFile('stub.js'), 'utf8')
   const tag = () => stubTag(stubSource, appOrigin)
-  const inspectPath = require.resolve('@canvas/runtime/inspect.js')
+  const inspectPath = runtimeFile('inspect.js')
   // Read per request in dev so an edit to the inspector shows on the next pick without a restart.
   const inspectSource = () => readFileSync(inspectPath, 'utf8')
   const session: Session = { selection: [], visible: [], updatedAt: new Date().toISOString() }
@@ -134,6 +157,7 @@ export async function startServer({
     current: (id) => snapshots.latest(id)?.hash ?? null,
     save: saveSnapshot,
     log,
+    shooter,
   })
   // Objects whose files changed get a fresh picture once edits settle.
   const thumbTimers = new Map<string, NodeJS.Timeout>()
@@ -148,6 +172,107 @@ export async function startServer({
     )
   }
 
+  // --- comments (roadmap Phase 5) --------------------------------------------------------------
+  const comments = new Comments(store.canvasDir)
+  /** Renders of comment pictures still running; Send waits for them (planning 12). */
+  const capturing = new Map<string, Promise<void>>()
+  /**
+   * Fills in the pictures the app could not take live (Chrome mode, a box off screen, a covered
+   * window) by re-rendering the object, marked live: false so Claude knows it is not what the user saw.
+   */
+  const fillCaptures = async (c: Comment, up: UploadedCaptures) => {
+    if (!thumbsEnabled) return
+    const t = c.target
+    const has = (role: string) => up.images.some((i) => i.role === role)
+    const shoot = async (
+      role: CaptureRole,
+      id: string,
+      clip?: { x: number; y: number; width: number; height: number },
+    ) => {
+      if (!store.has(id)) return
+      try {
+        const shot = await thumbs.render(id, { clip, maxEdge: CAPTURE_EDGE })
+        comments.addCapture(
+          c.id,
+          {
+            role,
+            live: false,
+            width: shot.width,
+            height: shot.height,
+            ...(t.kind === 'objects' ? { object: id } : {}),
+          },
+          shot.data,
+        )
+      } catch (e) {
+        log(`comment capture ${c.id} ${role}: ${(e as Error).message}`)
+      }
+    }
+    if (t.kind === 'element') {
+      const pad = 24
+      const clip = t.rect && {
+        x: t.rect.x - pad,
+        y: t.rect.y - pad,
+        width: t.rect.width + pad * 2,
+        height: t.rect.height + pad * 2,
+      }
+      if (!has('crop')) await shoot('crop', t.object, clip)
+      // A tiny element in a zoomed-out grab: the same crop at the object's own size reads better.
+      else if (up.detail) await shoot('detail', t.object, clip)
+      if (!has('context')) await shoot('context', t.object)
+    } else if (t.kind === 'object') {
+      if (!has('context')) await shoot('context', t.object)
+    } else {
+      const done = new Set(up.images.filter((i) => i.role === 'crop').map((i) => i.object))
+      for (const id of t.objects.slice(0, MAX_GROUP_CROPS))
+        if (!done.has(id)) await shoot('crop', id)
+    }
+  }
+  const captureComment = (c: Comment, up: UploadedCaptures) => {
+    for (const i of up.images)
+      comments.addCapture(
+        c.id,
+        {
+          role: i.role,
+          live: true,
+          width: i.width,
+          height: i.height,
+          ...(i.object ? { object: i.object } : {}),
+        },
+        i.data,
+      )
+    const run = fillCaptures(c, up).finally(() => capturing.delete(c.id))
+    capturing.set(c.id, run)
+  }
+  /** Send waits this long for pictures still rendering, then goes; get_comments says what's missing. */
+  const awaitCaptures = (ms: number) => {
+    const runs = [...capturing.values()]
+    if (!runs.length) return Promise.resolve()
+    return Promise.race([
+      Promise.allSettled(runs).then(() => {}),
+      new Promise<void>((ok) => setTimeout(ok, ms)),
+    ])
+  }
+  // The Stop hook's long-polls (hook.mjs): each waits for a sent batch nobody has picked up yet.
+  const hookWaiters = new Set<(stop?: boolean) => void>()
+  comments.on('sent', () => {
+    for (const w of [...hookWaiters]) w()
+  })
+  /** The text that wakes Claude Code: short; get_comments carries the detail. */
+  const wakeText = (batches: string[]) => {
+    const list = comments.pending().filter((c) => batches.includes(c.batch as string))
+    const lines = list.map((c) => {
+      const t = c.target
+      const where =
+        t.kind === 'element'
+          ? `${t.object} › ${t.label}`
+          : t.kind === 'object'
+            ? `${t.object} (whole object)`
+            : `${t.objects.join(', ')} (group → new round)`
+      return `${c.n}. [${where}] ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`
+    })
+    return `The user sent ${list.length} canvas comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas get_comments tool now and work through them in order (each has a capture), then resolve_comment each one after its change lands.\n${lines.join('\n')}`
+  }
+
   // --- websocket events ----------------------------------------------------------------------
   const wss = new WebSocketServer({ noServer: true })
   const clients = new Set<WebSocket>()
@@ -155,6 +280,7 @@ export async function startServer({
     const text = JSON.stringify(msg)
     for (const c of clients) if (c.readyState === c.OPEN) c.send(text)
   }
+  comments.on('change', (list) => broadcast({ type: 'comments', comments: list }))
   store.on('change', (e) => {
     broadcast({ type: 'store', event: e })
     if (!thumbsEnabled) return
@@ -167,6 +293,7 @@ export async function startServer({
   const mcp = createMcp({
     store,
     thumbs,
+    comments,
     session: () => session,
     errors,
     appOpen: () => !!appWindow,
@@ -202,6 +329,77 @@ export async function startServer({
       if (!shot) return json(res, 503, { error: 'capture_failed' })
       res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' })
       return void res.end(shot)
+    }
+    if (parts[1] === 'comments') {
+      if (!parts[2] && m === 'GET') return json(res, 200, { comments: comments.list() })
+      if (!parts[2] && m === 'POST') {
+        const b = await readBody(req)
+        const target = checkTarget(b.target, (id) => store.has(id))
+        const up = checkCaptures(b, targetObjects(target))
+        const c = comments.add(target, b.text)
+        captureComment(c, up)
+        return json(res, 200, comments.get(c.id))
+      }
+      if (parts[2] === 'send' && m === 'POST') {
+        await awaitCaptures(SEND_WAIT_MS)
+        return json(res, 200, comments.send())
+      }
+      const id = parts[2]
+      if (id && parts[3] === 'capture' && m === 'GET') {
+        const p = comments.capturePath(comments.get(id), Number(url.searchParams.get('i')) || 0)
+        if (!p) return json(res, 404, { error: 'no_capture' })
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' })
+        return void res.end(await readFile(p))
+      }
+      if (id && !parts[3] && m === 'PATCH')
+        return json(res, 200, { comment: comments.edit(id, (await readBody(req)).text) })
+      if (id && !parts[3] && m === 'DELETE') {
+        comments.remove(id)
+        return json(res, 200, { ok: true })
+      }
+    }
+    if (parts[1] === 'hook') {
+      // hook.mjs (a Node process: no Origin header). wait = Stop hook long-poll; check = "go" typed.
+      if (parts[2] === 'check' && m === 'GET') {
+        const b = comments.undelivered()
+        if (b.length) comments.markDelivered(b)
+        return json(res, 200, b.length ? { text: wakeText(b) } : {})
+      }
+      if (parts[2] === 'wait' && m === 'GET') {
+        const ms = Math.min(
+          3_500_000,
+          Math.max(1000, Number(url.searchParams.get('timeout')) || 600_000),
+        )
+        const take = () => {
+          const b = comments.undelivered()
+          if (!b.length) return false
+          comments.markDelivered(b)
+          json(res, 200, { text: wakeText(b) })
+          return true
+        }
+        if (take()) return
+        // One live wait: each finished Claude turn starts a new Stop hook, so the older ones step aside.
+        for (const w of [...hookWaiters]) w(true)
+        await new Promise<void>((done) => {
+          const finish = () => {
+            hookWaiters.delete(wake)
+            clearTimeout(timer)
+            res.off('close', finish)
+            done()
+          }
+          const wake = (stop?: boolean) => {
+            if (stop && !res.writableEnded) json(res, 200, { replaced: true })
+            if (stop || res.writableEnded || take()) finish()
+          }
+          const timer = setTimeout(() => {
+            if (!res.writableEnded) json(res, 200, {})
+            finish()
+          }, ms)
+          hookWaiters.add(wake)
+          res.on('close', finish)
+        })
+        return
+      }
     }
     if (parts[1] === 'camera' && m === 'POST') {
       store.setCamera(await readBody(req))
@@ -412,6 +610,7 @@ export async function startServer({
   return {
     server,
     store,
+    comments,
     session,
     errors,
     appOrigin,
@@ -421,6 +620,7 @@ export async function startServer({
     async stop() {
       await watcher.close()
       for (const t of thumbTimers.values()) clearTimeout(t)
+      for (const w of [...hookWaiters]) w(true)
       await mcp.close()
       await thumbs.close()
       for (const c of clients) c.terminate()

@@ -50,8 +50,49 @@ export type StoreEvent =
   | { type: 'layout.changed'; ids: string[] }
   | { type: 'rounds.changed' }
 
+/** Live pictures the app cropped out of a window grab (apps/canvas/src/comments/capture.ts). */
+export interface CommentCaptures {
+  images: {
+    role: 'crop' | 'context'
+    data: string
+    width: number
+    height: number
+    object?: string
+  }[]
+  /** Roles the app could not take live (off screen): the server re-renders them. */
+  missing: ('crop' | 'context')[]
+  /** The element is tiny on screen: the server adds a sharper re-rendered crop. */
+  detail: boolean
+}
+
+/** A canvas comment (apps/server/src/comments.ts). */
+export type CommentTarget =
+  | {
+      kind: 'element'
+      object: string
+      path: string
+      label: string
+      rect?: { x: number; y: number; width: number; height: number }
+      rules?: { file: string; line: number; selector: string; state?: string }[]
+    }
+  | { kind: 'object'; object: string }
+  | { kind: 'objects'; objects: string[] }
+export interface Comment {
+  id: string
+  n: number
+  target: CommentTarget
+  text: string
+  status: 'draft' | 'sent' | 'working' | 'done'
+  batch?: string
+  /** Claude's note when resolved; with couldNotDo it stays in the batch until dismissed. */
+  note?: string
+  couldNotDo?: boolean
+  dismissed?: boolean
+}
+
 export type ServerMessage =
   | { type: 'store'; event: StoreEvent }
+  | { type: 'comments'; comments: Comment[] }
   | { type: 'snapshot'; id: string; contentHash: string; at: number }
 
 export class ApiError extends Error {
@@ -120,6 +161,11 @@ export const api = {
   patchRound: (round: string, patch: { name?: string; collapsed?: boolean }) =>
     call('PATCH', `/api/rounds/${round}`, patch),
   /** Whole visible app page as a JPEG (no clip: see apps/server/src/frames/window.ts). */
+  /** Whether the server has an app window to grab (the desktop app; not a plain browser tab). */
+  hasWindow: async (): Promise<boolean> => {
+    const r = await fetch('/api/health')
+    return r.ok && ((await r.json()) as { window?: boolean }).window === true
+  },
   captureWindow: async (): Promise<Blob> => {
     const r = await fetch('/api/window/capture', { method: 'POST' })
     if (!r.ok) throw new Error(`capture failed (${r.status})`)
@@ -128,6 +174,15 @@ export const api = {
   /** Save a picture the app cropped out of a window capture. */
   putSnapshot: (id: string, data: string, contentHash: string) =>
     call<{ ok: boolean }>('PUT', `/api/objects/${id}/snapshot`, { data, contentHash }),
+  comments: () => call<{ comments: Comment[] }>('GET', '/api/comments'),
+  /** `captures`: the live pictures the app took; null leaves every picture to the server. */
+  addComment: (target: CommentTarget, text: string, captures?: CommentCaptures | null) =>
+    call<Comment>('POST', '/api/comments', { target, text, ...(captures ?? {}) }),
+  /** Empty text removes the comment. */
+  editComment: (id: string, text: string) => call('PATCH', `/api/comments/${id}`, { text }),
+  /** Draft or sent: gone. A "could not do" result: dismissed. */
+  removeComment: (id: string) => call('DELETE', `/api/comments/${id}`),
+  sendComments: () => call<{ batch: string; count: number }>('POST', '/api/comments/send'),
   reportError: (id: string, error: unknown) => call('POST', `/api/objects/${id}/errors`, error),
 }
 

@@ -1,0 +1,83 @@
+// Builds the Windows desktop app (roadmap Phase 6 step 7):
+//   1. the canvas app (vite build), 2. the server as one ESM bundle (Node won't strip types in a
+//   packaged app), 3. a stage folder Electron runs from, 4. electron-builder → NSIS per-user installer.
+//   node scripts/desktop-build.mjs [--dir]   (--dir: unpacked app only, no installer)
+import { execSync } from 'node:child_process'
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { build as electronBuild } from 'electron-builder'
+import { build } from 'esbuild'
+
+const repo = resolve(import.meta.dirname, '..')
+const out = join(repo, 'apps/desktop/build')
+const stage = join(out, 'stage')
+const onlyDir = process.argv.includes('--dir')
+const version = '0.1.0'
+const electronVersion = JSON.parse(
+  readFileSync(join(repo, 'node_modules/electron/package.json'), 'utf8'),
+).version
+
+rmSync(out, { recursive: true, force: true })
+mkdirSync(stage, { recursive: true })
+
+console.log('1/4 canvas app')
+execSync('npm run build -w @canvas/canvas', { cwd: repo, stdio: 'inherit' })
+cpSync(join(repo, 'apps/canvas/dist'), join(stage, 'app'), { recursive: true })
+
+console.log('2/4 server bundle')
+await build({
+  entryPoints: [join(repo, 'apps/server/src/main.ts')],
+  outfile: join(stage, 'server/main.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  // Dev-only (Vite) or never used inside the app (headless Chrome, optional ws addons).
+  external: ['vite', 'playwright-core', 'bufferutil', 'utf-8-validate', 'fsevents'],
+  // CommonJS dependencies (ws, chokidar) call require() on Node built-ins.
+  banner: {
+    js: "import { createRequire as __canvasRequire } from 'node:module'; const require = __canvasRequire(import.meta.url);",
+  },
+  logLevel: 'warning',
+})
+// The server reads the object stub and inspector at run time (CANVAS_RUNTIME_DIR, set by main.mjs).
+for (const f of ['stub.js', 'inspect.js'])
+  cpSync(join(repo, 'packages/runtime/src', f), join(stage, 'server/runtime', f))
+
+console.log('3/4 stage')
+cpSync(join(repo, 'apps/desktop/main.mjs'), join(stage, 'main.mjs'))
+writeFileSync(
+  join(stage, 'package.json'),
+  JSON.stringify(
+    {
+      name: 'canvas-studio',
+      productName: 'Canvas Studio',
+      version,
+      description: 'Canvas Studio',
+      type: 'module',
+      main: 'main.mjs',
+    },
+    null,
+    2,
+  ),
+)
+
+console.log('4/4 electron-builder')
+await electronBuild({
+  projectDir: stage,
+  publish: 'never',
+  config: {
+    appId: 'studio.canvas.desktop',
+    productName: 'Canvas Studio',
+    electronVersion,
+    electronDist: join(repo, 'node_modules/electron/dist'),
+    directories: { output: join(out, 'dist') },
+    // The server child is forked from these files; plain files keep that simple.
+    asar: false,
+    npmRebuild: false,
+    files: ['**/*'],
+    win: { target: onlyDir ? 'dir' : 'nsis' },
+    nsis: { oneClick: true, perMachine: false },
+  },
+})
+console.log(`done: ${join(out, 'dist')}`)

@@ -1,18 +1,56 @@
-// Drives the running app window (started with --open) over its CDP port for acceptance checks.
-//   node scripts/check-app.mjs <workspaceDir> <step> [outDir]
+// Drives the app window for acceptance checks. Chrome: the running --open window over its CDP port.
+// Electron (--electron): launches the desktop app itself on --port (default 4330) and closes it after.
+//   node scripts/check-app.mjs <workspaceDir> <step> [outDir] [--electron] [--port N] [--dev]
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { chromium } from 'playwright-core'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { _electron, chromium } from 'playwright-core'
 
-const [ws = 'workspace-bench', step = 'state', out = '.'] = process.argv.slice(2)
-const [port] = readFileSync(join(ws, '.canvas/chrome-profile/DevToolsActivePort'), 'utf8').split(
-  /\r?\n/,
-)
-const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
-const page = browser
-  .contexts()
-  .flatMap((c) => c.pages())
-  .find((p) => p.url().startsWith('http://127.0.0.1:4317'))
+const { values: flags, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    electron: { type: 'boolean', default: false },
+    dev: { type: 'boolean', default: false },
+    port: { type: 'string' },
+  },
+})
+const [ws = 'workspace-bench', step = 'state', out = '.'] = positionals
+const appPort = flags.port ?? (flags.electron ? '4330' : '4317')
+const appUrl = `http://127.0.0.1:${appPort}`
+let page
+let done
+if (flags.electron) {
+  const repo = resolve(import.meta.dirname, '..')
+  const app = await _electron.launch({
+    executablePath: join(repo, 'node_modules/electron/dist/electron.exe'),
+    args: [
+      join(repo, 'apps/desktop'),
+      ...(flags.dev ? ['--dev'] : []),
+      '--workspace',
+      resolve(ws),
+      '--port',
+      appPort,
+    ],
+    cwd: repo,
+  })
+  // The hidden thumbnail window can open first; wait for the app's own page.
+  for (let i = 0; i < 300 && !page; i++) {
+    page = app.windows().find((w) => w.url().startsWith(`${appUrl}/`))
+    if (!page) await new Promise((r) => setTimeout(r, 100))
+  }
+  if (page) await page.waitForFunction(() => window.__canvas?.debug, null, { timeout: 30000 })
+  done = () => app.close()
+} else {
+  const [port] = readFileSync(join(ws, '.canvas/chrome-profile/DevToolsActivePort'), 'utf8').split(
+    /\r?\n/,
+  )
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
+  page = browser
+    .contexts()
+    .flatMap((c) => c.pages())
+    .find((p) => p.url().startsWith(appUrl))
+  done = () => browser.close()
+}
 if (!page) throw new Error('app page not found')
 const errors = []
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
@@ -114,4 +152,4 @@ for (const s of step.split('|')) {
   else await steps[s]()
 }
 if (errors.length) console.log('console errors:', errors.slice(0, 10))
-await browser.close().catch(() => {})
+await done().catch(() => {})

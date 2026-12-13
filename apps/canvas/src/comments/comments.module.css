@@ -1,0 +1,266 @@
+/* Canvas comments: comment variant 10 (round-025), solid 1px outline + number chip + Batch panel. */
+@layer app {
+  .layer {
+    position: absolute;
+    inset: 0;
+    right: var(--panel-w, 0px);
+    overflow: hidden;
+    pointer-events: none;
+    z-index: var(--z-raised);
+  }
+  .outline {
+    position: absolute;
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .outline[data-status="sent"],
+  .outline[data-status="working"],
+  .outline[data-status="done"] {
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  .outline[data-hot] {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  /* The chip hangs off the outline's top-left corner on the outside (element and group). */
+  .num {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    place-items: center;
+    min-width: var(--space-16);
+    height: var(--space-16);
+    padding: 0 var(--space-4);
+    /* White on accent is 2.99:1; accent-solid holds 4.68:1. The outline keeps the bright accent. */
+    background: var(--accent-solid);
+    color: var(--content-on-accent);
+    font: var(--text-xs);
+    font-weight: 600;
+    translate: -100% 0;
+  }
+  .num > b {
+    display: block;
+    font: inherit;
+    text-box: trim-both cap alphabetic;
+  }
+  /* Whole object: top-right above the frame, clear of its name label (left). */
+  .outline[data-kind="object"] > .num {
+    left: 100%;
+    translate: -100% -100%;
+  }
+  .outline[data-status="sent"] > .num,
+  .outline[data-status="working"] > .num,
+  .outline[data-status="done"] > .num {
+    background: var(--border-strong);
+  }
+
+  .composer {
+    position: absolute;
+    z-index: var(--z-menu);
+    width: 280px;
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+  }
+  .composerHead {
+    display: flex;
+    align-items: center;
+    gap: var(--space-8);
+    padding: var(--space-4) var(--space-4) 0 var(--space-12);
+  }
+  .crumb {
+    flex: 1;
+    min-width: 0;
+    padding: var(--space-4) 0;
+    font: var(--text-tag);
+    color: var(--content-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .field {
+    display: block;
+    width: 100%;
+    min-height: 56px;
+    max-height: 200px;
+    padding: var(--space-4) var(--space-12) var(--space-12);
+    border: 0;
+    resize: none;
+    field-sizing: content;
+    background: transparent;
+    color: var(--content-primary);
+    font: var(--text-body);
+  }
+  .field:focus-visible {
+    outline: none;
+  }
+  .composer:focus-within {
+    box-shadow:
+      var(--shadow-popover),
+      inset 0 0 0 1px var(--border-strong);
+  }
+  .field::placeholder {
+    color: var(--content-tertiary);
+  }
+
+  .batch {
+    position: absolute;
+    right: calc(var(--panel-w, 0px) + var(--space-16));
+    bottom: var(--space-16);
+    z-index: var(--z-toolbar);
+    display: flex;
+    flex-direction: column;
+    width: 288px;
+    max-height: min(60vh, 480px);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+    /* Appears once per batch, away from the click: one quiet fade. Minimise stays instant. */
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+  @starting-style {
+    .batch {
+      opacity: 0;
+    }
+  }
+  /* Claude can work for minutes: a slow pulse on the number says it is still going. */
+  .outline[data-status="working"] > .num,
+  .row[data-status="working"] .rowNum {
+    animation: working 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes working {
+    to {
+      opacity: 0.45;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .outline[data-status="working"] > .num,
+    .row[data-status="working"] .rowNum {
+      animation: none;
+    }
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-8);
+    padding: var(--space-8) var(--space-8) var(--space-8) var(--space-12);
+    font: var(--text-label);
+    color: var(--content-primary);
+  }
+  .batch:not([data-minimized]) .head {
+    border-bottom: 1px solid var(--border);
+  }
+  .title {
+    display: flex;
+    gap: var(--space-8);
+    min-width: 0;
+  }
+  .count {
+    color: var(--content-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
+  .rows {
+    margin: 0;
+    padding: var(--space-4) 0;
+    list-style: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: var(--space-16) minmax(0, 1fr) var(--space-20);
+    gap: var(--space-8);
+    padding: var(--space-8) var(--space-8) var(--space-8) var(--space-12);
+  }
+  /* Remove shows on row hover or keyboard focus; always on touch, where there is no hover. */
+  .rowAction {
+    opacity: 0;
+  }
+  .row:hover .rowAction,
+  .row:focus-within .rowAction {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .rowAction {
+      opacity: 1;
+    }
+  }
+  .rowNum {
+    font: var(--text-label);
+    font-weight: 600;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .row[data-status="sent"] .rowNum,
+  .row[data-status="working"] .rowNum,
+  .row[data-status="failed"] .rowNum {
+    color: var(--content-tertiary);
+  }
+  .rowBody {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+  .rowText {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    height: auto;
+    padding: 0;
+    justify-content: flex-start;
+    text-align: start;
+    background: transparent;
+    font: var(--text-body);
+    color: var(--content-primary);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .row[data-status="sent"] .rowText,
+  .row[data-status="working"] .rowText,
+  .row[data-status="failed"] .rowText {
+    color: var(--content-secondary);
+  }
+  .rowMeta {
+    display: flex;
+    gap: var(--space-4);
+    min-width: 0;
+    font: var(--text-tag);
+    color: var(--content-tertiary);
+  }
+  .rowStatus {
+    flex: none;
+  }
+  .rowCrumb {
+    min-width: 0;
+    font: var(--text-tag);
+    color: var(--content-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rowNote {
+    font: var(--text-tag);
+    color: var(--content-primary);
+    overflow-wrap: anywhere;
+  }
+  .error {
+    margin: 0;
+    padding: 0 var(--space-12) var(--space-8);
+    font: var(--text-tag);
+    color: var(--danger);
+    overflow-wrap: anywhere;
+  }
+  .foot {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-8);
+    padding: var(--space-8);
+    border-top: 1px solid var(--border);
+  }
+  .foot .error {
+    padding: 0 var(--space-4);
+  }
+  .send {
+    width: 100%;
+  }
+}

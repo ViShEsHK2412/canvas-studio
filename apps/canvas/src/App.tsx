@@ -1,9 +1,10 @@
 import { Button, IconButton, type ToastItem, Toasts } from '@canvas/ui'
-import { Hand, MousePointer2, SquareMousePointer } from 'lucide-react'
+import { Hand, MessageSquare, MousePointer2, SquareMousePointer } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CanvasEngine, type Tool } from './canvas/engine.ts'
 import { FilesPanel, type FilesPanelHandle } from './code/FilesPanel.tsx'
 import { Inspector, type InspectorHandle } from './code/Inspector.tsx'
+import { Comments, type CommentsHandle } from './comments/Comments.tsx'
 import { api, connectEvents } from './state/api.ts'
 import s from './toolbar.module.css'
 
@@ -21,21 +22,35 @@ export function App() {
   const [empty, setEmpty] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [loaded, setLoaded] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const loadRef = useRef<() => void>(() => {})
   const inspectorRef = useRef<InspectorHandle>(null)
   const filesRef = useRef<FilesPanelHandle>(null)
   const [panelWidth, setPanelWidth] = useState(0)
   const onPanel = useCallback((open: boolean, w: number) => setPanelWidth(open ? w : 0), [])
   const [picking, setPicking] = useState(false)
+  const commentsRef = useRef<CommentsHandle>(null)
+  const [commentingIn, setCommentingIn] = useState<string | null>(null)
   const notifyRef = useRef<(level: ToastItem['level'], message: string) => void>(() => {})
 
   useEffect(() => {
     const notify = (level: ToastItem['level'], message: string, action?: ToastItem['action']) => {
       const id = `t${++toastSeq}`
-      setToasts((t) => [...t.slice(-3), { id, level, message, ...(action ? { action } : {}) }])
-      // A toast with an action stays long enough to reach it (8s); plain notices go after 4s.
-      if (level !== 'error')
-        setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 8000 : 4000)
+      setToasts((t) => {
+        // A toast with an action stays long enough to reach it (8s); plain notices 4s; errors stay.
+        const ttl = level === 'error' ? undefined : action ? 8000 : 4000
+        const next = [
+          ...t,
+          { id, level, message, ...(action ? { action } : {}), ...(ttl ? { ttl } : {}) },
+        ]
+        // At most 4: drop the oldest notice first; an unread error is never pushed out.
+        while (next.length > 4) {
+          const i = next.findIndex((x) => x.level !== 'error')
+          next.splice(i === -1 ? 0 : i, 1)
+        }
+        return next
+      })
     }
     notifyRef.current = notify
     const stage = stageRef.current
@@ -47,13 +62,16 @@ export function App() {
         camera: (c) => setZoom(c.zoom),
         entered: (id) => {
           setEntered(id)
+          commentsRef.current?.entered(id)
           if (id === null) inspectorRef.current?.left()
         },
         object: (id, msg) => {
           inspectorRef.current?.message(id, msg)
+          commentsRef.current?.message(id, msg)
           filesRef.current?.message(id, msg)
         },
-        escape: () => inspectorRef.current?.escape() ?? false,
+        escape: () => commentsRef.current?.escape() || (inspectorRef.current?.escape() ?? false),
+        comment: (at) => commentsRef.current?.at(at),
         dblclick: (id) => inspectorRef.current?.dismiss(id),
         stats: (s) => setEmpty(s.total === 0),
         notice: notify,
@@ -68,22 +86,35 @@ export function App() {
     ;(window as unknown as { __canvas: unknown }).__canvas = engine
     let alive = true
     let failed = false
+    let loadedOnce = false
+    let wasOpen = false
     const load = () => {
       failed = false
-      setLoadError(null)
+      setRetrying(true)
       api
         .workspace()
         .then((ws) => {
           if (!alive) return
-          engine.load(ws)
-          setZoom(ws.camera.zoom)
-          for (const w of ws.warnings) notify('warning', w)
+          engine.load(ws, { keepCamera: loadedOnce })
+          if (!loadedOnce) setZoom(ws.camera.zoom)
+          loadedOnce = true
+          setLoadError(null)
+          setLoaded(true)
+          if (ws.warnings.length === 1) notify('warning', ws.warnings[0] as string)
+          else if (ws.warnings.length > 1)
+            notify('warning', `${ws.warnings.length} warnings: ${ws.warnings.join(' · ')}`)
         })
         .catch((e) => {
           if (!alive) return
           failed = true
-          setLoadError((e as Error).message)
+          // Never reached the server (fetch threw) vs. the server answered with an error.
+          setLoadError(
+            e instanceof TypeError
+              ? 'canvas-studio is not answering. It retries as soon as the server is back.'
+              : `${(e as Error).message.replace(/\.$/, '')}. Check the terminal running canvas-studio, then try again.`,
+          )
         })
+        .finally(() => alive && setRetrying(false))
     }
     loadRef.current = load
     load()
@@ -91,11 +122,13 @@ export function App() {
       (m) => {
         void engine.handle(m).catch(() => {})
         if (m.type === 'store') filesRef.current?.storeEvent(m.event)
+        else if (m.type === 'comments') commentsRef.current?.comments(m.comments)
       },
       (open) => {
         setConnected(open)
-        // Back online after a failed first load: try again without making the user reload.
-        if (open && failed) load()
+        // Back online: events sent while the socket was down are lost, so read everything again.
+        if (open && (failed || wasOpen)) load()
+        if (open) wasOpen = true
       },
     )
     return () => {
@@ -112,12 +145,34 @@ export function App() {
       if (e.ctrlKey || e.altKey || e.metaKey) return
       if (e.key === 'v' || e.key === 'V') setTool('select')
       if (e.key === 'h' || e.key === 'H') setTool('hand')
+      if (e.key === 'c' || e.key === 'C') {
+        // C with several objects selected: one comment on all of them (a new round).
+        const sel = selectionRef.current
+        if (sel.length >= 2) commentsRef.current?.group(sel)
+        setTool('comment')
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  useEffect(() => engineRef.current?.setTool(tool), [tool])
+  const selectionRef = useRef(selection)
+  selectionRef.current = selection
+  useEffect(() => {
+    engineRef.current?.setTool(tool)
+    if (tool !== 'comment') commentsRef.current?.off()
+  }, [tool])
+  // Ctrl+Enter sends the batch (also from the composer, which commits first).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key !== 'Enter') return
+      if ((e.target as HTMLElement).closest('input, textarea, .cm-editor')) return
+      e.preventDefault()
+      commentsRef.current?.send()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   // Pick an element in the selected object (DevTools' Ctrl+Shift+C). Inside an object the stub
   // relays the same keys.
@@ -173,6 +228,12 @@ export function App() {
         notify={(level, message) => notifyRef.current(level, message)}
         onOpenFile={(id, file, line) => filesRef.current?.open(id, { file, line })}
       />
+      <Comments
+        ref={commentsRef}
+        engine={() => engineRef.current}
+        notify={(level, message) => notifyRef.current(level, message)}
+        onBusy={setCommentingIn}
+      />
       <FilesPanel
         ref={filesRef}
         engine={() => engineRef.current}
@@ -183,52 +244,82 @@ export function App() {
 
       {loadError ? (
         <div className="empty" role="alert">
-          <p>Could not load the workspace.</p>
-          <p className="hint">
-            {loadError}. Check the terminal running canvas-studio, then try again.
-          </p>
-          <Button variant="secondary" className="retry" onClick={() => loadRef.current()}>
-            Try again
+          <p>Couldn't load the workspace.</p>
+          <p className="hint">{loadError}</p>
+          <Button
+            variant="secondary"
+            className="retry"
+            disabled={retrying}
+            onClick={() => loadRef.current()}
+          >
+            {retrying ? 'Trying…' : 'Try again'}
           </Button>
         </div>
+      ) : !loaded ? (
+        <p className="empty reading" role="status">
+          Reading the workspace…
+        </p>
       ) : (
         empty && (
           <div className="empty">
             <p>No objects yet.</p>
             <p className="hint">Ask Claude Code to make something, or start one yourself.</p>
+            <Button
+              variant="secondary"
+              className="retry"
+              onClick={() => void engineRef.current?.newObject()}
+            >
+              New object
+            </Button>
           </div>
         )
       )}
 
       <div className="status" data-chrome>
-        {!connected && <span className="offline">Reconnecting…</span>}
-        {entered ? (
-          <span className="status-sel">
-            <span className="status-name">
-              {picking ? 'Picking in' : 'Interacting with'}{' '}
-              <b dir="auto">{engineRef.current?.nameOf(entered) ?? entered}</b>
-            </span>
-            <span className="status-hint">{picking ? '· Esc to stop' : '· Esc to leave'}</span>
+        {!connected && (
+          <span className="offline" role="status">
+            Offline · reconnecting, changes may not save
           </span>
-        ) : selection.length ? (
-          <span
-            className="status-sel"
-            title={
-              selection.length === 1 ? engineRef.current?.nameOf(selection[0] as string) : undefined
-            }
-          >
-            <span className="status-name" dir="auto">
-              {selection.length === 1
-                ? (engineRef.current?.nameOf(selection[0] as string) ?? selection[0])
-                : `${selection.length} selected`}
+        )}
+        {/* Tab walks the selection object to object; this says which one it landed on. */}
+        <span className="status-live" aria-live="polite">
+          {entered ? (
+            <span className="status-sel" title={engineRef.current?.nameOf(entered) ?? entered}>
+              <span className="status-name">
+                {commentingIn === entered
+                  ? 'Commenting in'
+                  : picking
+                    ? 'Picking in'
+                    : 'Interacting with'}{' '}
+                <b dir="auto">{engineRef.current?.nameOf(entered) ?? entered}</b>
+              </span>
+              <span className="status-hint">
+                {picking || commentingIn === entered ? '· Esc to stop' : '· Esc to leave'}
+              </span>
             </span>
-          </span>
-        ) : null}
+          ) : selection.length ? (
+            <span
+              className="status-sel"
+              title={
+                selection.length === 1
+                  ? engineRef.current?.nameOf(selection[0] as string)
+                  : undefined
+              }
+            >
+              <span className="status-name" dir="auto">
+                {selection.length === 1
+                  ? (engineRef.current?.nameOf(selection[0] as string) ?? selection[0])
+                  : `${selection.length} selected`}
+              </span>
+            </span>
+          ) : null}
+        </span>
         {/* ds-allow restyle: .zoom keeps a fixed min-width and right-aligns the % so the toolbar doesn't shift as zoom changes */}
         <Button
           variant="ghost"
           className="zoom num"
           title="Zoom to fit (Shift+1)"
+          aria-label={`${Math.round(zoom * 100)}%, zoom to fit`}
           onClick={() => engineRef.current?.fitAll()}
         >
           {Math.round(zoom * 100)}%
@@ -255,11 +346,22 @@ export function App() {
           <Hand size={20} strokeWidth={1.75} aria-hidden />
         </IconButton>
         <IconButton
+          label="Comment"
+          shortcut="C"
+          size="tool"
+          aria-pressed={tool === 'comment'}
+          onClick={() => setTool('comment')}
+        >
+          <MessageSquare size={20} strokeWidth={1.75} aria-hidden />
+        </IconButton>
+        <IconButton
           label="Pick an element"
           shortcut="Ctrl+Shift+C"
           size="tool"
           aria-pressed={picking}
-          disabled={!picking && !entered && selection.length !== 1}
+          unavailable={
+            !picking && !entered && selection.length !== 1 ? 'select one object first' : undefined
+          }
           onClick={togglePick}
         >
           <SquareMousePointer size={20} strokeWidth={1.75} aria-hidden />

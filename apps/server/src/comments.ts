@@ -1,0 +1,372 @@
+// Comments (roadmap Phase 5): a numbered batch of comments, each pinned to an element, an object or a
+// group of objects, with a capture of what the user saw. Nothing reaches Claude until the batch is sent;
+// a Stop hook long-polling /api/hook/wait (Twombly pattern, MIT) wakes the idle Claude Code session.
+// Kept in .canvas/comments.json so the object store's workspace.json schema stays untouched.
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { writeFileAtomic, writeJsonAtomic } from './store/atomic.ts'
+import { StoreError } from './store/types.ts'
+
+export type CommentTarget =
+  | {
+      kind: 'element'
+      object: string
+      /** CSS path that finds the element again (the picker's identity). */
+      path: string
+      /** Short human label, e.g. "button.buy". */
+      label: string
+      /** The element's box in the object's CSS pixels, for the capture. */
+      rect?: { x: number; y: number; width: number; height: number }
+      /** Its rules, most important last (same shape as the picker's). */
+      rules?: { file: string; line: number; selector: string; state?: string }[]
+    }
+  | { kind: 'object'; object: string }
+  | { kind: 'objects'; objects: string[] }
+
+export type CommentStatus = 'draft' | 'sent' | 'working' | 'done'
+
+/**
+ * crop = the target alone with a margin; context = its whole object (or group) with the target
+ * marked; detail = a sharper re-render of a tiny element (docs/planning/12-comment-captures.md).
+ */
+export type CaptureRole = 'crop' | 'context' | 'detail'
+
+export interface CommentCapture {
+  /** File name under .canvas/comments/. */
+  file: string
+  role: CaptureRole
+  /** Cropped from the app window when the comment was made (what the user saw); false = re-rendered. */
+  live: boolean
+  width: number
+  height: number
+  /** Group comments: the object a crop shows. */
+  object?: string
+}
+
+/** Pictures the app took, checked (data from a browser: trust nothing). */
+export interface UploadedCaptures {
+  images: {
+    role: 'crop' | 'context'
+    data: Buffer
+    width: number
+    height: number
+    object?: string
+  }[]
+  missing: ('crop' | 'context')[]
+  detail: boolean
+}
+
+export interface Comment {
+  id: string
+  /** Position in its batch, 1-based; drafts renumber as they are added and removed. */
+  n: number
+  target: CommentTarget
+  text: string
+  status: CommentStatus
+  /** Set when sent. */
+  batch?: string
+  /** Its pictures, in the order Claude sees them. */
+  captures?: CommentCapture[]
+  createdAt: string
+  sentAt?: string
+  resolvedAt?: string
+  /** What Claude changed, or why it could not. */
+  note?: string
+  couldNotDo?: boolean
+  /** A "could not do" result the user has read and closed. */
+  dismissed?: boolean
+}
+
+interface CommentsFile {
+  schema: 1
+  next: number
+  nextBatch: number
+  comments: Comment[]
+  /** Sent batches the hook has already handed to Claude Code. */
+  delivered: string[]
+}
+
+const MAX_TEXT = 4000
+const MAX_COMMENTS = 500
+const MAX_UPLOADS = 6
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024
+/** Order Claude sees a comment's pictures in: the target first, then where it sits. */
+const ROLE_RANK: Record<CaptureRole, number> = { crop: 0, context: 1, detail: 2 }
+const GROUP_RANK: Record<CaptureRole, number> = { context: 0, crop: 1, detail: 2 }
+
+/** Checks the pictures the app uploaded with a new comment. Bad entries are dropped, not fatal. */
+export function checkCaptures(b: unknown, objects: string[]): UploadedCaptures {
+  const o = (b ?? {}) as Record<string, unknown>
+  const roles = ['crop', 'context'] as const
+  const isRole = (v: unknown): v is 'crop' | 'context' => roles.includes(v as 'crop')
+  const images: UploadedCaptures['images'] = []
+  for (const x of (Array.isArray(o.images) ? o.images : []).slice(0, MAX_UPLOADS)) {
+    const i = (x ?? {}) as Record<string, unknown>
+    if (!isRole(i.role) || typeof i.data !== 'string') continue
+    const data = Buffer.from(i.data, 'base64')
+    // JPEG only: starts FF D8 FF.
+    if (data.length < 4 || data.length > MAX_UPLOAD_BYTES) continue
+    if (data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) continue
+    const dim = (v: unknown) =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.min(8000, Math.round(v))) : 1
+    images.push({
+      role: i.role,
+      data,
+      width: dim(i.width),
+      height: dim(i.height),
+      ...(typeof i.object === 'string' && objects.includes(i.object) ? { object: i.object } : {}),
+    })
+  }
+  const missing = (Array.isArray(o.missing) ? o.missing : []).filter(isRole)
+  return { images, missing: [...new Set(missing)], detail: o.detail === true }
+}
+
+const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '')
+
+/** Validate a target coming from the app (data from a browser: trust nothing). */
+export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTarget {
+  const o = (t ?? {}) as Record<string, unknown>
+  const need = (id: unknown) => {
+    if (typeof id !== 'string' || !has(id))
+      throw new StoreError('not_found', `No object ${String(id)}`)
+    return id
+  }
+  if (o.kind === 'object') return { kind: 'object', object: need(o.object) }
+  if (o.kind === 'objects') {
+    const ids = Array.isArray(o.objects) ? [...new Set(o.objects)].slice(0, 200) : []
+    if (ids.length < 2) throw new StoreError('invalid', 'A group comment needs at least 2 objects')
+    return { kind: 'objects', objects: ids.map(need) }
+  }
+  if (o.kind === 'element') {
+    const r = o.rect as Record<string, unknown> | undefined
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+    const path = str(o.path, 400)
+    if (!path) throw new StoreError('invalid', 'An element comment needs a path')
+    return {
+      kind: 'element',
+      object: need(o.object),
+      path,
+      label: str(o.label, 120) || path.split(' ').at(-1) || path,
+      ...(r
+        ? {
+            rect: {
+              x: num(r.x),
+              y: num(r.y),
+              width: Math.max(1, num(r.width)),
+              height: Math.max(1, num(r.height)),
+            },
+          }
+        : {}),
+      ...(Array.isArray(o.rules)
+        ? {
+            rules: (o.rules as Record<string, unknown>[]).slice(0, 50).map((x) => ({
+              file: str(x.file, 200),
+              line: typeof x.line === 'number' ? x.line : 0,
+              selector: str(x.selector, 400),
+              ...(typeof x.state === 'string' ? { state: str(x.state, 30) } : {}),
+            })),
+          }
+        : {}),
+    }
+  }
+  throw new StoreError('invalid', 'target.kind must be element, object or objects')
+}
+
+export const targetObjects = (t: CommentTarget) => (t.kind === 'objects' ? t.objects : [t.object])
+
+export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
+  readonly dir: string
+  private readonly file: string
+  private data: CommentsFile
+
+  constructor(canvasDir: string) {
+    super()
+    this.dir = join(canvasDir, 'comments')
+    this.file = join(canvasDir, 'comments.json')
+    mkdirSync(this.dir, { recursive: true })
+    this.data = { schema: 1, next: 1, nextBatch: 1, comments: [], delivered: [] }
+    if (existsSync(this.file)) {
+      try {
+        const d = JSON.parse(readFileSync(this.file, 'utf8')) as CommentsFile
+        if (d && d.schema === 1 && Array.isArray(d.comments)) this.data = { ...this.data, ...d }
+        // Before captures: one re-rendered picture in `capture`.
+        for (const c of this.data.comments as (Comment & { capture?: string })[]) {
+          if (c.capture && !c.captures)
+            c.captures = [{ file: c.capture, role: 'context', live: false, width: 0, height: 0 }]
+          delete c.capture
+        }
+      } catch {
+        // A broken file starts an empty batch; the old one stays for inspection.
+        writeFileAtomic(`${this.file}.broken`, readFileSync(this.file))
+      }
+    }
+  }
+
+  private save() {
+    writeJsonAtomic(this.file, this.data)
+    this.emit('change', this.list())
+  }
+
+  /** Everything not done, in order: sent and working first (by batch), then drafts. */
+  /** What the canvas shows: everything not done, plus "could not do" results until dismissed. */
+  list(): Comment[] {
+    const rank = (c: Comment) => (c.status === 'draft' ? 1 : 0)
+    return this.data.comments
+      .filter((c) => c.status !== 'done' || (c.couldNotDo && !c.dismissed))
+      .sort(
+        (a, b) => rank(a) - rank(b) || (a.batch ?? '').localeCompare(b.batch ?? '') || a.n - b.n,
+      )
+  }
+
+  get(id: string): Comment {
+    const c = this.data.comments.find((x) => x.id === id)
+    if (!c) throw new StoreError('not_found', `No comment ${id}`)
+    return c
+  }
+
+  /** Drafts continue after the numbers still on the canvas (sent, working), so no two chips match. */
+  private renumberDrafts() {
+    const shown = this.list().filter((c) => c.status !== 'draft')
+    let n = shown.reduce((m, c) => Math.max(m, c.n), 0) + 1
+    for (const c of this.data.comments) if (c.status === 'draft') c.n = n++
+  }
+
+  add(target: CommentTarget, text: string): Comment {
+    const body = str(text, MAX_TEXT).trim()
+    if (!body) throw new StoreError('invalid', 'A comment needs text')
+    if (this.data.comments.length >= MAX_COMMENTS) this.prune()
+    const c: Comment = {
+      id: `c${this.data.next++}`,
+      n: 0,
+      target,
+      text: body,
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+    }
+    this.data.comments.push(c)
+    this.renumberDrafts()
+    this.save()
+    return c
+  }
+
+  edit(id: string, text: string): Comment | null {
+    const c = this.get(id)
+    if (c.status !== 'draft')
+      throw new StoreError('conflict', 'Only a comment that is not sent can change')
+    const body = str(text, MAX_TEXT).trim()
+    if (!body) {
+      this.remove(id)
+      return null
+    }
+    c.text = body
+    this.save()
+    return c
+  }
+
+  /**
+   * Draft or sent (Claude has not started it): gone. Done: a "could not do" result is dismissed and
+   * kept for history. Working: Claude is on it, so it can't be pulled back.
+   */
+  remove(id: string) {
+    const c = this.get(id)
+    if (c.status === 'working')
+      throw new StoreError('conflict', 'Claude is working on this comment; it can not be removed')
+    if (c.status === 'done') {
+      c.dismissed = true
+      this.save()
+      return
+    }
+    this.data.comments = this.data.comments.filter((x) => x !== c)
+    this.dropFiles(c)
+    this.renumberDrafts()
+    this.save()
+  }
+
+  private dropFiles(c: Comment) {
+    for (const p of c.captures ?? []) rmSync(join(this.dir, p.file), { force: true })
+  }
+
+  /** Adds one picture, kept in the order Claude reads them (target, then context, then detail). */
+  addCapture(id: string, cap: Omit<CommentCapture, 'file'>, jpeg: Buffer) {
+    const c = this.data.comments.find((x) => x.id === id)
+    if (!c) return
+    const list = c.captures ?? []
+    let k = list.length
+    while (list.some((x) => x.file === `${id}-${k}.jpg`)) k++
+    const file = `${id}-${k}.jpg`
+    writeFileAtomic(join(this.dir, file), jpeg)
+    const rank = c.target.kind === 'objects' ? GROUP_RANK : ROLE_RANK
+    c.captures = [...list, { file, ...cap }].sort((a, b) => rank[a.role] - rank[b.role])
+    this.save()
+  }
+
+  /** Picture `i` of a comment on disk, or null. */
+  capturePath(c: Comment, i = 0) {
+    const cap = c.captures?.[i]
+    return cap ? join(this.dir, cap.file) : null
+  }
+
+  /** Every draft becomes one numbered batch. */
+  send(): { batch: string; count: number } {
+    const drafts = this.data.comments.filter((c) => c.status === 'draft')
+    if (!drafts.length) throw new StoreError('invalid', 'There are no comments to send')
+    const batch = `b${this.data.nextBatch++}`
+    const at = new Date().toISOString()
+    for (const c of drafts) Object.assign(c, { status: 'sent', batch, sentAt: at })
+    this.save()
+    this.emit('sent')
+    return { batch, count: drafts.length }
+  }
+
+  /** Sent comments not done yet, in batch order. */
+  pending(): Comment[] {
+    return this.list().filter((c) => c.status === 'sent' || c.status === 'working')
+  }
+
+  /** Batches sent but not yet handed to Claude Code by the hook. */
+  undelivered(): string[] {
+    const sent = new Set(this.pending().map((c) => c.batch as string))
+    return [...sent].filter((b) => !this.data.delivered.includes(b))
+  }
+
+  markDelivered(batches: string[]) {
+    this.data.delivered = [...new Set([...this.data.delivered, ...batches])].slice(-200)
+    this.save()
+  }
+
+  start(ids: string[]) {
+    let changed = false
+    for (const id of ids) {
+      const c = this.data.comments.find((x) => x.id === id)
+      if (c?.status === 'sent') {
+        c.status = 'working'
+        changed = true
+      }
+    }
+    if (changed) this.save()
+  }
+
+  resolve(id: string, note: string, couldNotDo = false): Comment {
+    const c = this.get(id)
+    if (c.status === 'draft') throw new StoreError('conflict', `${id} has not been sent`)
+    if (c.status === 'done') return c
+    Object.assign(c, {
+      status: 'done',
+      resolvedAt: new Date().toISOString(),
+      note: str(note, 2000),
+      couldNotDo,
+    })
+    this.save()
+    return c
+  }
+
+  /** Drop the oldest done comments (and their captures) to keep the file small. */
+  private prune() {
+    const done = this.data.comments.filter((c) => c.status === 'done')
+    for (const c of done.slice(0, Math.max(1, done.length - 200))) {
+      this.dropFiles(c)
+      this.data.comments = this.data.comments.filter((x) => x !== c)
+    }
+  }
+}
