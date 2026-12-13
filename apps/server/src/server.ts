@@ -465,6 +465,37 @@ export async function startServer({
           return json(res, 200, { ...store.readObject(id), errors: errors.get(id) ?? [] })
         if (m === 'PUT') return json(res, 200, store.updateObject(id, await readBody(req), 'user'))
       }
+      if (id && parts[3] === 'versions') {
+        store.manifest(id)
+        const n = Number(parts[4])
+        if (!parts[4] && m === 'GET') {
+          const list = store.history.list(id)
+          const latest = list.at(-1)?.n ?? 0
+          return json(res, 200, {
+            versions: list.reverse().map((v) => ({
+              n: v.n,
+              revision: v.revision,
+              time: v.time,
+              by: v.by,
+              ...(v.msg ? { msg: v.msg } : {}),
+              current: v.n === latest,
+            })),
+          })
+        }
+        if (Number.isInteger(n) && n > 0 && !parts[5] && m === 'GET') {
+          const files: Record<string, string> = {}
+          const assets: string[] = []
+          for (const [p, data] of Object.entries(store.history.read(id, n))) {
+            if (/\.(html?|css|m?js|json|svg|txt|md)$/i.test(p)) files[p] = data.toString('utf8')
+            else assets.push(p)
+          }
+          return json(res, 200, { n, files, assets })
+        }
+        if (Number.isInteger(n) && n > 0 && parts[5] === 'restore' && m === 'POST') {
+          const b = await readBody(req)
+          return json(res, 200, store.restoreVersion(id, n, Number(b.baseRevision), 'user'))
+        }
+      }
       if (id && parts[3] === 'errors' && m === 'POST') {
         const b = await readBody(req)
         const list = errors.get(id) ?? []

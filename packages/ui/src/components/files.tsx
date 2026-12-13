@@ -195,8 +195,11 @@ export function FilePanel({
 }
 
 export interface FileBannerProps {
-  /** `warning`: someone else changed the file; `error`: it can't be saved as typed. */
-  tone: 'warning' | 'error'
+  /**
+   * `warning`: someone else changed the file; `error`: it can't be saved as typed; `info`: a mode
+   * the panel is in (an old version open beside now), no problem.
+   */
+  tone: 'info' | 'warning' | 'error'
   children: ReactNode
   /** Buttons, right-aligned (Use theirs / Keep mine / Compare). */
   actions?: ReactNode
@@ -220,6 +223,56 @@ export function FileList({ items, empty }: { items: readonly string[]; empty: st
       {items.map((i) => (
         <li key={i} dir="auto">
           {i}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export interface VersionRow {
+  /** Version number, the row's key. */
+  n: number
+  /** Who and what, e.g. "Claude edited", "Restored from version 4". */
+  label: string
+  /** Relative time shown at the end of the row ("2 min ago"). */
+  when: string
+  /** Exact time, for the tooltip. */
+  title: string
+  /** The version that is on disk now. */
+  current?: boolean
+}
+
+/**
+ * An object's versions, newest first (VS Code Timeline, Figma version history): picking a row
+ * compares it with now; the current one is marked and can't be picked.
+ */
+export function VersionList({
+  rows,
+  selected,
+  onSelect,
+  empty,
+}: {
+  rows: readonly VersionRow[]
+  selected: number | null
+  onSelect: (n: number) => void
+  empty: string
+}) {
+  if (!rows.length) return <p className={s.empty}>{empty}</p>
+  return (
+    <ul className={s.versions}>
+      {rows.map((r) => (
+        <li key={r.n}>
+          <button
+            type="button"
+            className={s.version}
+            aria-pressed={selected === r.n}
+            disabled={r.current}
+            title={r.title}
+            onClick={() => onSelect(r.n)}
+          >
+            <span className={s.versionLabel}>{r.label}</span>
+            <span className={s.versionWhen}>{r.current ? 'Now' : r.when}</span>
+          </button>
         </li>
       ))}
     </ul>

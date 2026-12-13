@@ -184,6 +184,54 @@
     padding-inline-start: 2ch;
     text-indent: -2ch;
   }
+  .versions {
+    margin: 0;
+    padding: var(--space-4) 0;
+    list-style: none;
+    overflow-y: auto;
+    height: 100%;
+    box-sizing: border-box;
+  }
+  .version {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-8);
+    width: 100%;
+    padding: var(--space-6) var(--space-12);
+    border: 0;
+    background: none;
+    color: var(--content-primary);
+    font: var(--text-label);
+    text-align: start;
+    cursor: pointer;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .version:hover:not(:disabled) {
+      background: var(--fill-hover);
+    }
+  }
+  .version[aria-pressed="true"] {
+    background: var(--accent-tint);
+  }
+  .version:disabled {
+    cursor: default;
+  }
+  .version:focus-visible {
+    outline: 1px solid var(--focus);
+    outline-offset: -1px;
+  }
+  .versionLabel {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .versionWhen {
+    flex-shrink: 0;
+    color: var(--content-tertiary);
+    font-variant-numeric: tabular-nums;
+  }
   .empty {
     margin: 0;
     padding: var(--space-12);

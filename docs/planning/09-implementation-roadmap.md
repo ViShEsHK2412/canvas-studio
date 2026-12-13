@@ -245,6 +245,16 @@ Tasks
 
 **Done when:** A17/A18 pass under fault injection; restore works; skill loop done.
 
+Plan: [13 · persistence and history](13-persistence-history.md), research [12](../research/12-persistence-history.md).
+
+Results (2026-12-14)
+- Crash test (`store/crash.test.ts`): 40 kills mid-write on one folder, the workspace checked after each restart. It finds 4 kinds of damage in the old code (a temp file read as a version, history missing the last edit, temp and staging leftovers) and passes on the new code.
+- Recovery on start: our own temp files swept, creates roll forward from a commit marker or back without one, a torn last line of `events.jsonl` dropped, a last good `workspace.json` kept as the fallback, history made to end with what is on disk.
+- Watcher (`watcher.test.ts`, 8 tests): Vim and JetBrains save patterns, a 200-file checkout, files deleted underneath, and a folder removed and brought back keeping its place and round. 3 of these fail on the old code.
+- Restore a version: store + API (`versions.test.ts`, 7 tests). It adds a new revision, is revision-checked and never merges with the next edit.
+- Versions tab in the files panel: pick a version to compare it with now (both sides read-only), Restore, then Undo from the toast. Checked in the app on port 4330. That check found and fixed an existing bug: a file deleted underneath was written back empty by the panel.
+- Left: the skill loop on the Versions tab.
+
 ---
 
 ## Phase 8 · Performance at scale (M6)

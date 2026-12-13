@@ -11,7 +11,16 @@
 // - Runtime errors the object reports show at their line and as a red dot on the tab.
 
 import type { FromObject } from '@canvas/runtime'
-import { Button, Dialog, FileBanner, FileList, FilePanel, type FileTab } from '@canvas/ui'
+import {
+  Button,
+  Dialog,
+  FileBanner,
+  FileList,
+  FilePanel,
+  type FileTab,
+  VersionList,
+  type VersionRow,
+} from '@canvas/ui'
 import {
   useCallback,
   useEffect,
@@ -35,6 +44,7 @@ const loadEditor = () => {
 
 const ORDER = ['styles.css', 'index.html', 'script.js']
 const ASSETS = '__assets'
+const VERSIONS = '__versions'
 const MIN_W = 320
 const SAVE_DELAY = 400
 const WIDTH_KEY = 'canvas.filesPanel.width'
@@ -56,6 +66,44 @@ interface Loaded {
   server: Record<string, string>
   assets: string[]
 }
+
+interface Version {
+  n: number
+  time: string
+  by: string
+  msg?: string
+  current: boolean
+}
+
+/** A version opened for comparison: its text files, shown left of what is on disk now. */
+interface Viewing {
+  n: number
+  label: string
+  files: Record<string, string>
+}
+
+const ago = (iso: string) => {
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000)
+  if (s < 45) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/** What happened in a version, in the words the rest of the app uses for authors. */
+const versionLabel = (v: Version) =>
+  v.msg ??
+  (v.n === 1
+    ? v.by === 'agent'
+      ? 'Created by Claude'
+      : v.by === 'user'
+        ? 'Created by you'
+        : 'Found on disk'
+    : v.by === 'agent'
+      ? 'Claude edited'
+      : v.by === 'user'
+        ? 'You edited'
+        : 'Edited outside canvas-studio')
 
 interface Conflict {
   files: string[]
@@ -84,7 +132,11 @@ export function FilesPanel({
   engine: () => CanvasEngine | null
   /** The object the panel should follow (entered, else the one selected), or null. */
   target: string | null
-  notify: (level: 'info' | 'warning' | 'error', message: string) => void
+  notify: (
+    level: 'info' | 'warning' | 'error',
+    message: string,
+    action?: { label: string; run: () => void },
+  ) => void
   onOpenChange: (open: boolean, width: number) => void
 }) {
   const [open, setOpen] = useState(false)
@@ -105,6 +157,10 @@ export function FilesPanel({
   const [loadError, setLoadError] = useState<string | null>(null)
   /** The open object went to the trash: offer it back. */
   const [deleted, setDeleted] = useState<string | null>(null)
+  /** The open object's versions, newest first, once the Versions tab asked for them. */
+  const [versions, setVersions] = useState<Version[] | null>(null)
+  const [viewing, setViewing] = useState<Viewing | null>(null)
+  const [restoring, setRestoring] = useState(false)
 
   const hostRef = useRef<HTMLDivElement>(null)
   const compareRef = useRef<HTMLDivElement>(null)
@@ -116,8 +172,8 @@ export function FilesPanel({
   const queue = useRef<Promise<void>>(Promise.resolve())
   const revealAt = useRef<{ file: string; line: number } | null>(null)
   // The latest state, for callbacks that outlive a render (timers, events, the save queue).
-  const live = useRef({ loaded, mine, conflict, open })
-  live.current = { loaded, mine, conflict, open }
+  const live = useRef({ loaded, mine, conflict, open, tab, viewing })
+  live.current = { loaded, mine, conflict, open, tab, viewing }
 
   useEffect(() => onOpenChange(open, width), [open, width, onOpenChange])
   useEffect(() => {
@@ -127,12 +183,14 @@ export function FilesPanel({
   }, [])
   const shownWidth = Math.min(Math.max(width, MIN_W), maxW)
 
-  const files = loaded
+  // While a version is open, files it had that were deleted since get a tab too.
+  const names = loaded
+    ? new Set([...Object.keys(loaded.server), ...Object.keys(viewing?.files ?? {})])
+    : null
+  const files = names
     ? [
-        ...ORDER.filter((f) => f in loaded.server),
-        ...Object.keys(loaded.server)
-          .filter((f) => !ORDER.includes(f))
-          .sort((a, b) => a.localeCompare(b)),
+        ...ORDER.filter((f) => names.has(f)),
+        ...[...names].filter((f) => !ORDER.includes(f)).sort((a, b) => a.localeCompare(b)),
       ]
     : []
 
@@ -152,10 +210,12 @@ export function FilesPanel({
       setMine({})
       setConflict(null)
       setComparing(false)
+      setViewing(null)
+      setVersions(null)
       setParseNote({})
       setRuntime({})
       setTab((t) =>
-        t in o.files || t === ASSETS
+        t in o.files || t === ASSETS || t === VERSIONS
           ? t
           : (ORDER.find((f) => f in o.files) ?? Object.keys(o.files)[0] ?? ASSETS),
       )
@@ -326,7 +386,8 @@ export function FilesPanel({
 
   // One editor per file of the loaded object; rebuilt when another object loads.
   const loadedId = loaded?.id
-  const fileKey = files.join('|')
+  // Only files the object has now get an editor; a file only an open version had shows in compare.
+  const fileKey = files.filter((f) => loaded && f in loaded.server).join('|')
   // biome-ignore lint/correctness/useExhaustiveDependencies: rebuild only when the object or its file list changes; text changes go through setText
   useLayoutEffect(() => {
     const host = hostRef.current
@@ -354,7 +415,7 @@ export function FilesPanel({
 
   // Show only the current tab's editor; jump to a requested line.
   useLayoutEffect(() => {
-    for (const [file, { el }] of editors.current) el.hidden = file !== tab || comparing
+    for (const [file, { el }] of editors.current) el.hidden = file !== tab || comparing || !!viewing
     const r = revealAt.current
     if (r && editors.current.has(r.file)) {
       revealAt.current = null
@@ -378,20 +439,97 @@ export function FilesPanel({
   // --- compare -------------------------------------------------------------------------------
 
   const compareView = useRef<{ mine(): string; destroy(): void } | null>(null)
+  // A conflict compares theirs with my unsaved text (mine editable); an open version compares that
+  // version with what is on disk now (both read-only).
+  const comparingVersion = !!viewing && !conflict && tab !== ASSETS && tab !== VERSIONS
+  const versionText = comparingVersion ? (viewing?.files[tab] ?? '') : null
+  const nowText = comparingVersion ? (loaded?.server[tab] ?? '') : null
   useLayoutEffect(() => {
     const host = compareRef.current
-    const file = conflict?.files[0]
-    if (!comparing || !mod || !host || !file || !conflict) return
-    compareView.current = mod.createCompare(host, {
-      file,
-      mine: live.current.mine[file] ?? '',
-      theirs: conflict.theirs[file] ?? '',
-    })
+    if (!mod || !host) return
+    if (comparing && conflict?.files[0]) {
+      const file = conflict.files[0]
+      compareView.current = mod.createCompare(host, {
+        file,
+        mine: live.current.mine[file] ?? '',
+        theirs: conflict.theirs[file] ?? '',
+      })
+    } else if (versionText !== null && nowText !== null) {
+      compareView.current = mod.createCompare(host, {
+        file: tab,
+        mine: nowText,
+        theirs: versionText,
+        readOnly: true,
+      })
+    } else return
     return () => {
       compareView.current?.destroy()
       compareView.current = null
     }
-  }, [comparing, mod, conflict])
+  }, [comparing, mod, conflict, versionText, nowText, tab])
+
+  // --- versions ------------------------------------------------------------------------------
+
+  const loadVersions = useCallback(async (id: string) => {
+    try {
+      const r = await api.versions(id)
+      if (live.current.loaded?.id === id) setVersions(r.versions)
+    } catch {
+      if (live.current.loaded?.id === id) setVersions([])
+    }
+  }, [])
+  useEffect(() => {
+    if (tab === VERSIONS && loaded && !versions) void loadVersions(loaded.id)
+  }, [tab, loaded, versions, loadVersions])
+
+  const openVersion = async (n: number) => {
+    const l = live.current.loaded
+    const v = versions?.find((x) => x.n === n)
+    if (!l || !v) return
+    try {
+      const r = await api.version(l.id, n)
+      if (live.current.loaded?.id !== l.id) return
+      setViewing({ n, label: versionLabel(v), files: r.files })
+    } catch (e) {
+      notify('error', `Couldn't open version ${n}: ${(e as Error).message}`)
+    }
+  }
+
+  const restore = async (n: number) => {
+    const l = live.current.loaded
+    if (!l) return
+    const before = versions?.find((v) => v.current)?.n
+    setRestoring(true)
+    try {
+      const r = await api.restoreVersion(l.id, n, l.revision)
+      setViewing(null)
+      setVersions(null)
+      setTab((t) => (t === VERSIONS ? t : (ORDER.find((f) => f in l.server) ?? t)))
+      notify(
+        'info',
+        `Restored version ${n}`,
+        before
+          ? {
+              label: 'Undo',
+              run: () =>
+                void api
+                  .restoreVersion(l.id, before, r.revision)
+                  .catch((e) => notify('error', `Couldn't undo: ${(e as Error).message}`)),
+            }
+          : undefined,
+      )
+    } catch (e) {
+      notify(
+        'error',
+        e instanceof ApiError && e.status === 409
+          ? 'Someone changed this object meanwhile. Look at the newest version and try again.'
+          : `Couldn't restore version ${n}: ${(e as Error).message}`,
+      )
+      setVersions(null)
+    } finally {
+      setRestoring(false)
+    }
+  }
 
   const takeTheirs = () => {
     const c = live.current.conflict
@@ -480,6 +618,9 @@ export function FilesPanel({
           return
         }
         if (e.type !== 'object.changed' || e.id !== l.id || e.revision <= l.revision) return
+        // The list is stale now; the Versions tab refetches when it shows.
+        setVersions(null)
+        if (live.current.tab === VERSIONS) void loadVersions(l.id)
         void api.object(l.id).then((o) => {
           const cur = live.current.loaded
           if (!cur || cur.id !== l.id || o.manifest.revision <= cur.revision) return
@@ -492,7 +633,10 @@ export function FilesPanel({
           const next = { ...cur, revision: o.manifest.revision, server: o.files, assets: o.assets }
           live.current.loaded = next
           setLoaded(next)
-          for (const f of touched) editors.current.get(f)?.editor.setText(o.files[f] ?? '')
+          // A file deleted underneath loses its tab when the editors rebuild; emptying its editor
+          // here would read as a typed edit and save the file back.
+          for (const f of touched)
+            if (f in o.files) editors.current.get(f)?.editor.setText(o.files[f] as string)
         })
       },
       message(id, msg) {
@@ -512,7 +656,7 @@ export function FilesPanel({
         })
       },
     }),
-    [closePanel, notify, switchTo],
+    [closePanel, notify, switchTo, loadVersions],
   )
 
   // Ctrl+Shift+E closes it from inside the editor too (the app's listener skips .cm-editor).
@@ -538,8 +682,10 @@ export function FilesPanel({
                 : null,
         })),
         { id: ASSETS, label: 'assets' },
+        { id: VERSIONS, label: 'versions' },
       ]
   const note = parseNote[tab]
+  const dirty = Object.keys(mine).some((f) => mine[f] !== loaded?.server[f])
   const banner = conflict ? (
     <FileBanner
       tone="warning"
@@ -562,6 +708,30 @@ export function FilesPanel({
       {byWho(conflict.by)} changed {conflict.files.join(', ')} while you were typing. Nothing has
       been overwritten.
       {comparing ? ' Left: theirs. Right: yours, editable.' : ''}
+    </FileBanner>
+  ) : viewing ? (
+    <FileBanner
+      tone="info"
+      actions={
+        <>
+          <Button
+            variant="secondary"
+            disabled={dirty || restoring}
+            title={dirty ? 'Your edits are still saving' : undefined}
+            onClick={() => void restore(viewing.n)}
+          >
+            Restore
+          </Button>
+          <Button variant="ghost" onClick={() => setViewing(null)}>
+            Done
+          </Button>
+        </>
+      }
+    >
+      Version {viewing.n}: {viewing.label}.{' '}
+      {tab === VERSIONS || tab === ASSETS
+        ? 'Pick a file tab to compare it with now.'
+        : 'Left: that version. Right: now.'}
     </FileBanner>
   ) : note ? (
     <FileBanner tone="error">
@@ -632,11 +802,35 @@ export function FilesPanel({
         <div
           ref={hostRef}
           className={s.host}
-          hidden={tab === ASSETS || comparing}
+          hidden={tab === ASSETS || tab === VERSIONS || comparing || !!viewing}
           data-own-keys=""
         />
-        {comparing ? <div ref={compareRef} className={s.host} data-own-keys="" /> : null}
+        {comparing || comparingVersion ? (
+          <div ref={compareRef} className={s.host} data-own-keys="" />
+        ) : null}
         {tab === ASSETS && loaded ? <FileList items={loaded.assets} empty="No assets." /> : null}
+        {tab === VERSIONS && loaded ? (
+          versions ? (
+            <VersionList
+              rows={versions.map(
+                (v): VersionRow => ({
+                  n: v.n,
+                  label: versionLabel(v),
+                  when: ago(v.time),
+                  title: new Date(v.time).toLocaleString(),
+                  current: v.current,
+                }),
+              )}
+              selected={viewing?.n ?? null}
+              onSelect={(n) => void openVersion(n)}
+              empty="No versions yet."
+            />
+          ) : (
+            <p className={s.note} role="status">
+              Reading the versions…
+            </p>
+          )
+        ) : null}
       </FilePanel>
       <Dialog
         open={!!guard}

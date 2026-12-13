@@ -32,7 +32,9 @@ export function App() {
   const [picking, setPicking] = useState(false)
   const commentsRef = useRef<CommentsHandle>(null)
   const [commentingIn, setCommentingIn] = useState<string | null>(null)
-  const notifyRef = useRef<(level: ToastItem['level'], message: string) => void>(() => {})
+  const notifyRef = useRef<
+    (level: ToastItem['level'], message: string, action?: ToastItem['action']) => void
+  >(() => {})
 
   useEffect(() => {
     const notify = (level: ToastItem['level'], message: string, action?: ToastItem['action']) => {
@@ -238,7 +240,7 @@ export function App() {
         ref={filesRef}
         engine={() => engineRef.current}
         target={target}
-        notify={(level, message) => notifyRef.current(level, message)}
+        notify={(level, message, action) => notifyRef.current(level, message, action)}
         onOpenChange={onPanel}
       />
 

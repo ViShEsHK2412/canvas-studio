@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { extname, join, relative, sep } from 'node:path'
 import { renameWithRetry, writeFileAtomic, writeJsonAtomic } from './atomic.ts'
-import { History, sha256 } from './history.ts'
+import { ATOMIC_TMP, History, sha256, sweepTemp } from './history.ts'
 import {
   type Author,
   type Camera,
@@ -35,6 +35,27 @@ export const COL_GAP = 160
 export const LABEL_SPACE = 80
 
 const TEXT_EXT = new Set(['.html', '.htm', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.md'])
+
+/**
+ * Files that are never part of an object: our own crash leftovers and what editors and the OS drop
+ * next to a file while saving (Vim's swap files and 4913 probe, JetBrains safe-write, Emacs locks,
+ * Chrome's .crswap, backup~ files, Finder and Explorer metadata).
+ */
+export function isJunkFile(name: string): boolean {
+  return (
+    ATOMIC_TMP.test(name) ||
+    name.endsWith('~') ||
+    name === '4913' ||
+    /^\..*\.sw[a-p]$/.test(name) ||
+    name.startsWith('.#') ||
+    name.includes('___jb_tmp___') ||
+    name.includes('___jb_old___') ||
+    name.endsWith('.crswap') ||
+    name === '.DS_Store' ||
+    name === 'Thumbs.db' ||
+    name === 'desktop.ini'
+  )
+}
 
 export interface NewObject {
   name: string
@@ -66,6 +87,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
   readonly history: History
   private ws!: WorkspaceFile
   private manifests = new Map<string, Manifest>()
+  /** Where objects removed outside the app sat, so a folder that comes back (git checkout) keeps its place. */
+  private removedOutside = new Map<string, { layout: Layout; round: Round | undefined }>()
   readonly warnings: string[] = []
 
   readonly root: string
@@ -86,25 +109,81 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     return join(this.root, 'workspace.json')
   }
 
+  private get lastGoodPath() {
+    return join(this.canvasDir, 'workspace.last-good.json')
+  }
+
+  /** Parse a workspace file, or null when it is missing or not a workspace. */
+  private static parseWorkspace(path: string): WorkspaceFile {
+    const ws = JSON.parse(readFileSync(path, 'utf8')) as WorkspaceFile
+    if (
+      !ws ||
+      typeof ws !== 'object' ||
+      !Array.isArray(ws.rounds) ||
+      typeof ws.objects !== 'object'
+    )
+      throw new Error('bad shape')
+    return ws
+  }
+
+  /**
+   * Finish what a killed process left half done: temp files from interrupted writes, and creates that
+   * were staged but not moved in. A create whose commit marker was written rolls forward (every
+   * folder was complete by then); one without it rolls back. Returns the round each rolled-forward
+   * object belongs to.
+   */
+  private recover(): Map<string, Round> {
+    sweepTemp(this.objectsDir)
+    sweepTemp(join(this.canvasDir, 'trash'))
+    for (const name of readdirSync(this.root))
+      if (ATOMIC_TMP.test(name)) rmSync(join(this.root, name), { force: true })
+    for (const name of existsSync(this.canvasDir) ? readdirSync(this.canvasDir) : [])
+      if (ATOMIC_TMP.test(name)) rmSync(join(this.canvasDir, name), { force: true })
+    const rounds = new Map<string, Round>()
+    const staging = join(this.canvasDir, 'staging')
+    if (!existsSync(staging)) return rounds
+    for (const batch of readdirSync(staging)) {
+      const dir = join(staging, batch)
+      const commit = join(dir, 'commit.json')
+      if (existsSync(commit)) {
+        try {
+          const plan = JSON.parse(readFileSync(commit, 'utf8')) as { round: Round; ids: string[] }
+          for (const id of plan.ids) {
+            if (existsSync(join(dir, id)) && !existsSync(join(this.objectsDir, id)))
+              renameWithRetry(join(dir, id), join(this.objectsDir, id))
+            rounds.set(id, plan.round)
+          }
+          this.warnings.push(`finished creating ${plan.ids.join(', ')} after a crash`)
+        } catch (error) {
+          this.warnings.push(`staging ${batch} could not be finished: ${(error as Error).message}`)
+        }
+      }
+      rmSync(dir, { recursive: true, force: true })
+    }
+    return rounds
+  }
+
   private load() {
+    const recovered = this.recover()
     let ws: WorkspaceFile | null = null
     if (existsSync(this.wsPath)) {
       try {
-        ws = JSON.parse(readFileSync(this.wsPath, 'utf8')) as WorkspaceFile
-        if (
-          !ws ||
-          typeof ws !== 'object' ||
-          !Array.isArray(ws.rounds) ||
-          typeof ws.objects !== 'object'
-        )
-          throw new Error('bad shape')
+        ws = Store.parseWorkspace(this.wsPath)
+        writeJsonAtomic(this.lastGoodPath, ws)
       } catch (error) {
         const backup = `${this.wsPath}.broken-${Date.now()}`
         renameSync(this.wsPath, backup)
-        this.warnings.push(
-          `workspace.json could not be read (${(error as Error).message}); kept as ${backup}`,
-        )
-        ws = null
+        try {
+          ws = Store.parseWorkspace(this.lastGoodPath)
+          this.warnings.push(
+            `workspace.json could not be read (${(error as Error).message}); kept as ${backup} and opened the last good copy from the previous start`,
+          )
+        } catch {
+          this.warnings.push(
+            `workspace.json could not be read (${(error as Error).message}); kept as ${backup}`,
+          )
+          ws = null
+        }
       }
     }
     this.ws = ws ?? {
@@ -143,9 +222,26 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       }
     }
     const orphans = [...this.manifests.keys()].filter((id) => !this.ws.objects[id]).sort()
-    if (orphans.length) {
+    for (const id of orphans.filter((o) => recovered.has(o))) {
+      // A create finished by recover(): back into the round it was made for.
+      const planned = recovered.get(id) as Round
+      let round = this.ws.rounds.find((r) => r.id === planned.id)
+      if (!round) {
+        round = planned
+        this.ws.rounds.push(round)
+      }
+      const m = this.manifests.get(id) as Manifest
+      if (m.round !== round.id) {
+        m.round = round.id
+        this.writeManifest(m)
+      }
+      this.placeInRound(id, round)
+      changed = true
+    }
+    const lost = orphans.filter((o) => !recovered.has(o))
+    if (lost.length) {
       const round = this.newRound('Found on disk')
-      for (const id of orphans) {
+      for (const id of lost) {
         const m = this.manifests.get(id) as Manifest
         m.round = round.id
         this.writeManifest(m)
@@ -205,15 +301,19 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       createdBy: m.createdBy ?? 'external',
       lastEditBy: m.lastEditBy ?? m.createdBy ?? 'external',
     }
-    // Files changed while the server was off: count it as an external edit.
-    if (typeof m.contentHash === 'string' && m.contentHash !== hash) {
+    // Files changed while the server was off: count it as an external edit. An empty hash is a create
+    // that a crash interrupted before its hash was written, not an edit.
+    if (typeof m.contentHash === 'string' && m.contentHash !== '' && m.contentHash !== hash) {
       fixed.revision += 1
       fixed.lastEditBy = 'external'
       fixed.updatedAt = now()
     }
     if (JSON.stringify(m) !== JSON.stringify(fixed)) this.writeManifest(fixed)
-    if (this.history.latest(id) === 0)
-      this.history.record(id, fixed.revision, this.readAll(id), fixed.lastEditBy)
+    // A kill can land between writing the files and recording their version: the history must always
+    // end with what is on disk, or restoring "the latest version" would lose that last edit.
+    const files = this.readAll(id)
+    if (!this.history.isLatest(id, files))
+      this.history.record(id, fixed.revision, files, fixed.lastEditBy)
     return fixed
   }
 
@@ -230,10 +330,21 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     const root = join(this.objectsDir, id)
     const out: string[] = []
     const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        if (name.endsWith('.tmp')) continue
+      let names: string[]
+      try {
+        names = readdirSync(dir)
+      } catch {
+        return // Removed while we looked (git checkout, a delete in Explorer): nothing to list.
+      }
+      for (const name of names) {
+        if (isJunkFile(name)) continue
         const full = join(dir, name)
-        const st = statSync(full)
+        let st: ReturnType<typeof statSync>
+        try {
+          st = statSync(full)
+        } catch {
+          continue
+        }
         if (st.isDirectory()) walk(full)
         else if (st.isFile()) {
           const rel = relative(root, full).split(sep).join('/')
@@ -247,8 +358,13 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
 
   private readAll(id: string): Record<string, Uint8Array> {
     const out: Record<string, Uint8Array> = {}
-    for (const p of this.listFiles(id))
-      out[p] = readFileSync(join(this.objectsDir, id, ...p.split('/')))
+    for (const p of this.listFiles(id)) {
+      try {
+        out[p] = readFileSync(join(this.objectsDir, id, ...p.split('/')))
+      } catch {
+        // Deleted between the listing and the read; the watcher reports the delete next.
+      }
+    }
     return out
   }
 
@@ -309,9 +425,14 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     const files: Record<string, string> = {}
     const assets: string[] = []
     for (const p of this.listFiles(id)) {
-      if (TEXT_EXT.has(extname(p).toLowerCase()))
-        files[p] = readFileSync(join(this.objectsDir, id, ...p.split('/')), 'utf8')
-      else assets.push(p)
+      if (!TEXT_EXT.has(extname(p).toLowerCase())) assets.push(p)
+      else {
+        try {
+          files[p] = readFileSync(join(this.objectsDir, id, ...p.split('/')), 'utf8')
+        } catch {
+          // Deleted between the listing and the read.
+        }
+      }
     }
     return { manifest, files, assets }
   }
@@ -434,6 +555,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
         }
         writeJsonAtomic(join(dir, 'manifest.json'), manifest)
       }
+      // Commit point: every folder is complete. A kill after this rolls forward on the next start.
+      writeJsonAtomic(join(staging, 'commit.json'), { round, ids })
       for (const id of ids) renameWithRetry(join(staging, id), join(this.objectsDir, id))
     } catch (error) {
       for (const id of ids) rmSync(join(this.objectsDir, id), { recursive: true, force: true })
@@ -533,12 +656,63 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     return { revision: m.revision, changed }
   }
 
+  /**
+   * Bring back version `n` of an object as a new revision (planning/03 §5: history only grows).
+   * Revision-checked like any edit, so it never silently overwrites a newer one.
+   */
+  restoreVersion(id: string, n: number, baseRevision: number, by: Author) {
+    const m = this.manifest(id)
+    if (baseRevision !== m.revision)
+      throw new StoreError('conflict', `${id} is at revision ${m.revision}, not ${baseRevision}`, {
+        revision: m.revision,
+        files: this.readObject(id).files,
+      })
+    const target = this.history.read(id, n)
+    const current = this.readAll(id)
+    const changed = [
+      ...Object.keys(current).filter((p) => !(p in target)),
+      ...Object.keys(target).filter(
+        (p) =>
+          !(p in current) || !Buffer.from(current[p] as Uint8Array).equals(target[p] as Buffer),
+      ),
+    ]
+    if (!changed.length) return { revision: m.revision, changed, version: this.history.latest(id) }
+    for (const p of changed) {
+      const path = join(this.objectsDir, id, ...p.split('/'))
+      const data = target[p]
+      if (data) writeFileAtomic(path, data)
+      else rmSync(path, { force: true })
+    }
+    m.revision += 1
+    m.contentHash = this.computeHash(id)
+    m.updatedAt = now()
+    m.lastEditBy = by
+    this.writeManifest(m)
+    const version = this.history.record(
+      id,
+      m.revision,
+      this.readAll(id),
+      by,
+      Date.now(),
+      `Restored from version ${n}`,
+    )
+    this.history.event({ by, type: 'update', id, revision: m.revision })
+    this.emit('change', { type: 'object.changed', id, revision: m.revision, files: changed, by })
+    return { revision: m.revision, changed, version }
+  }
+
   /** The watcher saw files change on disk. Returns the change if the content really differs. */
   /** `files`: changed paths relative to the object folder, when known (the app hot-swaps CSS-only changes). */
   externalChange(id: string, files: string[] = []) {
     if (!existsSync(join(this.objectsDir, id, 'index.html'))) {
       // Folder (or its index.html) removed outside the app: forget it; history keeps its versions.
       if (!existsSync(join(this.objectsDir, id)) && this.manifests.has(id)) {
+        const layout = this.ws.objects[id]
+        if (layout)
+          this.removedOutside.set(id, {
+            layout,
+            round: this.ws.rounds.find((r) => r.id === this.manifests.get(id)?.round),
+          })
         this.manifests.delete(id)
         delete this.ws.objects[id]
         this.saveWorkspace()
@@ -550,13 +724,22 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     if (!this.manifests.has(id)) {
       // A new folder appeared (copied in by hand or by an agent writing files directly).
       this.manifests.set(id, this.readManifest(id))
-      const round =
-        this.ws.rounds.find((r) => r.name === 'Found on disk') ?? this.newRound('Found on disk')
       const m = this.manifests.get(id) as Manifest
-      m.round = round.id
-      this.writeManifest(m)
-      this.placeInRound(id, round)
+      const before = this.removedOutside.get(id)
+      this.removedOutside.delete(id)
+      let round = before?.round
+      if (round && !this.ws.rounds.some((r) => r.id === (round as Round).id))
+        this.ws.rounds.push(round)
+      round ??=
+        this.ws.rounds.find((r) => r.name === 'Found on disk') ?? this.newRound('Found on disk')
+      if (m.round !== round.id) {
+        m.round = round.id
+        this.writeManifest(m)
+      }
+      if (before) this.ws.objects[id] = before.layout
+      else this.placeInRound(id, round)
       this.saveWorkspace()
+      if (before) this.emit('change', { type: 'rounds.changed' })
       this.emit('change', { type: 'objects.created', ids: [id], round: round.id })
       return { id, revision: m.revision }
     }

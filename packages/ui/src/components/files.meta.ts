@@ -45,3 +45,17 @@ export const fileListMeta = {
   ],
   example: '<FileList items={assets} empty="No assets." />',
 } satisfies ComponentMeta
+
+export const versionListMeta = {
+  component: 'VersionList',
+  whenNotToUse: [
+    {
+      when: 'A list of names nobody picks (assets, files)',
+      why: 'Every row is a button that opens a comparison.',
+      instead: '<FileList>',
+    },
+  ],
+  limits: { maxLabelChars: 40 },
+  aliases: ['history', 'versions', 'timeline', 'revisions'],
+  example: '<VersionList rows={rows} selected={n} onSelect={compare} empty="No versions yet." />',
+} satisfies ComponentMeta

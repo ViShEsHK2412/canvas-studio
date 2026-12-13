@@ -140,6 +140,30 @@ export const api = {
     }),
   createObjects: (body: unknown) =>
     call<{ round: string; ids: string[] }>('POST', '/api/objects', body),
+  /** An object's versions, newest first. */
+  versions: (id: string) =>
+    call<{
+      versions: {
+        n: number
+        revision: number
+        time: string
+        by: string
+        msg?: string
+        current: boolean
+      }[]
+    }>('GET', `/api/objects/${id}/versions`),
+  version: (id: string, n: number) =>
+    call<{ n: number; files: Record<string, string>; assets: string[] }>(
+      'GET',
+      `/api/objects/${id}/versions/${n}`,
+    ),
+  /** Bring version `n` back as a new revision; 409 `conflict` when the object moved on. */
+  restoreVersion: (id: string, n: number, baseRevision: number) =>
+    call<{ revision: number; changed: string[]; version: number }>(
+      'POST',
+      `/api/objects/${id}/versions/${n}/restore`,
+      { baseRevision },
+    ),
   restoreObjects: (ids: string[]) =>
     call<{ restored: string[] }>('POST', '/api/objects/restore', { ids }),
   deleteObjects: (ids: string[]) => call('POST', '/api/objects/delete', { ids }),

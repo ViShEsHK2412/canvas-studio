@@ -332,7 +332,7 @@ export function createEditor(
  */
 export function createCompare(
   parent: HTMLElement,
-  options: { file: string; mine: string; theirs: string },
+  options: { file: string; mine: string; theirs: string; readOnly?: boolean },
 ) {
   const lang = language(langOf(options.file))
   const base = [lineNumbers(), syntaxHighlighting(highlight), theme, ...lang]
@@ -344,7 +344,9 @@ export function createCompare(
     },
     b: {
       doc: options.mine,
-      extensions: [...base, history(), keymap.of([...defaultKeymap, ...historyKeymap])],
+      extensions: options.readOnly
+        ? [...base, EditorState.readOnly.of(true), EditorView.editable.of(false)]
+        : [...base, history(), keymap.of([...defaultKeymap, ...historyKeymap])],
     },
     highlightChanges: true,
     gutter: true,
