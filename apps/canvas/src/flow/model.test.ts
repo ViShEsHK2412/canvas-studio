@@ -3,13 +3,17 @@ import type { FlowStep } from '../state/api.ts'
 import {
   addBeside,
   addChild,
+  addPrompt,
   append,
   blocksOf,
   copyOf,
   graft,
+  nameOf,
+  promptChars,
   remove,
   removeAll,
   rows,
+  setPrompt,
 } from './model.ts'
 
 const flow: FlowStep[] = [
@@ -97,5 +101,32 @@ describe('templates', () => {
       { id: 's3', skill: 'verify', phase: 'after' },
       { id: 's4', skill: 'better-ui', phase: 'after', beside: 's2' },
     ])
+  })
+})
+
+describe('prompt steps', () => {
+  it('adds an empty prompt at the top level, before a step or at the end', () => {
+    const base: FlowStep[] = [{ id: 's1', skill: 'a', phase: 'build' }]
+    const end = addPrompt(base, 'after', null)
+    expect(end.step).toEqual({ id: 's2', kind: 'prompt', skill: '', text: '', phase: 'after' })
+    expect(addPrompt(base, 'build', 's1').steps.map((s) => s.id)).toEqual(['s2', 's1'])
+  })
+
+  it('adds a prompt as a branch under a step or beside it', () => {
+    const base: FlowStep[] = [{ id: 's1', skill: 'a', phase: 'after' }]
+    const under = addChild(base, 's1', '', true)
+    expect(under.steps).toEqual([
+      { id: 's1', skill: 'a', phase: 'after', next: ['s2'] },
+      { id: 's2', kind: 'prompt', skill: '', text: '', phase: 'after' },
+    ])
+    expect(addBeside(base, 's1', '', true).step).toMatchObject({ kind: 'prompt', beside: 's1' })
+  })
+
+  it('keeps line breaks, trims the ends and counts like the server', () => {
+    const one = addPrompt([], 'build', null).steps
+    const out = setPrompt(one, 's1', '  Use tokens.  \r\nNo co-author.\n\n')
+    expect(out[0]?.text).toBe('Use tokens.\nNo co-author.')
+    expect(promptChars(out)).toBe('Use tokens.\nNo co-author.'.length + 24)
+    expect(nameOf(out[0] as FlowStep)).toBe('prompt')
   })
 })

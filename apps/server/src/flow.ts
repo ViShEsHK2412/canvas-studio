@@ -24,7 +24,12 @@ export interface SkillInfo {
 
 export interface FlowStep {
   id: string
+  /** `prompt`: no skill, just `text` the agent is given on every turn. Absent = a skill step. */
+  kind?: 'prompt'
+  /** The skill to run; empty for a prompt. */
   skill: string
+  /** A prompt's instructions, given to the agent as written. */
+  text?: string
   /** Plain-language condition, checked on every build; none = always. */
   when?: string
   phase: 'build' | 'after'
@@ -36,6 +41,12 @@ export interface FlowStep {
 }
 
 export type StepStatus = 'ran' | 'skipped' | 'user_only'
+
+export const isPrompt = (s: FlowStep) => s.kind === 'prompt'
+
+/** Claude Code hands a hook's added context over in full only up to 10,000 characters; past that
+ * it shows a 2,000-character preview. The prompts, with their framing, must fit. */
+export const PROMPTS_MAX = 9000
 
 /** The last turn that built something: what each step reported. `live` while that turn is still going. */
 export interface FlowRun {
@@ -114,6 +125,10 @@ export function checkFlow(steps: readonly FlowStep[], skills: readonly SkillInfo
   for (const s of steps) {
     if (ids.has(s.id)) out.push(`Step ${s.id} appears twice.`)
     ids.add(s.id)
+    if (isPrompt(s)) {
+      if (!s.text?.trim()) out.push(`Prompt ${s.id} is empty, so Claude gets nothing from it.`)
+      continue
+    }
     const skill = known.get(s.skill)
     if (!skill) out.push(`Step ${s.id}: no skill called "${s.skill}" in your skills folders.`)
     else if (skill.userOnly)
@@ -134,6 +149,11 @@ export function checkFlow(steps: readonly FlowStep[], skills: readonly SkillInfo
     return hit
   }
   if (steps.some((s) => visit(s.id, new Set()))) out.push('The flow loops back on itself.')
+  const size = promptChars(steps)
+  if (size > PROMPTS_MAX)
+    out.push(
+      `The prompts are ${size.toLocaleString('en')} characters; Claude only sees all of them up to ${PROMPTS_MAX.toLocaleString('en')}. Shorten them.`,
+    )
   return out
 }
 
@@ -142,9 +162,19 @@ export function parseSteps(raw: unknown): FlowStep[] {
   if (!Array.isArray(list)) throw new Error('flow.json needs a "steps" list')
   return list.map((s, i) => {
     const o = s as Record<string, unknown>
+    const id = typeof o.id === 'string' && o.id ? o.id : `s${i + 1}`
+    if (o.kind === 'prompt')
+      return {
+        id,
+        kind: 'prompt' as const,
+        skill: '',
+        text: typeof o.text === 'string' ? o.text : '',
+        phase: o.phase === 'build' ? ('build' as const) : ('after' as const),
+        ...(typeof o.beside === 'string' && o.beside ? { beside: o.beside } : {}),
+      }
     if (typeof o.skill !== 'string' || !o.skill) throw new Error(`step ${i + 1} has no skill`)
     return {
-      id: typeof o.id === 'string' && o.id ? o.id : `s${i + 1}`,
+      id,
       skill: o.skill,
       phase: o.phase === 'build' ? 'build' : 'after',
       ...(typeof o.when === 'string' && o.when.trim() ? { when: o.when.trim() } : {}),
@@ -190,7 +220,7 @@ export class Flow {
       throw new Error('Two steps share an id')
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, steps }, null, 2)}\n`)
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, steps: forFile(steps) }, null, 2)}\n`)
     renameSync(tmp, this.file)
     this.onChange()
     return this.load()
@@ -248,7 +278,7 @@ export class Flow {
     const parent = new Map<string, string>()
     for (const s of steps) for (const n of s.next ?? []) parent.set(n, s.id)
     return steps.filter((s) => {
-      if (s.phase !== phase || this.turn.reported.has(s.id)) return false
+      if (isPrompt(s) || s.phase !== phase || this.turn.reported.has(s.id)) return false
       const p = parent.get(s.id)
       return !p || this.turn.reported.get(p)?.status === 'ran'
     })
@@ -260,6 +290,8 @@ export class Flow {
     const step = steps.find((s) => s.id === stepId)
     if (!step)
       throw new Error(`No step ${stepId} in the flow (steps: ${steps.map((s) => s.id).join(', ')})`)
+    if (isPrompt(step))
+      throw new Error(`${stepId} is a prompt: follow it, there is nothing to report.`)
     if (status === 'ran' && !this.turn.invoked.has(step.skill))
       throw new Error(
         `${step.skill} wasn't invoked this turn: invoke it with the Skill tool, then report it.`,
@@ -287,15 +319,42 @@ export class Flow {
     const { steps, problems } = this.load()
     if (!steps.length) return null
     const line = (s: FlowStep) =>
-      `${s.id} [${s.phase === 'build' ? 'while building' : 'after building'}] ${s.skill}` +
-      `${s.when ? ` — when: ${s.when}` : ' — always'}${s.note ? ` — note: ${s.note}` : ''}` +
-      `${s.next?.length ? ` — then: ${s.next.join(', ')}` : ''}` +
-      `${s.beside ? ` — beside: ${s.beside}` : ''}`
+      isPrompt(s)
+        ? `${s.id} [${s.phase === 'build' ? 'while building' : 'after building'}] prompt — follow it, nothing to report: ${s.text?.trim() ?? ''}`
+        : `${s.id} [${s.phase === 'build' ? 'while building' : 'after building'}] ${s.skill}` +
+          `${s.when ? ` — when: ${s.when}` : ' — always'}${s.note ? ` — note: ${s.note}` : ''}` +
+          `${s.next?.length ? ` — then: ${s.next.join(', ')}` : ''}` +
+          `${s.beside ? ` — beside: ${s.beside}` : ''}`
     return {
       steps: steps.map(line),
-      rule: 'Check every step on every build. Before the first create_objects/update_object of a turn, invoke each "while building" step that applies (Skill tool, exact name); after building, each "after building" step that applies, in order, fixing what it reports. A "then" step is checked only if its parent ran; "beside" steps sit at the same level, in either order. Report every step with report_skill.',
+      rule: 'Prompt steps are the user\'s standing instructions: follow them on every turn, never report them. Check every skill step on every build. Before the first create_objects/update_object of a turn, invoke each "while building" step that applies (Skill tool, exact name); after building, each "after building" step that applies, in order, fixing what it reports. A "then" step is checked only if its parent ran; "beside" steps sit at the same level, in either order. Report every step with report_skill.',
       ...(problems.length ? { problems } : {}),
     }
+  }
+
+  /** The prompt steps as one block of context for every turn (the UserPromptSubmit and SessionStart
+   * hooks), or null when the flow has none. */
+  prompts(): string | null {
+    const { steps } = this.load()
+    const list = steps.filter((s) => isPrompt(s) && s.text?.trim())
+    if (!list.length) return null
+    // A prompt under a step applies only when that step ran.
+    const parent = new Map<string, FlowStep>()
+    for (const s of steps)
+      for (const n of s.next ?? []) {
+        parent.set(n, s)
+      }
+    const at = (s: FlowStep) => {
+      const p = parent.get(s.id)
+      if (p) return `[when ${isPrompt(p) ? 'the prompt above applies' : `/${p.skill} ran`}] `
+      return list.length > 1
+        ? `[${s.phase === 'build' ? 'while building' : 'after building'}] `
+        : ''
+    }
+    return [
+      `Skill flow prompts (the user's standing instructions for this project; follow them on every turn${list.some((s) => s.phase === 'build') && list.some((s) => s.phase === 'after') ? ', each at its stage' : ''}):`,
+      ...list.map((s) => `- ${at(s)}${(s.text ?? '').trim().replace(/\n/g, '\n  ')}`),
+    ].join('\n')
   }
 
   /** For the hooks: the reason to hold Claude back, or null to let it go. */
@@ -316,6 +375,16 @@ export class Flow {
 }
 
 /** A saved flow, reusable in any workspace. Kept in the user's folder, not the workspace. */
+/** Characters the prompts take up as the agent gets them (text plus a little framing per prompt). */
+export function promptChars(steps: readonly FlowStep[]): number {
+  return steps.reduce((n, s) => n + (isPrompt(s) ? (s.text?.trim().length ?? 0) + 24 : 0), 0)
+}
+
+/** Steps as written to a file: a prompt carries no empty `skill`. */
+export function forFile(steps: readonly FlowStep[]) {
+  return steps.map((s) => (isPrompt(s) ? (({ skill: _, ...rest }) => rest)(s) : s))
+}
+
 export interface FlowTemplate {
   name: string
   steps: FlowStep[]
@@ -383,7 +452,8 @@ export class Templates {
     list.sort((a, b) => a.name.localeCompare(b.name))
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, templates: list }, null, 2)}\n`)
+    const out = list.map((t) => ({ ...t, steps: forFile(t.steps) }))
+    writeFileSync(tmp, `${JSON.stringify({ version: 1, templates: out }, null, 2)}\n`)
     renameSync(tmp, this.file)
     return list
   }

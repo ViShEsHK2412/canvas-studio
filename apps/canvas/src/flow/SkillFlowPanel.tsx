@@ -14,6 +14,7 @@ import {
   GitBranchPlus,
   LayoutTemplate,
   Lock,
+  MessageSquareText,
   Plus,
   Scissors,
   Search,
@@ -42,20 +43,26 @@ import s from './flow.module.css'
 import {
   addBeside,
   addChild,
+  addPrompt,
   addRoot,
   ago,
   append,
   blocksOf,
   graft,
   insertRoot,
+  isPrompt,
   kids,
+  nameOf,
   onCard,
   PHASES,
   type Phase,
+  PROMPTS_MAX,
+  promptChars,
   removeAll,
   rows,
   STATUS_LABEL,
   type Status,
+  setPrompt,
   setText,
   stepStatus,
 } from './model.ts'
@@ -64,6 +71,8 @@ import { TemplateMenu } from './TemplateMenu.tsx'
 type Added = { steps: FlowStep[]; step: FlowStep | null }
 /** Adds a step with this skill where a + or toolbar button points; the result is committed after. */
 type Make = (steps: FlowStep[], skill: string) => Added
+/** Adds an empty prompt where a top-level + points. */
+type MakePrompt = (steps: FlowStep[]) => Added
 
 export type FlowData =
   | { state: 'loading' }
@@ -164,7 +173,11 @@ export function SkillFlowPanel({
   // Selected steps: a click selects one, Shift (or Ctrl/Cmd) + click adds to or takes from the set.
   const [sel, setSelected] = useState<ReadonlySet<string>>(new Set())
   const setSel = (id: string | null) => setSelected(new Set(id ? [id] : []))
-  const [picker, setPicker] = useState<{ label: string; make: Make } | null>(null)
+  const [picker, setPicker] = useState<{
+    label: string
+    make: Make
+    prompt?: MakePrompt | undefined
+  } | null>(null)
   // The copied or cut block (a step with everything under it); pasted through any + or Ctrl+V.
   const [clip, setClip] = useState<FlowStep[][] | null>(null)
   const anchor = useRef<HTMLElement | null>(null)
@@ -198,12 +211,19 @@ export function SkillFlowPanel({
   const commit = (out: Added) => {
     onChange(out.steps)
     if (!out.step) return
-    setSel(out.step.id)
-    focusStep(out.step.id)
+    const id = out.step.id
+    setSel(id)
+    if (!isPrompt(out.step)) return focusStep(id)
+    // A new prompt opens for typing.
+    requestAnimationFrame(() =>
+      body.current
+        ?.querySelector<HTMLElement>(`[data-step="${CSS.escape(id)}"] [role="textbox"]`)
+        ?.focus(),
+    )
   }
-  const pick = (el: HTMLElement, label: string, make: Make) => {
+  const pick = (el: HTMLElement, label: string, make: Make, prompt?: MakePrompt) => {
     anchor.current = el
-    setPicker({ label, make })
+    setPicker({ label, make, prompt })
   }
   /**
    * Adds the copied blocks where `make` adds a step, one after another: in sequence at a + between or
@@ -233,7 +253,7 @@ export function SkillFlowPanel({
     onChange(out.steps)
     const others = out.removed - 1
     onRemoved?.(
-      others > 0 ? `${verb} ${first.skill} and ${others} more` : `${verb} ${first.skill}`,
+      others > 0 ? `${verb} ${nameOf(first)} and ${others} more` : `${verb} ${nameOf(first)}`,
       steps,
     )
   }
@@ -255,6 +275,8 @@ export function SkillFlowPanel({
         })
       }}
       onText={(field, text) => onChange(setText(steps, step.id, field, text))}
+      onPrompt={(text) => onChange(setPrompt(steps, step.id, text))}
+      promptsSize={promptChars(steps)}
       onRemove={() => removeSteps(targets(step.id))}
       onCopy={() => setClip(blocksOf(steps, targets(step.id)))}
       onCut={() => {
@@ -263,18 +285,28 @@ export function SkillFlowPanel({
       }}
       onPaste={clip ? () => paste((cur, skill) => addChild(cur, step.id, skill)) : undefined}
       onBeside={(el) =>
-        pick(el, `Add a step beside ${step.skill}`, (cur, skill) => addBeside(cur, step.id, skill))
+        pick(
+          el,
+          `Add a step beside ${step.skill}`,
+          (cur, skill) => addBeside(cur, step.id, skill),
+          (cur) => addBeside(cur, step.id, '', true),
+        )
       }
       onBranch={(el) =>
-        pick(el, `Add a branch under ${step.skill}`, (cur, skill) => addChild(cur, step.id, skill))
+        pick(
+          el,
+          `Add a branch under ${step.skill}`,
+          (cur, skill) => addChild(cur, step.id, skill),
+          (cur) => addChild(cur, step.id, '', true),
+        )
       }
     />
   )
-  const addButton = (label: string, make: Make) => (
+  const addButton = (label: string, make: Make, prompt?: MakePrompt) => (
     <AddButton
       label={label}
       expanded={picker?.label === label}
-      onPick={(el) => pick(el, label, make)}
+      onPick={(el) => pick(el, label, make, prompt)}
     />
   )
   const branchCol = (step: FlowStep) => {
@@ -288,11 +320,13 @@ export function SkillFlowPanel({
             <div className={s.wire} />
             {split(under)}
           </>
-        ) : (
+        ) : isPrompt(step) ? null : (
           <>
             <div className={s.end} />
-            {addButton(`Add a step under ${step.skill}`, (cur, skill) =>
-              addChild(cur, step.id, skill),
+            {addButton(
+              `Add a step under ${nameOf(step)}`,
+              (cur, skill) => addChild(cur, step.id, skill),
+              (cur) => addChild(cur, step.id, '', true),
             )}
           </>
         )}
@@ -307,13 +341,20 @@ export function SkillFlowPanel({
   )
   // The line into a top-level step carries a + that inserts a step there (React Flow's edge button).
   const gap = (p: Phase, before: FlowStep) => {
-    const label = `Add a step before ${before.skill}`
+    const label = `Add a step before ${nameOf(before)}`
     return (
       <div className={s.gap}>
         <AddButton
           label={label}
           expanded={picker?.label === label}
-          onPick={(el) => pick(el, label, (cur, skill) => insertRoot(cur, skill, p, before.id))}
+          onPick={(el) =>
+            pick(
+              el,
+              label,
+              (cur, skill) => insertRoot(cur, skill, p, before.id),
+              (cur) => addPrompt(cur, p, before.id),
+            )
+          }
         />
       </div>
     )
@@ -345,7 +386,11 @@ export function SkillFlowPanel({
         )
       })}
       <div className={s.end} />
-      {addButton(`Add a step ${name.toLowerCase()}`, (cur, skill) => addRoot(cur, skill, p))}
+      {addButton(
+        `Add a step ${name.toLowerCase()}`,
+        (cur, skill) => addRoot(cur, skill, p),
+        (cur) => addPrompt(cur, p, null),
+      )}
     </section>
   )
 
@@ -471,6 +516,15 @@ export function SkillFlowPanel({
               skills={ready.skills}
               used={new Set(steps.map((x) => x.skill))}
               clip={clip}
+              onPrompt={
+                picker.prompt
+                  ? () => {
+                      const make = picker.prompt as MakePrompt
+                      setPicker(null)
+                      commit(make(steps))
+                    }
+                  : undefined
+              }
               onPaste={() => {
                 const make = picker.make
                 setPicker(null)
@@ -501,9 +555,10 @@ function Summary({
   now: number
   statusOf: (step: FlowStep) => { status: Status }
 }) {
-  if (!run || !steps.length) return null
+  if (!run || !steps.some((x) => !isPrompt(x))) return null
   const c = { ran: 0, skipped: 0, user_only: 0, missing: 0, other: 0 }
   for (const step of steps) {
+    if (isPrompt(step)) continue
     const k = statusOf(step).status
     if (k === 'ran' || k === 'skipped' || k === 'user_only' || k === 'missing') c[k]++
     else c.other++
@@ -533,6 +588,8 @@ function StepCard({
   selected,
   onSelect,
   onText,
+  onPrompt,
+  promptsSize,
   onRemove,
   onCopy,
   onCut,
@@ -547,6 +604,9 @@ function StepCard({
   /** `add`: Shift/Ctrl/Cmd was held, so the rest of the selection stays. */
   onSelect: (on: boolean, add?: boolean) => void
   onText: (field: 'when' | 'note', text: string) => void
+  onPrompt: (text: string) => void
+  /** Characters all the prompts take, against PROMPTS_MAX. */
+  promptsSize: number
   onRemove: () => void
   onCopy: () => void
   onCut: () => void
@@ -555,7 +615,8 @@ function StepCard({
   onBeside: (el: HTMLElement) => void
   onBranch: (el: HTMLElement) => void
 }) {
-  const Icon = ICON[st.status]
+  const prompt = isPrompt(step)
+  const Icon = prompt ? MessageSquareText : ICON[st.status]
   const isBranch = steps.some((x) => x.next?.includes(step.id))
   const pre = isBranch ? 'If' : 'When'
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
@@ -585,7 +646,7 @@ function StepCard({
       data-selected={selected || undefined}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: a step is selected and removed from the keyboard (Enter, Delete), like a node in React Flow
       tabIndex={0}
-      aria-label={`${step.skill}, ${STATUS_LABEL[st.status]}${selected ? ', selected' : ''}`}
+      aria-label={`${prompt ? `Prompt, ${isBranch ? 'followed when the step above ran' : 'given to Claude every turn'}` : `${step.skill}, ${STATUS_LABEL[st.status]}`}${selected ? ', selected' : ''}`}
       onKeyDown={onKey}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('[contenteditable]')) return
@@ -605,58 +666,96 @@ function StepCard({
         <div
           className={s.toolbar}
           role="toolbar"
-          aria-label={`${step.skill} actions`}
+          aria-label={`${nameOf(step)} actions`}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         >
-          <IconButton label="Add a step beside" onClick={(e) => onBeside(e.currentTarget)}>
-            <Columns2 size={14} aria-hidden />
-          </IconButton>
-          <IconButton label="Add a branch" onClick={(e) => onBranch(e.currentTarget)}>
-            <GitBranchPlus size={14} aria-hidden />
-          </IconButton>
+          {!prompt && (
+            <>
+              <IconButton label="Add a step beside" onClick={(e) => onBeside(e.currentTarget)}>
+                <Columns2 size={14} aria-hidden />
+              </IconButton>
+              <IconButton label="Add a branch" onClick={(e) => onBranch(e.currentTarget)}>
+                <GitBranchPlus size={14} aria-hidden />
+              </IconButton>
+            </>
+          )}
           <IconButton label="Copy" shortcut="Ctrl+C" onClick={onCopy}>
             <Copy size={14} aria-hidden />
           </IconButton>
           <IconButton label="Cut" shortcut="Ctrl+X" onClick={onCut}>
             <Scissors size={14} aria-hidden />
           </IconButton>
-          {onPaste && (
+          {onPaste && !prompt && (
             <IconButton label="Paste under" shortcut="Ctrl+V" onClick={onPaste}>
               <ClipboardPaste size={14} aria-hidden />
             </IconButton>
           )}
-          <IconButton label="Remove step" shortcut="Delete" onClick={onRemove}>
+          <IconButton
+            label={prompt ? 'Remove prompt' : 'Remove step'}
+            shortcut="Delete"
+            onClick={onRemove}
+          >
             <Trash2 size={14} aria-hidden />
           </IconButton>
         </div>
       }
-      <header className={s.cardHead}>
-        <span className={s.skill} title={`/${step.skill}`}>
-          /{step.skill}
-        </span>
-        <span className={s.status} data-status={st.status} title={st.reason}>
-          <Icon size={12} strokeWidth={2.5} aria-hidden />
-          {STATUS_LABEL[st.status]}
-        </span>
-      </header>
-      <div className={s.well}>
-        <Field
-          label={pre}
-          value={step.when ?? ''}
-          placeholder="Always"
-          name={`${pre} for ${step.skill}`}
-          onCommit={(t) => onText('when', t)}
-        />
-        <Field
-          label="Note"
-          value={step.note ?? ''}
-          placeholder="Add a note"
-          name={`Note for ${step.skill}`}
-          hidden={!step.note && !selected}
-          onCommit={(t) => onText('note', t)}
-        />
-      </div>
+      {prompt ? (
+        <>
+          <header className={s.cardHead}>
+            <span className={s.kind}>Prompt</span>
+            <span
+              className={s.status}
+              title={
+                isBranch
+                  ? 'Claude follows it only when the step above it ran'
+                  : 'Claude gets it with every message you send'
+              }
+            >
+              <Icon size={12} strokeWidth={2.5} aria-hidden />
+              {isBranch ? 'If parent ran' : 'Every turn'}
+            </span>
+          </header>
+          <div className={s.well}>
+            <PromptText value={step.text ?? ''} onCommit={onPrompt} />
+          </div>
+          {promptsSize > PROMPTS_MAX * 0.8 && (
+            <p className={`num ${s.size}`} data-over={promptsSize > PROMPTS_MAX || undefined}>
+              {promptsSize > PROMPTS_MAX ? 'Too long: ' : 'All prompts: '}
+              {promptsSize.toLocaleString('en')} / {PROMPTS_MAX.toLocaleString('en')} characters
+            </p>
+          )}
+        </>
+      ) : (
+        <>
+          <header className={s.cardHead}>
+            <span className={s.skill} title={`/${step.skill}`}>
+              /{step.skill}
+            </span>
+            <span className={s.status} data-status={st.status} title={st.reason}>
+              <Icon size={12} strokeWidth={2.5} aria-hidden />
+              {STATUS_LABEL[st.status]}
+            </span>
+          </header>
+          <div className={s.well}>
+            <Field
+              label={pre}
+              value={step.when ?? ''}
+              placeholder="Always"
+              name={`${pre} for ${step.skill}`}
+              onCommit={(t) => onText('when', t)}
+            />
+            <Field
+              label="Note"
+              value={step.note ?? ''}
+              placeholder="Add a note"
+              name={`Note for ${step.skill}`}
+              hidden={!step.note && !selected}
+              onCommit={(t) => onText('note', t)}
+            />
+          </div>
+        </>
+      )}
     </article>
   )
 }
@@ -719,6 +818,38 @@ function Field({
   )
 }
 
+/** A prompt's text: several lines, Enter makes a new line; saved when it loses focus. */
+function PromptText({ value, onCommit }: { value: string; onCommit: (text: string) => void }) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: wraps and grows with the card like the other step text; a textarea can't size to its text
+    <span
+      key={value}
+      className={`${s.v} ${s.prompt}`}
+      contentEditable="plaintext-only"
+      suppressContentEditableWarning
+      tabIndex={0}
+      role="textbox"
+      aria-multiline
+      aria-label="Prompt text"
+      data-ph="What Claude should always do"
+      spellCheck={false}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.currentTarget.blur()
+        }
+      }}
+      onBlur={(e) => {
+        const t = e.currentTarget.textContent ?? ''
+        if (t.trim() !== value.trim()) onCommit(t)
+      }}
+    >
+      {value}
+    </span>
+  )
+}
+
 function AddButton({
   label,
   expanded,
@@ -746,6 +877,7 @@ function Picker({
   skills,
   used,
   clip,
+  onPrompt,
   onPaste,
   onPick,
   onClose,
@@ -754,6 +886,8 @@ function Picker({
   used: Set<string>
   /** The copied block, offered first so any + can paste it. */
   clip: FlowStep[][] | null
+  /** Adds a prompt here instead of a skill; absent where a prompt can't go (under a step). */
+  onPrompt?: (() => void) | undefined
   onPaste: () => void
   onPick: (skill: string) => void
   onClose: () => void
@@ -817,11 +951,21 @@ function Picker({
           }}
         />
       </label>
+      {onPrompt && (
+        <button type="button" className={s.promptRow} onClick={onPrompt}>
+          <MessageSquareText size={14} aria-hidden />
+          Add a prompt
+        </button>
+      )}
       {clip?.[0]?.[0] && (
         <button type="button" className={s.pasteRow} onClick={onPaste}>
           <ClipboardPaste size={14} aria-hidden />
           <span className={s.optName}>
-            {clip.length > 1 ? `Paste ${clip.length} steps` : `Paste /${clip[0][0].skill}`}
+            {clip.length > 1
+              ? `Paste ${clip.length} steps`
+              : isPrompt(clip[0][0])
+                ? 'Paste the prompt'
+                : `Paste /${clip[0][0].skill}`}
           </span>
           {clip.flat().length > clip.length && (
             <span className={s.optTag}>+{clip.flat().length - clip.length} under them</span>

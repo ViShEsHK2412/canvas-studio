@@ -44,6 +44,7 @@ The UI writes it, and a person can still read it. The server turns it into the t
 - `phase: "build"` steps load before the first build tool call. `phase: "after"` steps run once the build is done.
 - A step without `when` always runs. A step with `when` is checked every time.
 - `next` makes a branch: a child runs only if its parent ran. This gives the tree from the diagram. Merges are left out of v1.
+- A prompt block (added 2026-12-15, [research 17](../research/17-flow-prompt-blocks.md)) is `{ "id": "p1", "kind": "prompt", "phase": "build", "text": "…" }`: no skill, only top level. The UserPromptSubmit hook hands every prompt to Claude with each message, the SessionStart hook (`compact|clear`) again after compaction, and `get_workspace` lists them. Nothing is reported for them. All prompts together stay under 9,000 characters, or Claude Code shows only a 2,000-character preview.
 - The ids stay stable so run records can point at them.
 
 ### What Claude sees

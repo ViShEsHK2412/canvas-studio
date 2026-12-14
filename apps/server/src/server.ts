@@ -443,9 +443,16 @@ export async function startServer({
           return json(res, 400, { error: 'bad_template', message: (e as Error).message })
         }
       }
+      // A new turn also returns the prompt steps, which the hook hands Claude with the user's prompt.
       if (parts[2] === 'turn' && m === 'POST') {
         flow.newTurn()
-        return json(res, 200, { ok: true })
+        const prompts = flow.prompts()
+        return json(res, 200, { ok: true, ...(prompts ? { prompts } : {}) })
+      }
+      // After compaction or /clear (SessionStart hook): the prompts again, nothing reset.
+      if (parts[2] === 'prompts' && m === 'GET') {
+        const prompts = flow.prompts()
+        return json(res, 200, prompts ? { prompts } : {})
       }
       if (parts[2] === 'invoked' && m === 'POST') {
         const b = await readBody(req)

@@ -39,6 +39,16 @@ export function subtree(steps: readonly FlowStep[], id: string): Set<string> {
   return out
 }
 
+export const isPrompt = (s: FlowStep) => s.kind === 'prompt'
+/** What a step is called in messages: its skill, or "prompt". */
+export const nameOf = (s: FlowStep) => (isPrompt(s) ? 'prompt' : s.skill)
+
+/** Same limit and count as the server (flow.ts PROMPTS_MAX): Claude Code shows hook context in full
+ * only up to 10,000 characters. */
+export const PROMPTS_MAX = 9000
+export const promptChars = (steps: readonly FlowStep[]) =>
+  steps.reduce((n, s) => n + (isPrompt(s) ? (s.text?.trim().length ?? 0) + 24 : 0), 0)
+
 export function newId(steps: readonly FlowStep[]): string {
   const max = steps.reduce((m, s) => Math.max(m, Number(/^s(\d+)$/.exec(s.id)?.[1] ?? 0)), 0)
   return `s${max + 1}`
@@ -57,7 +67,15 @@ export function insertRoot(
   phase: Phase,
   before: string | null,
 ) {
-  const step: FlowStep = { id: newId(steps), skill, phase }
+  return place(steps, { id: newId(steps), skill, phase }, before)
+}
+
+/** A new, empty prompt at the top level of a phase, before `before` (null = at the end). */
+export function addPrompt(steps: readonly FlowStep[], phase: Phase, before: string | null) {
+  return place(steps, { id: newId(steps), kind: 'prompt', skill: '', text: '', phase }, before)
+}
+
+function place(steps: readonly FlowStep[], step: FlowStep, before: string | null) {
   const at = before ? steps.findIndex((s) => s.id === before) : -1
   if (at < 0) return { steps: [...steps, step], step }
   const next = [...steps]
@@ -65,11 +83,36 @@ export function insertRoot(
   return { steps: next, step }
 }
 
-/** A new branch under `parent`: it runs only when the parent ran. */
-export function addChild(steps: readonly FlowStep[], parent: string, skill: string) {
+/** A prompt's text, with its line breaks kept. */
+export function setPrompt(steps: readonly FlowStep[], id: string, text: string) {
+  const v = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .trim()
+  return steps.map((s) => (s.id === id ? { ...s, text: v } : s))
+}
+
+/** A new step with this skill, or an empty prompt. */
+const make = (
+  steps: readonly FlowStep[],
+  skill: string,
+  phase: Phase,
+  prompt: boolean,
+): FlowStep =>
+  prompt
+    ? { id: newId(steps), kind: 'prompt', skill: '', text: '', phase }
+    : { id: newId(steps), skill, phase }
+
+/** A new branch under `parent` (a step, or with `prompt` an empty prompt): it applies only when the parent ran. */
+export function addChild(
+  steps: readonly FlowStep[],
+  parent: string,
+  skill: string,
+  prompt = false,
+) {
   const p = steps.find((s) => s.id === parent)
   if (!p) return { steps: [...steps], step: null }
-  const step: FlowStep = { id: newId(steps), skill, phase: p.phase }
+  const step = make(steps, skill, p.phase, prompt)
   const next = steps.map((s) =>
     s.id === parent ? { ...s, next: [...(s.next ?? []), step.id] } : s,
   )
@@ -98,11 +141,11 @@ export function rows(steps: readonly FlowStep[], phase: Phase): FlowStep[][] {
 }
 
 /** A new step at the same level as `id`: another branch of its parent, or beside it at the top. */
-export function addBeside(steps: readonly FlowStep[], id: string, skill: string) {
+export function addBeside(steps: readonly FlowStep[], id: string, skill: string, prompt = false) {
   const at = steps.find((s) => s.id === id)
   if (!at) return { steps: [...steps], step: null }
   const parent = parents(steps).get(id)
-  const step: FlowStep = { id: newId(steps), skill, phase: at.phase }
+  const step = make(steps, skill, at.phase, prompt)
   let next: FlowStep[]
   let after: string[]
   if (parent) {
@@ -209,7 +252,7 @@ export function stepStatus(
 
 /** The problems a card already shows (unknown or user-only skill) don't repeat above the flow. */
 export const onCard = (problem: string) =>
-  /^Step \S+: (no skill called|.+ can only be run by you)/.test(problem)
+  /^Step \S+: (no skill called|.+ can only be run by you)|^Prompt \S+ is empty/.test(problem)
 
 /** "4 min ago", from the run's time. */
 export function ago(at: string, now: number): string {

@@ -213,6 +213,80 @@ describe('a turn that follows the flow', () => {
   })
 })
 
+describe('prompt steps', () => {
+  const withPrompts = () =>
+    writeFlow([
+      { id: 'p1', kind: 'prompt', phase: 'build', text: 'Use our tokens only.\nNo new colours.' },
+      { id: 's1', skill: 'emil-typography', phase: 'build' },
+      { id: 'p2', kind: 'prompt', phase: 'after', text: 'Say what you skipped.' },
+    ])
+
+  it('the agent gets them with every prompt, and again after compaction', async () => {
+    withPrompts()
+    const out = JSON.parse(await hook('prompt'))
+    expect(out.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit')
+    const ctx: string = out.hookSpecificOutput.additionalContext
+    expect(ctx).toMatch(/standing instructions/)
+    expect(ctx).toContain('- [while building] Use our tokens only.\n  No new colours.')
+    expect(ctx).toContain('- [after building] Say what you skipped.')
+    const again = JSON.parse(await hook('session'))
+    expect(again.hookSpecificOutput).toEqual({
+      hookEventName: 'SessionStart',
+      additionalContext: ctx,
+    })
+  })
+
+  it('a prompt under a step says it applies when that step ran', async () => {
+    writeFlow([
+      { id: 's1', skill: 'break-ui', phase: 'after', next: ['p1'] },
+      { id: 'p1', kind: 'prompt', phase: 'after', text: 'Fix every Broken row first.' },
+    ])
+    const out = JSON.parse(await hook('prompt'))
+    expect(out.hookSpecificOutput.additionalContext).toContain(
+      '- [when /break-ui ran] Fix every Broken row first.',
+    )
+  })
+
+  it('no prompts: the hooks print nothing', async () => {
+    expect(await hook('prompt')).toBe('')
+    expect(await hook('session')).toBe('')
+  })
+
+  it('are listed for the agent but never held for or reported', async () => {
+    withPrompts()
+    await hook('prompt')
+    const ws = await call('get_workspace')
+    expect(ws.body.flow.steps[0]).toBe(
+      'p1 [while building] prompt — follow it, nothing to report: Use our tokens only.\nNo new colours.',
+    )
+    const r = await call('report_skill', { step: 'p1', status: 'skipped', reason: 'n/a' })
+    expect(r.isError).toBe(true)
+    expect(String(r.body)).toMatch(/is a prompt/)
+    const held = (await fetch(`${base}/api/flow/hold?phase=build`).then((x) => x.json())) as {
+      reason: string
+    }
+    expect(held.reason).toMatch(/s1 emil-typography/)
+    expect(held.reason).not.toMatch(/p1/)
+  })
+
+  it('save without a skill field, flag an empty one and a set too long to see', async () => {
+    const saved = await fetch(`${base}/api/flow`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', origin: base },
+      body: JSON.stringify({
+        steps: [
+          { id: 'p1', kind: 'prompt', phase: 'build', text: '' },
+          { id: 'p2', kind: 'prompt', phase: 'after', text: 'x'.repeat(9500) },
+        ],
+      }),
+    }).then((x) => x.json() as Promise<{ problems: string[] }>)
+    const file = JSON.parse(readFileSync(join(dir, '.canvas', 'flow.json'), 'utf8'))
+    expect(file.steps[0]).toEqual({ id: 'p1', kind: 'prompt', text: '', phase: 'build' })
+    expect(saved.problems.join('\n')).toMatch(/Prompt p1 is empty/)
+    expect(saved.problems.join('\n')).toMatch(/Shorten them/)
+  })
+})
+
 describe('the flow in the app', () => {
   const api = (path: string, init?: RequestInit) =>
     fetch(`${base}${path}`, init).then(async (r) => ({

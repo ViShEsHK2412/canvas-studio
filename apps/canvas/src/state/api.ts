@@ -96,7 +96,11 @@ export interface Comment {
 /** Skill flows (planning 14). Mirrors apps/server/src/flow.ts. */
 export interface FlowStep {
   id: string
+  /** `prompt`: no skill, `text` Claude is given on every turn. */
+  kind?: 'prompt'
+  /** Empty for a prompt. */
   skill: string
+  text?: string
   when?: string
   phase: 'build' | 'after'
   note?: string
