@@ -227,6 +227,7 @@ async function shoot(r) {
   try {
     await Promise.race([wc.loadURL(r.url).catch(() => {}), wait(8000)])
     await wait(r.waitMs)
+    const result = r.script ? await wc.executeJavaScript(r.script) : undefined
     const rect = {
       x: Math.round(r.clip.x),
       y: Math.round(r.clip.y),
@@ -249,7 +250,7 @@ async function shoot(r) {
         quality: 'best',
       })
     const data = r.format === 'png' ? img.toPNG() : img.toJPEG(r.quality)
-    return { data: data.toString('base64'), errors }
+    return { data: data.toString('base64'), errors, result }
   } finally {
     wc.off('console-message', onConsole)
     await wc.loadURL('about:blank').catch(() => {})

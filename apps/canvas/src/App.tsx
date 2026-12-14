@@ -1,7 +1,8 @@
+import { RULER_SIZE } from '@canvas/geometry'
 import { Button, IconButton, type ToastItem, Toasts } from '@canvas/ui'
-import { Hand, MessageSquare, MousePointer2, SquareMousePointer } from 'lucide-react'
+import { Hand, MessageSquare, MousePointer2, Ruler, SquareMousePointer } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CanvasEngine, type Tool } from './canvas/engine.ts'
+import { CanvasEngine, type LayerStatus, type Tool } from './canvas/engine.ts'
 import { FilesPanel, type FilesPanelHandle } from './code/FilesPanel.tsx'
 import { Inspector, type InspectorHandle } from './code/Inspector.tsx'
 import { Comments, type CommentsHandle } from './comments/Comments.tsx'
@@ -16,10 +17,15 @@ export function App() {
   const engineRef = useRef<CanvasEngine | null>(null)
   const chromeRef = useRef<HTMLDivElement>(null)
   const [tool, setTool] = useState<Tool>('select')
+  // Space or the middle button held: the toolbar shows the hand until it is let go.
+  const [heldHand, setHeldHand] = useState(false)
+  const shownTool: Tool = heldHand ? 'hand' : tool
   const [selection, setSelection] = useState<string[]>([])
   const [entered, setEntered] = useState<string | null>(null)
   const [zoom, setZoom] = useState(1)
   const [connected, setConnected] = useState(true)
+  const [rulers, setRulers] = useState(false)
+  const [layers, setLayers] = useState<LayerStatus | null>(null)
   const [empty, setEmpty] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -31,6 +37,10 @@ export function App() {
   const [panelWidth, setPanelWidth] = useState(0)
   const onPanel = useCallback((open: boolean, w: number) => setPanelWidth(open ? w : 0), [])
   const [picking, setPicking] = useState(false)
+  /** Which of the two element tools is on while picking: Pick (CSS panel) or Measure. */
+  const [pickMode, setPickMode] = useState<'pick' | 'measure'>('pick')
+  const measuringRef = useRef(false)
+  measuringRef.current = picking && pickMode === 'measure'
   const commentsRef = useRef<CommentsHandle>(null)
   const flowRef = useRef<SkillFlowHandle>(null)
   const [commentingIn, setCommentingIn] = useState<string | null>(null)
@@ -64,6 +74,7 @@ export function App() {
       {
         selection: setSelection,
         camera: (c) => setZoom(c.zoom),
+        hand: setHeldHand,
         entered: (id) => {
           setEntered(id)
           commentsRef.current?.entered(id)
@@ -79,6 +90,8 @@ export function App() {
         dblclick: (id) => inspectorRef.current?.dismiss(id),
         stats: (s) => setEmpty(s.total === 0),
         notice: notify,
+        rulers: setRulers,
+        layers: (l) => setLayers(l.xray || l.lint ? l : null),
       },
       // Never snapshot a frame covered by app chrome (the snapshot would include it).
       () =>
@@ -148,8 +161,16 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest('input, textarea, .cm-editor')) return
       if (e.ctrlKey || e.altKey || e.metaKey) return
+      // With Measure on, V / H drop a guide at the pointer and Shift clears that axis (align-ui);
+      // otherwise they are the Move and Hand tools.
+      if ((e.code === 'KeyV' || e.code === 'KeyH') && measuringRef.current) {
+        e.preventDefault()
+        if (!e.repeat) engineRef.current?.guideKey(e.code === 'KeyV' ? 'x' : 'y', e.shiftKey)
+        return
+      }
       if (e.key === 'v' || e.key === 'V') setTool('select')
       if (e.key === 'h' || e.key === 'H') setTool('hand')
+      if (e.key === 'm' || e.key === 'M') togglePickRef.current(true)
       if (e.key === 'c' || e.key === 'C') {
         // C with several objects selected: one comment on all of them (a new round).
         const sel = selectionRef.current
@@ -181,9 +202,11 @@ export function App() {
 
   // Pick an element in the selected object (DevTools' Ctrl+Shift+C). Inside an object the stub
   // relays the same keys.
-  const togglePick = () => {
+  const togglePick = (measure = false) => {
     const id = entered ?? (selection.length === 1 ? selection[0] : null)
-    if (id) inspectorRef.current?.toggle(id)
+    if (!id) return
+    setPickMode(measure ? 'measure' : 'pick')
+    inspectorRef.current?.toggle(id, measure)
   }
   const togglePickRef = useRef(togglePick)
   togglePickRef.current = togglePick
@@ -217,7 +240,12 @@ export function App() {
     <div
       className="app"
       ref={chromeRef}
-      style={{ '--panel-w': `${panelWidth}px` } as React.CSSProperties}
+      style={
+        {
+          '--panel-w': `${panelWidth}px`,
+          '--ruler': rulers ? `${RULER_SIZE}px` : '0px',
+        } as React.CSSProperties
+      }
     >
       <div
         ref={stageRef}
@@ -319,6 +347,21 @@ export function App() {
             </span>
           ) : null}
         </span>
+        {layers && (
+          <span className="status-layers">
+            {layers.xray && <span>X-ray</span>}
+            {layers.lint && (
+              <span>
+                {layers.targets === 0 || layers.issues === null
+                  ? 'Spacing'
+                  : layers.issues === 0
+                    ? 'Spacing on scale'
+                    : `Spacing · ${layers.issues} off scale`}
+              </span>
+            )}
+            {layers.targets === 0 && <span className="status-hint">· select an object</span>}
+          </span>
+        )}
         <SkillFlow
           ref={flowRef}
           host={() => chromeRef.current}
@@ -341,7 +384,7 @@ export function App() {
           label="Move"
           shortcut="V"
           size="tool"
-          aria-pressed={tool === 'select'}
+          aria-pressed={shownTool === 'select'}
           onClick={() => setTool('select')}
         >
           <MousePointer2 size={20} strokeWidth={1.75} aria-hidden />
@@ -350,7 +393,7 @@ export function App() {
           label="Hand"
           shortcut="H"
           size="tool"
-          aria-pressed={tool === 'hand'}
+          aria-pressed={shownTool === 'hand'}
           onClick={() => setTool('hand')}
         >
           <Hand size={20} strokeWidth={1.75} aria-hidden />
@@ -359,7 +402,7 @@ export function App() {
           label="Comment"
           shortcut="C"
           size="tool"
-          aria-pressed={tool === 'comment'}
+          aria-pressed={shownTool === 'comment'}
           onClick={() => setTool('comment')}
         >
           <MessageSquare size={20} strokeWidth={1.75} aria-hidden />
@@ -368,13 +411,25 @@ export function App() {
           label="Pick an element"
           shortcut="Ctrl+Shift+C"
           size="tool"
-          aria-pressed={picking}
+          aria-pressed={picking && pickMode === 'pick'}
           unavailable={
             !picking && !entered && selection.length !== 1 ? 'select one object first' : undefined
           }
-          onClick={togglePick}
+          onClick={() => togglePick(false)}
         >
           <SquareMousePointer size={20} strokeWidth={1.75} aria-hidden />
+        </IconButton>
+        <IconButton
+          label="Measure"
+          shortcut="M"
+          size="tool"
+          aria-pressed={picking && pickMode === 'measure'}
+          unavailable={
+            !picking && !entered && selection.length !== 1 ? 'select one object first' : undefined
+          }
+          onClick={() => togglePick(true)}
+        >
+          <Ruler size={20} strokeWidth={1.75} aria-hidden />
         </IconButton>
       </div>
 

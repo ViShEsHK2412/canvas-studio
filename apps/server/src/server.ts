@@ -101,8 +101,8 @@ export async function startServer({
     process.env.CANVAS_RUNTIME_DIR
       ? join(process.env.CANVAS_RUNTIME_DIR, f)
       : require.resolve(`@canvas/runtime/${f}`)
-  const stubSource = readFileSync(runtimeFile('stub.js'), 'utf8')
-  const tag = () => stubTag(stubSource, appOrigin)
+  // Read per page, like the inspector, so an edit to the stub reaches pages without a restart.
+  const tag = () => stubTag(readFileSync(runtimeFile('stub.js'), 'utf8'), appOrigin)
   const inspectPath = runtimeFile('inspect.js')
   // Read per request in dev so an edit to the inspector shows on the next pick without a restart.
   const inspectSource = () => readFileSync(inspectPath, 'utf8')
@@ -315,6 +315,7 @@ export async function startServer({
     port,
     log,
     flow,
+    inspectSource,
   })
 
   // --- vite (dev) ----------------------------------------------------------------------------
@@ -459,6 +460,10 @@ export async function startServer({
     }
     if (parts[1] === 'camera' && m === 'POST') {
       store.setCamera(await readBody(req))
+      return json(res, 200, { ok: true })
+    }
+    if (parts[1] === 'guides' && m === 'POST') {
+      store.setGuides((await readBody(req)).guides)
       return json(res, 200, { ok: true })
     }
     if (parts[1] === 'session' && m === 'POST') {

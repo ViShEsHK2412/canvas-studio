@@ -178,10 +178,48 @@
     },
     { passive: false, capture: true },
   )
+  // Where the pointer is, once a frame: the canvas finds the ruler guides drawn over this page, so
+  // they can be pointed at, clicked and dragged while the page is live (align-ui).
+  let pointerFrame = 0
+  let pointerAt = null
+  window.__canvasPointerRelay = true
+  addEventListener(
+    'pointermove',
+    (e) => {
+      pointerAt = { x: e.clientX, y: e.clientY, shift: e.shiftKey }
+      if (pointerFrame) return
+      pointerFrame = requestAnimationFrame(() => {
+        pointerFrame = 0
+        if (pointerAt) send({ type: 'pointer', ...pointerAt })
+      })
+    },
+    { passive: true, capture: true },
+  )
+  addEventListener(
+    'keyup',
+    (e) => {
+      if (e.key === 'Shift' && pointerAt) send({ type: 'pointer', ...pointerAt, shift: false })
+    },
+    true,
+  )
+  const typing = (t) =>
+    !!t?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
   addEventListener(
     'keydown',
     (e) => {
       if (e.key === 'Escape') return send({ type: 'escape' })
+      // Shift down over the page: the canvas lets a Shift-drag through to select guides.
+      if (e.key === 'Shift' && pointerAt && !e.repeat)
+        return send({ type: 'pointer', ...pointerAt, shift: true })
+      // Delete and Shift+Delete for the ruler guides, unless the page is taking text.
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !typing(e.target)
+      )
+        return send({ type: 'guide-delete', all: e.shiftKey })
       // The canvas's pick shortcut (DevTools' Ctrl+Shift+C) works while focus is in the object.
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
         e.preventDefault()
@@ -212,12 +250,14 @@
       else if (d.type === 'inspect')
         withInspector((i) => {
           if (!d.on) return i.stop()
-          i.start(send)
+          i.start(send, !!d.measure)
           if (typeof d.path === 'string') i.pick(d.path)
         })
       else if (d.type === 'pick-at') withInspector((i) => i.pickAt(d.x, d.y))
+      else if (d.type === 'probe') window.__canvasInspect?.probe(d.x, d.y)
       else if (d.type === 'rematch') window.__canvasInspect?.rematch()
       else if (d.type === 'unpick') window.__canvasInspect?.clear()
+      else if (d.type === 'layers') withInspector((i) => i.layers(send, d))
     }
     for (const msg of queue.splice(0)) port.postMessage(msg)
     send({ type: 'ready', href: location.href })

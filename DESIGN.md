@@ -25,6 +25,7 @@ colors:
   blue-500: "#0d99ff"
   blue-600: "#0077ca"
   red-400: "#f87171"
+  red-600: "#d94a33"
   green-300: "#86efac"
   amber-400: "#fbbf24"
   violet-400: "#b083ff"
@@ -62,6 +63,9 @@ colors:
   box-margin: "rgb(246 178 107 / 0.45)"
   box-padding: "rgb(147 196 125 / 0.45)"
   box-gap: "rgb(236 94 170 / 0.45)"
+  guide: "{colors.red-600}"
+  measure: "{colors.red-400}"
+  content-on-measure: "{colors.grey-0}"
   text-selection: "rgb(255 255 255 / 0.24)"
   backdrop: "rgb(0 0 0 / 0.55)"
   shade: "rgb(0 0 0 / 0.4)"
@@ -178,7 +182,7 @@ for (Use); an Avoid line names the mistake and what to use instead.
   - Avoid: any other fill under white text (3.0:1). Use `accent-solid`. Send to Claude is the
     user's deliberate exception (comments variant 10, 2026-12-13).
 - **accent-faint**: Hover outline while picking.
-  - Use: the element under the pointer before it is picked.
+  - Use: the element under the pointer before it is picked, and the x-ray outlines (X).
 - **accent-tint**: A 10% blue wash.
   - Use: the caret line's band in CssRuleBlock.
   - Avoid: the only cue for a state; it is too faint to see alone. Pair it with an `accent` edge.
@@ -190,6 +194,14 @@ for (Use); an Avoid line names the mistake and what to use instead.
   - Use: the same colours in every mode (typing, read-only, scrubbing). `code-token` marks `var(--…)`.
 - **box-margin / box-padding / box-gap**: Spacing bands drawn over the picked element.
   - Use: the canvas overlay only (scootch's colours).
+- **guide**: Ruler guides (Shift+R), Figma's guide red (5.4:1 under `content-on-accent`).
+  - Use: the guide line, after align-ui: solid when locked (clicked, so it keeps measuring), dashed at 55% when loose, full while pointed at or dragged, 2px when pinned, 3px end handles when selected. Also its mark and value chip on the ruler, the live guide's chip (value, what it snapped to), and the spacing lint's on-scale wash (18%).
+  - Avoid: anything that isn't a ruler guide or on-scale spacing; it is not a second accent or an error colour.
+- **measure**: Measurements and snap lines, align-ui's measuring red, kept apart from the selection blue so a distance never reads as a selection.
+  - Use: distance lines with their end caps, dashed extension stubs, the dotted edges of the element being measured, snap lines while dragging, the fill of a distance's value chip, and off-scale spacing in the spacing lint (16% wash, hatched at 60%, its fix on a chip).
+  - Avoid: outlines of anything selected or picked; those stay `accent`.
+- **content-on-measure**: Text on a `measure` chip (7.9:1); white on `measure` is too faint.
+  - Use: the value in a measurement or spacing-lint chip only.
 - **text-selection**: Selected text in editor inputs.
   - Use: `::selection` in fields and the code editor.
 - **backdrop**: Scrim behind a dialog.

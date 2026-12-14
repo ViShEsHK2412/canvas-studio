@@ -5,7 +5,15 @@
 import type { Shooter, ShotRequest } from './thumbs.ts'
 import type { AppWindow } from './window.ts'
 
-type Reply = { t: 'res'; id: number; ok: boolean; data?: string; errors?: string[]; error?: string }
+type Reply = {
+  t: 'res'
+  id: number
+  ok: boolean
+  data?: string
+  errors?: string[]
+  error?: string
+  result?: unknown
+}
 export type ShellMessage =
   | { t: 'ready'; origin: string }
   | { t: 'req'; id: number; op: 'window' }
@@ -60,7 +68,7 @@ export function electronShell(): Shell | null {
       async shoot(req) {
         const r = await ask({ op: 'shoot', ...req }, 20_000)
         if (!r.ok || !r.data) throw new Error(r.error ?? 'capture failed')
-        return { data: Buffer.from(r.data, 'base64'), errors: r.errors ?? [] }
+        return { data: Buffer.from(r.data, 'base64'), errors: r.errors ?? [], result: r.result }
       },
       async idle() {
         send({ t: 'idle' } satisfies ShellMessage)

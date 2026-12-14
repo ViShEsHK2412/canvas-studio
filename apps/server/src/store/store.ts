@@ -19,6 +19,7 @@ import {
   checkObjectPath,
   clampViewport,
   DEFAULT_VIEWPORT,
+  type Guide,
   type Layout,
   LIMITS,
   type Manifest,
@@ -460,7 +461,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
         lastEditBy: m.lastEditBy,
       })
     }
-    return { camera: this.ws.camera, rounds: this.ws.rounds, objects }
+    return { camera: this.ws.camera, guides: this.ws.guides ?? [], rounds: this.ws.rounds, objects }
   }
 
   objectView(id: string): ObjectView {
@@ -886,6 +887,38 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     )
       throw new StoreError('invalid', 'Bad camera')
     this.ws.camera = { x: c.x, y: c.y, zoom: c.zoom }
+    this.saveWorkspace()
+  }
+
+  /** Replace the canvas's ruler guides (the app sends the whole list after each gesture). */
+  setGuides(list: unknown) {
+    if (!Array.isArray(list) || list.length > LIMITS.guides)
+      throw new StoreError('invalid', 'Bad guides')
+    const seen = new Set<string>()
+    const guides: Guide[] = []
+    for (const g of list as Record<string, unknown>[]) {
+      if (
+        !g ||
+        typeof g.id !== 'string' ||
+        !/^[a-z0-9]{1,16}$/i.test(g.id) ||
+        seen.has(g.id) ||
+        (g.axis !== 'x' && g.axis !== 'y') ||
+        typeof g.pos !== 'number' ||
+        !Number.isFinite(g.pos) ||
+        Math.abs(g.pos) > 1e7
+      )
+        throw new StoreError('invalid', 'Bad guide')
+      seen.add(g.id)
+      guides.push({
+        id: g.id,
+        axis: g.axis,
+        pos: g.pos,
+        ...(g.pinned === true ? { pinned: true } : {}),
+        ...(g.locked === true ? { locked: true } : {}),
+      })
+    }
+    if (guides.length) this.ws.guides = guides
+    else delete this.ws.guides
     this.saveWorkspace()
   }
 

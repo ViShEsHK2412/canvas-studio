@@ -93,6 +93,59 @@ export interface McpDeps {
   port: number
   log: (m: string) => void
   flow?: Flow
+  /** The inspector's source (packages/runtime inspect.js): check_spacing runs its lint in the page. */
+  inspectSource?: () => string
+}
+
+/** Off-scale spacing check_spacing reports per object; the rest are counted. */
+const MAX_SPACING_ISSUES = 40
+
+interface LintBand {
+  value: number
+  kind: 'gap' | 'padding'
+  side: string | null
+  axis: 'x' | 'y'
+  ok: boolean
+  suggestion?: number
+  token?: string
+  selector?: string
+}
+
+/** What the agent needs from a lint result: the fixes, one per selector and spacing, not the geometry. */
+export function spacingReport(lint: {
+  scale: { source: string; values: number[]; tokens: Record<string, number> }
+  bands: LintBand[]
+}) {
+  const seen = new Map<
+    string,
+    { selector: string; spacing: string; value: number; suggest: string; count: number }
+  >()
+  let onScale = 0
+  for (const b of lint.bands) {
+    if (b.ok) {
+      onScale++
+      continue
+    }
+    const spacing =
+      b.kind === 'gap' ? `gap (${b.axis === 'x' ? 'column' : 'row'})` : `padding-${b.side}`
+    const suggest = b.token ? `var(${b.token}) = ${b.suggestion}px` : `${b.suggestion}px`
+    const key = `${b.selector}|${spacing}|${b.value}`
+    const had = seen.get(key)
+    if (had) had.count++
+    else seen.set(key, { selector: b.selector ?? '?', spacing, value: b.value, suggest, count: 1 })
+  }
+  const issues = [...seen.values()]
+  return {
+    // Without tokens the scale is every multiple of one step: say the step, not the list.
+    scale:
+      lint.scale.source === 'tokens'
+        ? { source: 'tokens', tokens: lint.scale.tokens }
+        : { source: 'base', step: lint.scale.values[0] },
+    on_scale: onScale,
+    off_scale: issues.length,
+    issues: issues.slice(0, MAX_SPACING_ISSUES),
+    ...(issues.length > MAX_SPACING_ISSUES ? { more: issues.length - MAX_SPACING_ISSUES } : {}),
+  }
 }
 
 export function createMcp(deps: McpDeps) {
@@ -484,6 +537,42 @@ export function createMcp(deps: McpDeps) {
             true,
           )
         return { content: await captureMany(unique, { waitMs: wait_ms, maxEdge: max_edge }) }
+      },
+    )
+
+    server.registerTool(
+      'check_spacing',
+      {
+        title: 'Check spacing',
+        description:
+          "Checks every padding and gap on screen in objects against the page's spacing scale (its --space-* style tokens when it defines 3 or more, else multiples of 4), the same check the user sees with S on the canvas. Returns each off-scale padding or gap with its element's selector, the value in px and the nearest on-scale value (its token when there is one).",
+        inputSchema: z.object({
+          id: z.string().optional(),
+          ids: z.array(z.string()).optional(),
+          wait_ms: z.number().int().min(0).max(10_000).optional(),
+        }),
+        annotations: { readOnlyHint: true },
+      },
+      async ({ id, ids, wait_ms }) => {
+        const list = [...new Set([...(id ? [id] : []), ...(ids ?? [])])].slice(0, MAX_IMAGES)
+        if (!list.length) return text({ error: 'invalid', message: 'Pass id or ids' }, true)
+        if (!deps.inspectSource)
+          return text({ error: 'unavailable', message: 'No inspector' }, true)
+        const script = `${deps.inspectSource()}\n;window.__canvasInspect.lint()`
+        const out: Record<string, unknown> = {}
+        for (const oid of list) {
+          try {
+            store.manifest(oid)
+            const { result, errors } = await thumbs.evaluate(oid, script, wait_ms)
+            out[oid] = {
+              ...spacingReport(result as Parameters<typeof spacingReport>[0]),
+              ...(errors.length ? { errors } : {}),
+            }
+          } catch (e) {
+            out[oid] = { error: (e as Error).message.split('\n')[0] }
+          }
+        }
+        return text(out)
       },
     )
 

@@ -53,10 +53,12 @@ export interface ShotRequest {
   scale: number
   /** Which of the shooter's pages to use (0 … slots-1); renders in different slots run at once. */
   slot?: number
+  /** A script evaluated in the page after the wait; its (JSON) value comes back as `result`. */
+  script?: string
 }
 
 export interface Shooter {
-  shoot(req: ShotRequest): Promise<{ data: Buffer; errors: string[] }>
+  shoot(req: ShotRequest): Promise<{ data: Buffer; errors: string[]; result?: unknown }>
   /** Free what it holds when idle; the next shoot opens it again. */
   idle(): Promise<void>
   /** How many pages it can render at once (default 1). */
@@ -96,6 +98,7 @@ export function chromeShooter(): Shooter {
         await p.setViewportSize({ width: r.width, height: r.height })
         await p.goto(r.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT_MS }).catch(() => {})
         await p.waitForTimeout(r.waitMs)
+        const result = r.script ? await p.evaluate(r.script) : undefined
         // CDP's clip scale downsizes in the browser, so no image library is needed.
         const cdp = await p.context().newCDPSession(p)
         const shot = (await cdp.send('Page.captureScreenshot', {
@@ -104,7 +107,7 @@ export function chromeShooter(): Shooter {
           clip: { ...r.clip, scale: r.scale },
         })) as { data: string }
         await cdp.detach().catch(() => {})
-        return { data: Buffer.from(shot.data, 'base64'), errors }
+        return { data: Buffer.from(shot.data, 'base64'), errors, result }
       } finally {
         p.off('pageerror', onError)
         p.off('console', onConsole)
@@ -231,6 +234,36 @@ export class ThumbRenderer {
           height: Math.round(box.height * scale),
           errors,
         }
+      } finally {
+        this.rest()
+      }
+    })
+  }
+
+  /** Load an object at its viewport and evaluate `script` in it (the agent's check_spacing). */
+  evaluate(
+    id: string,
+    script: string,
+    waitMs = SETTLE_MS,
+  ): Promise<{ result: unknown; errors: string[] }> {
+    return this.exclusive(0, async () => {
+      if (this.closed) throw new Error('Renderer closed')
+      if (this.idleTimer) clearTimeout(this.idleTimer)
+      const t = this.opts.target(id)
+      if (!t) throw new Error(`No object ${id}`)
+      try {
+        const { result, errors } = await this.shooter.shoot({
+          url: this.url(id),
+          width: t.width,
+          height: t.height,
+          waitMs: Math.min(10_000, Math.max(0, waitMs)),
+          format: 'png',
+          quality: 0,
+          clip: { x: 0, y: 0, width: 1, height: 1 },
+          scale: 1,
+          script,
+        })
+        return { result, errors }
       } finally {
         this.rest()
       }

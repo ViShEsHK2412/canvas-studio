@@ -223,7 +223,10 @@ html[data-capturing] .obj.resizing::after {
 .obj.single:not(.entered) .resize {
   visibility: visible;
 }
-/* Clicks on a non-entered object go to the canvas, not into the page. */
+/* An entered object's page takes the pointer; any other goes to the canvas, not into the page. */
+.obj.entered iframe {
+  pointer-events: auto;
+}
 .obj:not(.entered) iframe {
   pointer-events: none;
 }
@@ -328,7 +331,8 @@ html[data-capturing] .obj.resizing::after {
   position: absolute;
   /* Beside the files panel when it's open. */
   right: calc(12px + var(--panel-w, 0px));
-  top: 12px;
+  /* Below the top ruler when rulers are on (Shift+R). */
+  top: calc(12px + var(--ruler, 0px));
   display: flex;
   align-items: center;
   /* The box is sized by the name's full width but the name stops at 420px; the leftover space goes
@@ -418,12 +422,89 @@ html[data-capturing] .obj.resizing::after {
   }
 }
 
+/* Canvas overlay (canvas/overlay.ts): rulers, guides, measurements, x-ray and the spacing lint.
+   Above the objects, under the app chrome, never in the way of the pointer. */
+.overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* The rulers' hit strips: pull a guide out of one (Figma). Transparent; the overlay draws the ruler. */
+.ruler-hit {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.ruler-hit.top {
+  right: 0;
+  /* RULER_SIZE (@canvas/geometry). */
+  height: var(--space-20);
+  cursor: row-resize;
+}
+.ruler-hit.left {
+  bottom: 0;
+  width: var(--space-20);
+  cursor: col-resize;
+}
+.stage[data-guide-hover="x"],
+.stage[data-guide="x"] {
+  cursor: col-resize;
+}
+.stage[data-guide-hover="y"],
+.stage[data-guide="y"] {
+  cursor: row-resize;
+}
+/* A guide drawn over a live page is pointed at: the page lets the pointer through to the canvas so
+   the guide can be clicked and dragged (engine relayPointer). */
+.stage[data-guide-through] .obj.entered iframe,
+.stage[data-guide] .obj.entered iframe {
+  pointer-events: none;
+}
+.status-layers {
+  display: flex;
+  gap: var(--space-8);
+  white-space: nowrap;
+  color: var(--content-primary);
+}
+
 /* Selection box (roadmap Phase 5 step 4): plain drag on empty canvas, Figma's look in our blue. */
 .marquee {
   position: absolute;
   pointer-events: none;
   border: 1px solid var(--accent);
   background: var(--accent-tint);
+}
+/* Shift-drag over a live page selects guides: the box is drawn in the guide colour (align-ui). */
+.marquee.guides {
+  border: 1px dashed var(--guide);
+  background: color-mix(in srgb, var(--guide) 8%, transparent);
+}
+/* The rulers' corner (RULER_SIZE, @canvas/geometry): removes every guide. */
+.ruler-clear {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--space-20);
+  height: var(--space-20);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--content-tertiary);
+  cursor: default;
+}
+.ruler-clear:hover {
+  color: var(--danger);
+}
+.ruler-clear:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+.ruler-clear[hidden] {
+  display: none;
 }
 .stage[data-tool="comment"] {
   cursor: crosshair;

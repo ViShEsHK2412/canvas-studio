@@ -28,11 +28,12 @@ import {
 import s from './inspector.module.css'
 
 type Picked = Extract<FromObject, { type: 'picked' }>
-type Hover = { name: string; box: Box; deep: boolean }
+type Hover = { name: string; box: Box; deep: boolean; alt: boolean }
 
 export interface InspectorHandle {
   /** Toggle picking in this object (the selected one). */
-  toggle: (id: string) => void
+  /** Pick (CSS panel) or measure (clicks build the measured set) in this object. */
+  toggle: (id: string, measure?: boolean) => void
   /** Esc: stop picking, then close the block. True when it was used. */
   escape: () => boolean
   /** A message from an object page. */
@@ -78,6 +79,7 @@ export function Inspector({
   const [hover, setHover] = useState<Hover | null>(null)
   const [picked, setPicked] = useState<Picked | null>(null)
   const [elBox, setElBox] = useState<Box | null>(null)
+  const [marked, setMarked] = useState<Box[]>([])
   const [files, setFiles] = useState<Files | null>(null)
   const [frame, setFrame] = useState<FrameBox | null>(null)
   const [blockSize, setBlockSize] = useState({ width: 0, height: 0 })
@@ -116,8 +118,9 @@ export function Inspector({
   const blockRef = useRef<HTMLElement | null>(null)
 
   // The latest values for callbacks that outlive a render (messages, timers).
-  const live = useRef({ target, picking, picked, files })
-  live.current = { target, picking, picked, files }
+  const [measuring, setMeasuring] = useState(false)
+  const live = useRef({ target, picking, picked, files, measuring })
+  live.current = { target, picking, picked, files, measuring }
   const saveTimer = useRef(0)
   const pending = useRef<{ id: string; file: string; text: string } | null>(null)
   const lastLocal = useRef(0)
@@ -200,6 +203,8 @@ export function Inspector({
     }
     setPicked(null)
     setElBox(null)
+    setMarked([])
+    setMeasuring(false)
     setHover(null)
     setUsing(false)
     setLost(false)
@@ -216,16 +221,18 @@ export function Inspector({
   }, [engine, flush, setPickingBoth])
 
   const start = useCallback(
-    (id: string) => {
+    (id: string, measure = false) => {
       const e = engine()
       if (!e) return
       if (live.current.target && live.current.target !== id) close()
       setTarget(id)
       live.current.target = id
+      setMeasuring(measure)
+      live.current.measuring = measure
       e.enter(id)
       setPickingBoth(true)
       // The page may still be loading: `ready` sends this again.
-      e.postTo(id, { type: 'inspect', on: true })
+      e.postTo(id, { type: 'inspect', on: true, measure })
       void loadFiles(id)
     },
     [close, engine, loadFiles, setPickingBoth],
@@ -237,13 +244,18 @@ export function Inspector({
       get picking() {
         return live.current.picking
       },
-      toggle(id) {
-        if (live.current.picking && live.current.target === id) stopPicking()
-        else start(id)
+      toggle(id, measure = false) {
+        const same = live.current.picking && live.current.target === id
+        // Measuring leaves nothing behind when it stops: no picked element, no CSS panel.
+        if (same && live.current.measuring === measure) {
+          if (measure) close()
+          else stopPicking()
+        } else start(id, measure)
       },
       escape() {
         if (live.current.picking) {
-          stopPicking()
+          if (live.current.measuring) close()
+          else stopPicking()
           engine()?.leave()
           return true
         }
@@ -254,7 +266,8 @@ export function Inspector({
         return false
       },
       left() {
-        if (live.current.picking) stopPicking()
+        if (live.current.picking && live.current.measuring) close()
+        else if (live.current.picking) stopPicking()
       },
       dismiss(id) {
         if (live.current.target && id !== live.current.target) close()
@@ -269,6 +282,7 @@ export function Inspector({
               engine()?.postTo(id, {
                 type: 'inspect',
                 on: live.current.picking,
+                measure: live.current.measuring,
                 ...(path ? { path } : {}),
               })
               if (!live.current.picking && path)
@@ -277,7 +291,11 @@ export function Inspector({
             }
             break
           case 'hover':
-            setHover(msg.name === null ? null : { name: msg.name, box: msg.box, deep: msg.deep })
+            setHover(
+              msg.name === null
+                ? null
+                : { name: msg.name, box: msg.box, deep: msg.deep, alt: !!msg.alt },
+            )
             break
           case 'picked':
             setPicked(msg)
@@ -286,6 +304,7 @@ export function Inspector({
             break
           case 'boxes':
             setElBox(msg.picked)
+            setMarked(msg.marked ?? [])
             break
           case 'lost':
             setLost(true)
@@ -295,7 +314,8 @@ export function Inspector({
             if (msg.on) setHover(null)
             break
           case 'pick-toggle':
-            if (live.current.picking) stopPicking()
+            if (live.current.picking && live.current.measuring) close()
+            else if (live.current.picking) stopPicking()
             else start(id)
             break
           case 'css-applied':
@@ -338,6 +358,15 @@ export function Inspector({
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   }, [engine, target])
+
+  // The canvas overlay measures from the picked element to the one Alt points at, and the rulers
+  // show the picked element's extent.
+  const measureTo = picking && hover?.alt ? hover.box : null
+  useEffect(() => {
+    // Before a pick, the hovered element alone still measures to the ruler guides (align-ui).
+    const on = target && (elBox || measureTo) && !lost && !using
+    engine()?.setElement(on ? { id: target, picked: elBox, marked, to: measureTo } : null)
+  }, [target, elBox, marked, lost, using, measureTo, engine])
 
   // Claude reads the picked element from get_workspace ("make this bigger").
   const pickedKey = picked && target ? `${target}|${picked.path}|${picked.rules.length}` : ''
@@ -447,6 +476,11 @@ export function Inspector({
         }
       : null
   const hoverRect = hover ? toScreen(hover.box) : null
+  // In the element's own units: page px with its CSS scale divided out (align-ui).
+  const ownSize = (b: Box) => ({
+    width: b.width / (b.scale?.x ?? 1),
+    height: b.height / (b.scale?.y ?? 1),
+  })
   const pickedRect = elBox && !lost ? toScreen(elBox) : null
 
   frameRef.current = frame
@@ -589,13 +623,39 @@ export function Inspector({
   return (
     <div className={s.layer} data-using={using || undefined} data-own-keys="" data-capture-hide>
       {picking && hoverRect && hover && !using ? (
-        <PickOutline box={hoverRect} name={hover.name} deep={hover.deep} />
+        <PickOutline
+          box={hoverRect}
+          name={hover.name}
+          deep={hover.deep}
+          size={ownSize(hover.box)}
+        />
       ) : null}
       {pickedRect && picked && !using ? (
-        <PickOutline box={pickedRect} name={picked.name} variant="picked" />
+        <PickOutline
+          box={pickedRect}
+          name={picked.name}
+          variant="picked"
+          size={ownSize(elBox as Box)}
+        />
       ) : null}
-      {pickedRect && blockRect && !using ? <Funnel from={pickedRect} to={blockRect} /> : null}
-      {picked && blockRect ? (
+      {pickedRect && !using
+        ? marked.map((m) => {
+            const r = toScreen(m)
+            return r ? (
+              <PickOutline
+                key={`${m.x},${m.y},${m.width},${m.height}`}
+                box={r}
+                name=""
+                variant="picked"
+                showTag={false}
+              />
+            ) : null
+          })
+        : null}
+      {pickedRect && blockRect && !using && !measuring ? (
+        <Funnel from={pickedRect} to={blockRect} />
+      ) : null}
+      {picked && blockRect && !measuring ? (
         // A click anywhere in the block keeps focus in it, so Backspace never reaches the canvas.
         <div
           className={s.blockSlot}

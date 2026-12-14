@@ -12,10 +12,14 @@ import {
   fitRect,
   pan,
   type Rect,
+  RULER_SIZE,
+  SNAP_THRESHOLD_PX,
+  type Guide as SnapGuide,
+  snapRect,
   unionRects,
   zoomAt,
 } from '@canvas/geometry'
-import { CONNECT, type FromObject, type ToObject } from '@canvas/runtime'
+import { type Box, CONNECT, type FromObject, type LintResult, type ToObject } from '@canvas/runtime'
 import { createMountGate, pickEvictions } from '../frames/liveViews.ts'
 import {
   api,
@@ -24,6 +28,29 @@ import {
   type ServerMessage,
   type WorkspaceView,
 } from '../state/api.ts'
+import {
+  type CanvasGuide,
+  dragGroup,
+  guideLines,
+  guideScreen,
+  guidesIn,
+  hitGuide,
+  newGuideId,
+  nudge,
+  sameGuides,
+} from './guides.ts'
+import {
+  chainPairs,
+  gapSegments,
+  guideGapSegments,
+  guideSegments,
+  type Box as MeasureBox,
+  type Segment,
+  sameBox,
+  snapCandidates,
+  snapTo,
+} from './measure.ts'
+import { Overlay, type OverlayFrame } from './overlay.ts'
 import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
 export const LIVE_CAP = 12
@@ -89,6 +116,8 @@ interface Obj {
 export interface EngineEvents {
   selection: (ids: string[]) => void
   camera: (camera: Camera) => void
+  /** Space or the middle button is held: the hand for as long as it is, then back to the tool. */
+  hand?: (on: boolean) => void
   entered: (id: string | null) => void
   stats: (s: { live: number; paused: number; total: number }) => void
   notice: (
@@ -111,7 +140,24 @@ export interface EngineEvents {
       | { kind: 'object'; id: string; label: boolean; client: { x: number; y: number } }
       | { kind: 'group'; ids: string[] },
   ) => void
+  /** Rulers shown or hidden (Shift+R): chrome along the top edge steps down out of their way. */
+  rulers?: (on: boolean) => void
+  /** X-ray and spacing lint: which are on, and what the lint found in the objects it covers. */
+  layers?: (s: LayerStatus) => void
 }
+
+export interface LayerStatus {
+  xray: boolean
+  lint: boolean
+  /** Objects the layers are drawn on: the entered object, else the selected ones that are loaded. */
+  targets: number
+  /** Off-scale paddings and gaps on screen; null until the first result arrives. */
+  issues: number | null
+}
+
+/** X-ray and the lint run in at most this many selected objects at once. */
+const LAYER_MAX = 6
+const RULERS_KEY = 'canvas-studio:rulers'
 
 /** Where an object's page sits on screen: its box relative to the stage and its scale (screen px per page px). */
 export interface FrameBox {
@@ -141,6 +187,8 @@ export class CanvasEngine {
   private entered: string | null = null
   private tool: Tool = 'select'
   private spaceDown = false
+  private middleDown = false
+  private handShown = false
   private moving = false
   /** Pictures standing in for paused live frames during a zoom (see STAND_IN_WAIT_MS). */
   private standIns = new Map<Obj, HTMLCanvasElement>()
@@ -164,6 +212,42 @@ export class CanvasEngine {
   private lastVisible: string[] = []
   private disposers: (() => void)[] = []
   private lastDeleted: string[] = []
+  /** Ctrl+Z, newest last: a delete (restored from the trash) or a guide change (the list before it). */
+  private undoStack: ({ kind: 'delete' } | { kind: 'guides'; prev: CanvasGuide[]; at: number })[] =
+    []
+  private readonly overlay: Overlay
+  private rulersOn = false
+  private guides: CanvasGuide[] = []
+  private guideSel = new Set<string>()
+  private guideHover: string | null = null
+  /** What each guide snapped to when it was last placed ("div.card left", "guide"), for its chip. */
+  private guideCaught = new Map<string, string>()
+  /** Ctrl+Shift+Z / Ctrl+Y: guide lists undone, newest last; any new change clears it. */
+  private guideRedo: CanvasGuide[][] = []
+  /** The element under a guide being dragged over the picked object, as that object answered. */
+  private probe: { id: string; box: Box | null } | null = null
+  private probeAsked = 0
+  /** With the rulers on, the object under the pointer measures to the nearest guides (align-ui). */
+  private hoverObj: string | null = null
+  /** Shift held, and the pointer over a live page: a Shift-drag there selects guides (align-ui). */
+  private shiftHeld = false
+  private overLive = false
+  /** The rulers' corner: removes every guide at once. */
+  private clearButton: HTMLButtonElement | null = null
+  private rulerStrips: HTMLDivElement[] = []
+  /** What a dragged object snapped to, drawn until the drag ends. */
+  private snaps: SnapGuide[] = []
+  /** Alt is held and the pointer is over this object: measure from the selection to it. */
+  private alt = false
+  private altOver: string | null = null
+  /** The pointer's last place over the stage (stage px), for V / H guides. */
+  private pointerAt: { x: number; y: number } | null = null
+  /** Set by the inspector: the picked element in an object, and the one Alt measures it to. */
+  private element: { id: string; picked: Box | null; marked?: Box[]; to: Box | null } | null = null
+  private xrayOn = false
+  private lintOn = false
+  /** Objects asked for layers, and what each sent back (page CSS px). */
+  private layerData = new Map<string, { xray: Box[] | null; lint: LintResult | null }>()
   private drag:
     | null
     | { kind: 'pan'; x: number; y: number; id: number }
@@ -191,9 +275,27 @@ export class CanvasEngine {
         mode: 'replace' | 'add' | 'remove'
         base: Set<string>
         hits: string[]
+        /** Shift-drag over a live page: a box that selects ruler guides only (align-ui). */
+        guides?: Set<string>
       }
-    | { kind: 'resize'; x: number; y: number; id: number; target: string; w: number; h: number } =
-    null
+    | { kind: 'resize'; x: number; y: number; id: number; target: string; w: number; h: number }
+    | {
+        kind: 'guide'
+        x: number
+        y: number
+        id: number
+        started: boolean
+        /** The guide under the pointer: it decides the axis and the ruler value shown. */
+        grabbed: string
+        /** Guides that move, and where each started. */
+        from: Map<string, number>
+        /** The list before the gesture, for Esc and Ctrl+Z. */
+        prev: CanvasGuide[]
+        /** Pulled out of a ruler: a click without dragging makes nothing. */
+        created: boolean
+        /** Alt-pressed: the dragged guides are copies, dropped again if let go in place. */
+        copies: boolean
+      } = null
 
   constructor(stage: HTMLElement, on: EngineEvents, obstacles: () => DOMRect[] = () => []) {
     this.stage = stage
@@ -205,6 +307,30 @@ export class CanvasEngine {
     this.pan.className = 'pan'
     this.pan.append(this.world)
     stage.append(this.pan)
+    this.overlay = new Overlay(stage, () => ({ frame: this.composeOverlay(), cam: this.cam }))
+    for (const side of ['top', 'left'] as const) {
+      const strip = document.createElement('div')
+      strip.className = `ruler-hit ${side}`
+      strip.dataset.ruler = side === 'top' ? 'y' : 'x'
+      stage.append(strip)
+      this.rulerStrips.push(strip)
+    }
+    const clear = document.createElement('button')
+    clear.type = 'button'
+    clear.className = 'ruler-clear'
+    clear.title = 'Remove all guides'
+    clear.setAttribute('aria-label', 'Remove all guides')
+    // lucide trash-2 (ISC), the icon set the app uses.
+    clear.innerHTML =
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>'
+    clear.addEventListener('pointerdown', (e) => e.stopPropagation())
+    clear.addEventListener('click', () => this.clearGuides())
+    stage.append(clear)
+    this.clearButton = clear
+    try {
+      this.rulersOn = localStorage.getItem(RULERS_KEY) === '1'
+    } catch {}
+    this.syncClear()
     this.bind()
     this.ticker = window.setInterval(() => this.tick(), SETTLE_MS)
   }
@@ -213,6 +339,10 @@ export class CanvasEngine {
 
   load(ws: WorkspaceView, { keepCamera = false } = {}) {
     if (!keepCamera) this.cam = { ...ws.camera }
+    if (this.drag?.kind !== 'guide') this.guides = ws.guides ?? []
+    for (const id of [...this.guideSel])
+      if (!this.guides.some((g) => g.id === id)) this.guideSel.delete(id)
+    this.showRulers(this.rulersOn)
     const seen = new Set<string>()
     for (const v of ws.objects) {
       seen.add(v.id)
@@ -472,6 +602,7 @@ export class CanvasEngine {
     if (o.smallUrl) URL.revokeObjectURL(o.smallUrl)
     this.objects.delete(id)
     this.selection.delete(id)
+    this.layerData.delete(id)
     if (this.entered === id) this.leave()
   }
 
@@ -570,6 +701,7 @@ export class CanvasEngine {
 
   private applyCamera() {
     this.cull()
+    this.overlay.invalidate()
     const { x, y, zoom } = this.cam
     // The translation sits on its own composited layer and the scale on the world inside it. With
     // both on one layer, the browser culls painting in the world's own space: zoomed out to 2%, its
@@ -666,7 +798,7 @@ export class CanvasEngine {
     this.hold = { cam: c }
     this.motion()
     const s = this.size()
-    const blockers = this.obstacles()
+    const blockers = this.blockers()
     let released = false
     const release = () => {
       if (released) return
@@ -843,6 +975,7 @@ export class CanvasEngine {
   // --- selection & entering ----------------------------------------------------------------------
 
   select(ids: string[], additive: boolean) {
+    if (ids.length || !additive) this.guideSel.clear()
     if (!additive) this.selection.clear()
     for (const id of ids) {
       if (additive && this.selection.has(id)) this.selection.delete(id)
@@ -911,6 +1044,8 @@ export class CanvasEngine {
       el.classList.toggle('active', active.has(round.id))
     this.on.selection([...this.selection])
     this.pushSession()
+    this.syncLayers()
+    this.overlay.invalidate()
   }
 
   enter(id: string) {
@@ -923,7 +1058,6 @@ export class CanvasEngine {
     if (o.state === 'paused') this.resume(o)
     o.el.classList.add('entered')
     if (o.frame) {
-      o.frame.style.pointerEvents = 'auto'
       o.frame.tabIndex = 0
       o.frame.focus()
     }
@@ -933,12 +1067,10 @@ export class CanvasEngine {
   leave() {
     const o = this.entered ? this.objects.get(this.entered) : null
     this.entered = null
+    queueMicrotask(() => this.syncLayers())
     if (o) {
       o.el.classList.remove('entered')
-      if (o.frame) {
-        o.frame.style.pointerEvents = 'none'
-        o.frame.tabIndex = -1
-      }
+      if (o.frame) o.frame.tabIndex = -1
     }
     this.stage.focus()
     this.on.entered(null)
@@ -950,6 +1082,7 @@ export class CanvasEngine {
     try {
       await api.deleteObjects(ids)
       this.lastDeleted = ids
+      this.undoStack.push({ kind: 'delete' })
       this.on.notice(
         'info',
         `${ids.length === 1 ? 'Object' : `${ids.length} objects`} moved to the trash`,
@@ -1061,7 +1194,6 @@ export class CanvasEngine {
     f.setAttribute('allow', 'clipboard-write; fullscreen')
     f.title = o.view.name.trim() || 'Untitled'
     f.tabIndex = -1
-    f.style.pointerEvents = 'none'
     f.addEventListener('load', () => {
       this.connect(o, f)
       // Fallback if the page never says ready (stub blocked): show it anyway after a moment.
@@ -1102,6 +1234,9 @@ export class CanvasEngine {
         }
         if (o.state === 'paused' || this.hidden || (this.moving && o.view.id !== this.entered))
           this.post(o, { type: 'pause' })
+        // A reload loses the page's layers: ask again.
+        if (this.layerData.has(o.view.id))
+          this.post(o, { type: 'layers', xray: this.xrayOn, lint: this.lintOn })
         this.on.object?.(o.view.id, d)
         break
       case 'hover':
@@ -1112,6 +1247,32 @@ export class CanvasEngine {
       case 'pick-toggle':
       case 'css-applied':
         this.on.object?.(o.view.id, d)
+        break
+      case 'layers':
+        if (!this.layerData.has(o.view.id)) break
+        this.layerData.set(o.view.id, { xray: d.xray, lint: d.lint })
+        this.overlay.invalidate()
+        this.emitLayers()
+        break
+      case 'key':
+        this.overlayKey(d.key)
+        break
+      case 'guide-key': {
+        const v = o.view
+        this.guideKey(d.axis, d.clear, !!d.free, {
+          at: { x: v.x + d.at.x, y: v.y + d.at.y },
+          under: d.box ? { ...d.box, x: v.x + d.box.x, y: v.y + d.box.y } : null,
+        })
+        break
+      }
+      case 'pointer':
+        this.relayPointer(o, d.x, d.y, !!d.shift)
+        break
+      case 'guide-delete':
+        this.guideDelete(d.all)
+        break
+      case 'probe':
+        this.probe = { id: o.view.id, box: d.box }
         break
       case 'error':
         o.errors++
@@ -1170,6 +1331,10 @@ export class CanvasEngine {
   }
 
   private unmount(o: Obj) {
+    if (this.layerData.has(o.view.id)) {
+      this.layerData.delete(o.view.id)
+      this.overlay.invalidate()
+    }
     this.dropStandIn(o)
     o.port?.close()
     o.port = null
@@ -1279,7 +1444,7 @@ export class CanvasEngine {
     if (this.capturing || document.visibilityState !== 'visible') return
     const now = performance.now()
     const s = this.size()
-    const blockers = this.obstacles()
+    const blockers = this.blockers()
     const picks: { o: Obj; r: DOMRect; hash: string; stale: boolean }[] = []
     for (const o of this.objects.values()) {
       if (o.state !== 'live' || !o.frame || !o.readyAt || now - o.readyAt < SNAPSHOT_SETTLE_MS)
@@ -1343,6 +1508,710 @@ export class CanvasEngine {
     } finally {
       this.capturing = false
     }
+  }
+
+  // --- rulers, guides, measuring, x-ray and spacing lint ------------------------------------------
+
+  get rulers() {
+    return this.rulersOn
+  }
+
+  /** Shift+R. Remembered across sessions, like Figma. */
+  showRulers(on: boolean) {
+    const changed = on !== this.rulersOn
+    this.rulersOn = on
+    for (const s of this.rulerStrips) s.hidden = !on
+    this.syncClear()
+    if (changed)
+      try {
+        localStorage.setItem(RULERS_KEY, on ? '1' : '0')
+      } catch {}
+    this.on.rulers?.(on)
+    this.overlay.invalidate()
+  }
+
+  /**
+   * The inspector's picked element and, while Alt is held, the element under the pointer: the
+   * overlay measures between them, and the rulers show the picked element's extent.
+   */
+  setElement(state: { id: string; picked: Box | null; marked?: Box[]; to: Box | null } | null) {
+    this.element = state
+    this.overlay.invalidate()
+  }
+
+  /** Save the guides; a failed save puts the list back. */
+  private commitGuides(prev: CanvasGuide[], { merge = false } = {}) {
+    if (sameGuides(prev, this.guides)) return
+    this.guideRedo = []
+    const top = this.undoStack.at(-1)
+    // A held arrow key, or a run of quick presses, undoes as one step.
+    if (merge && top?.kind === 'guides' && performance.now() - top.at < 800)
+      top.at = performance.now()
+    else this.undoStack.push({ kind: 'guides', prev, at: performance.now() })
+    const next = this.guides
+    void api.guides(next).catch((err) => {
+      if (this.guides === next) this.setGuides(prev)
+      this.on.notice('error', `Couldn't save guides: ${(err as Error).message}. Put back.`)
+    })
+  }
+
+  /** The corner button shows while the rulers are on and there is a guide to remove. */
+  private syncClear() {
+    if (this.clearButton) this.clearButton.hidden = !(this.rulersOn && this.guides.length)
+  }
+
+  /** Every guide, pinned ones too, in one step; Ctrl+Z brings them back. */
+  clearGuides() {
+    const prev = this.guides
+    if (!prev.length) return
+    this.setGuides([])
+    this.setGuideHover(null)
+    this.commitGuides(prev)
+  }
+
+  /**
+   * Delete (align-ui): with `all` (Shift), every unpinned guide; else a guide under the pointer that
+   * isn't selected goes alone, or the selection goes. Returns whether anything was handled.
+   */
+  private guideDelete(all: boolean): boolean {
+    const prev = this.guides
+    if (!prev.length) return false
+    if (all) {
+      const next = prev.filter((g) => g.pinned)
+      if (next.length === prev.length) {
+        this.on.notice(
+          'info',
+          'Pinned guides stay. Press L to unpin, or use the rulers corner to remove all.',
+        )
+        return true
+      }
+      this.setGuides(next)
+      this.setGuideHover(null)
+      this.commitGuides(prev)
+      return true
+    }
+    const hov = prev.find((g) => g.id === this.guideHover)
+    if (hov && !hov.pinned && !this.guideSel.has(hov.id)) {
+      this.setGuides(prev.filter((g) => g.id !== hov.id))
+      this.setGuideHover(null)
+      this.commitGuides(prev)
+      return true
+    }
+    if (this.guideSel.size) {
+      this.deleteGuides()
+      return true
+    }
+    return false
+  }
+
+  private setGuides(list: CanvasGuide[]) {
+    this.guides = list
+    this.syncClear()
+    for (const id of [...this.guideSel])
+      if (!list.some((g) => g.id === id)) this.guideSel.delete(id)
+    this.overlay.invalidate()
+  }
+
+  private selectGuides(ids: string[], additive = false) {
+    if (!additive) this.guideSel.clear()
+    for (const id of ids) {
+      if (additive && this.guideSel.has(id)) this.guideSel.delete(id)
+      else this.guideSel.add(id)
+    }
+    // The object or element you are working on stays selected: a guide is a ruler laid over it,
+    // and measuring between the two is the point (align-ui keeps its locks).
+    this.overlay.invalidate()
+  }
+
+  /** The selected guides that may change (pinned ones stay until unpinned). */
+  private movableGuides() {
+    return this.guides.filter((g) => this.guideSel.has(g.id) && !g.pinned)
+  }
+
+  private deleteGuides() {
+    const gone = new Set(this.movableGuides().map((g) => g.id))
+    if (!gone.size) {
+      if (this.guideSel.size) this.on.notice('info', 'Pinned guides stay. Press L to unpin.')
+      return
+    }
+    const prev = this.guides
+    this.setGuides(this.guides.filter((g) => !gone.has(g.id)))
+    this.commitGuides(prev)
+  }
+
+  /** L: pin the selected guides, or unpin them when all are pinned already. */
+  private togglePin() {
+    const sel = this.guides.filter((g) => this.guideSel.has(g.id))
+    if (!sel.length) return
+    const pin = sel.some((g) => !g.pinned)
+    const prev = this.guides
+    this.setGuides(
+      this.guides.map((g) => {
+        if (!this.guideSel.has(g.id)) return g
+        const { pinned: _, ...rest } = g
+        return pin ? { ...rest, pinned: true } : rest
+      }),
+    )
+    this.commitGuides(prev)
+  }
+
+  /**
+   * V / H with the Measure tool (align-ui): a guide through the pointer, pulled onto the edges or
+   * centre of what is under it, or onto another guide, within the snap distance; else a whole unit.
+   * A guide already there is selected rather than stacked. Shift clears that axis, pinned ones stay.
+   * `from` is a point and element in canvas units, relayed from an object; else the last pointer.
+   */
+  guideKey(
+    axis: 'x' | 'y',
+    clear: boolean,
+    free = false,
+    from?: { at: { x: number; y: number }; under: (Rect & { label?: string }) | null },
+  ) {
+    const prev = this.guides
+    if (clear) {
+      const next = prev.filter((g) => g.pinned || g.axis !== axis)
+      if (next.length === prev.length) return
+      this.setGuides(next)
+      return this.commitGuides(prev)
+    }
+    const cam = this.cam
+    let at = from ? { x: from.at.x * cam.zoom + cam.x, y: from.at.y * cam.zoom + cam.y } : null
+    let under = from ? this.labelled(from.under) : null
+    if (!at) {
+      at = this.pointerAt
+      if (!at) return
+      under = this.underAt(at)
+    }
+    const g: CanvasGuide = { id: newGuideId(prev.map((x) => x.id)), axis, pos: 0 }
+    this.placeGuide(g, at, free, under)
+    // A guide already there is handed the keyboard rather than stacked behind (align-ui addGuide).
+    const twin = prev.find((o) => o.axis === g.axis && Math.abs(o.pos - g.pos) < 0.5)
+    if (twin) return this.selectGuides([twin.id])
+    this.setGuides([...prev, g])
+    this.selectGuides([g.id])
+    this.commitGuides(prev)
+  }
+
+  /** A canvas-unit box with a name, in stage px (for snapping), from an object's or the page's units. */
+  private labelled(r: (Rect & { label?: string }) | null) {
+    if (!r) return null
+    const z = this.cam.zoom
+    return {
+      x: r.x * z + this.cam.x,
+      y: r.y * z + this.cam.y,
+      width: r.width * z,
+      height: r.height * z,
+      label: r.label ?? '',
+    }
+  }
+
+  /**
+   * What is under a stage point, for a guide to snap to: the element in the picked object as that
+   * object last answered (asked again here), else the object itself, named.
+   */
+  private underAt(p: { x: number; y: number }) {
+    const s = this.size()
+    const id = this.hit(p.x + s.left, p.y + s.top)
+    const o = id ? this.objects.get(id) : undefined
+    if (!o) return null
+    const v = o.view
+    if (this.element?.id === id) {
+      const z = this.cam.zoom
+      const local = { x: (p.x - this.cam.x) / z - v.x, y: (p.y - this.cam.y) / z - v.y }
+      const now = performance.now()
+      if (now - this.probeAsked > 30) {
+        this.probeAsked = now
+        this.post(o, { type: 'probe', x: local.x, y: local.y })
+      }
+      const b = this.probe?.id === id ? this.probe.box : null
+      if (b) return this.labelled({ ...b, x: v.x + b.x, y: v.y + b.y })
+    }
+    return this.labelled({ x: v.x, y: v.y, width: v.width, height: v.height, label: v.name })
+  }
+
+  /**
+   * Put a guide through a stage point, pulled onto the edges or centre of what is under it, or onto
+   * another guide, within 8 screen px unless `free` (Ctrl). A caught guide sits exactly on what it
+   * caught; a free one on a whole canvas unit (align-ui placeGuide).
+   */
+  private placeGuide(
+    g: CanvasGuide,
+    p: { x: number; y: number },
+    free: boolean,
+    under: (Rect & { label: string }) | null,
+    moving?: ReadonlySet<string>,
+  ) {
+    const cam = this.cam
+    const origin = g.axis === 'x' ? cam.x : cam.y
+    const others = this.guides
+      .filter((o) => o.id !== g.id && !moving?.has(o.id))
+      .map((o) => ({ axis: o.axis, at: guideScreen(o, cam) }))
+    const snapped = snapTo(g.axis === 'x' ? p.x : p.y, snapCandidates(under, g.axis, others), free)
+    const units = (snapped.at - origin) / cam.zoom
+    g.pos = snapped.what ? Math.round(units * 100) / 100 : Math.round(units)
+    if (snapped.what) this.guideCaught.set(g.id, snapped.what)
+    else this.guideCaught.delete(g.id)
+  }
+
+  /** X, S and Shift+R, from the canvas or relayed from an object that is picking. */
+  private overlayKey(key: 'x' | 's' | 'R') {
+    if (key === 'R') return this.showRulers(!this.rulersOn)
+    if (key === 'x') this.xrayOn = !this.xrayOn
+    else this.lintOn = !this.lintOn
+    this.syncLayers()
+  }
+
+  /** The objects x-ray and the lint cover: the entered one, else the loaded ones selected. */
+  private layerTargets(): Obj[] {
+    if (!this.xrayOn && !this.lintOn) return []
+    const ids = this.entered ? [this.entered] : [...this.selection]
+    return ids
+      .map((id) => this.objects.get(id))
+      .filter((o): o is Obj => !!o?.port)
+      .slice(0, LAYER_MAX)
+  }
+
+  /** Ask the target objects for their layers and tell the others to stop. */
+  private syncLayers() {
+    const targets = this.layerTargets()
+    const want = new Set(targets.map((o) => o.view.id))
+    for (const id of [...this.layerData.keys()]) {
+      if (want.has(id)) continue
+      this.layerData.delete(id)
+      const o = this.objects.get(id)
+      if (o) this.post(o, { type: 'layers', xray: false, lint: false })
+    }
+    for (const o of targets) {
+      const had = this.layerData.get(o.view.id)
+      this.layerData.set(o.view.id, {
+        xray: this.xrayOn ? (had?.xray ?? null) : null,
+        lint: this.lintOn ? (had?.lint ?? null) : null,
+      })
+      this.post(o, { type: 'layers', xray: this.xrayOn, lint: this.lintOn })
+    }
+    this.overlay.invalidate()
+    this.emitLayers()
+  }
+
+  private emitLayers() {
+    let issues: number | null = null
+    if (this.lintOn)
+      for (const d of this.layerData.values())
+        if (d.lint) issues = (issues ?? 0) + d.lint.bands.filter((b) => !b.ok).length
+    this.on.layers?.({
+      xray: this.xrayOn,
+      lint: this.lintOn,
+      targets: this.layerData.size,
+      issues,
+    })
+  }
+
+  /** The selection's bounds in canvas units. */
+  private selectionRect(): Rect | null {
+    const rects = [...this.selection]
+      .map((id) => this.objects.get(id)?.view)
+      .filter((v): v is ObjectView => !!v)
+      .map((v) => ({ x: v.x, y: v.y, width: v.width, height: v.height }))
+    return rects.length ? unionRects(rects) : null
+  }
+
+  /** Everything the overlay draws this frame, in stage px (snap lines in canvas units). */
+  private composeOverlay(): OverlayFrame {
+    const cam = this.cam
+    const z = cam.zoom
+    const pageRect = (o: Obj, b: Box): Rect => ({
+      x: (o.view.x + b.x) * z + cam.x,
+      y: (o.view.y + b.y) * z + cam.y,
+      width: b.width * z,
+      height: b.height * z,
+    })
+    const fmt = (v: number) => String(Math.round(v * 100) / 100 + 0)
+
+    // Rulers count from the selected object's top-left; with an element picked in it, they show the
+    // element's extent (page px are canvas units), else the selection's.
+    const el = this.element
+    const elObj = el?.picked ? this.objects.get(el.id) : undefined
+    // The object being measured in, picked element or not.
+    const liveObj = el ? this.objects.get(el.id) : undefined
+    const only =
+      this.selection.size === 1 ? this.objects.get([...this.selection][0] as string) : undefined
+    const owner = elObj ?? only
+    const origin = owner ? { x: owner.view.x, y: owner.view.y } : { x: 0, y: 0 }
+    const selected =
+      elObj && el?.picked
+        ? {
+            x: elObj.view.x + el.picked.x,
+            y: elObj.view.y + el.picked.y,
+            width: el.picked.width,
+            height: el.picked.height,
+          }
+        : this.selectionRect()
+
+    const d = this.drag
+    const dragging = d?.kind === 'guide' && d.started ? d : null
+    // The live guide (align-ui `liveGuide`): the one being dragged, else the one under the pointer.
+    const liveId = dragging ? dragging.grabbed : this.guideHover
+    const value = (g: CanvasGuide) => g.pos - (g.axis === 'x' ? origin.x : origin.y)
+    const guides: OverlayFrame['guides'] = []
+    let guideChip: OverlayFrame['guideChip'] = null
+    for (const g of this.guides) {
+      const at = guideScreen(g, cam)
+      const live = g.id === liveId
+      guides.push({
+        axis: g.axis,
+        at,
+        locked: !!g.locked,
+        pinned: !!g.pinned,
+        live,
+        active: this.guideSel.has(g.id),
+      })
+      // Saying what it caught is the point of snapping: a guide on an edge and one a pixel off it
+      // look the same otherwise.
+      if (live)
+        guideChip = {
+          axis: g.axis,
+          at,
+          text: [`${g.axis} ${fmt(value(g))}`, this.guideCaught.get(g.id), g.pinned ? 'pinned' : '']
+            .filter(Boolean)
+            .join(' · '),
+        }
+    }
+
+    // Measuring (align-ui measure.ts and index.ts render): lines in stage px, labelled in page px
+    // (an object's page px are canvas units), so every number divides by the zoom and by the
+    // element's own scale.
+    const measures: Segment[] = []
+    let edges: Rect | null = null
+    const stageRect = (r: Rect): Rect => ({
+      x: r.x * z + cam.x,
+      y: r.y * z + cam.y,
+      width: r.width * z,
+      height: r.height * z,
+    })
+    const pageBox = (o: Obj, b: Box): MeasureBox => ({
+      ...pageRect(o, b),
+      ...(b.scale ? { scale: b.scale } : {}),
+    })
+    const guidesAt = this.guides.map((g) => ({
+      id: g.id,
+      axis: g.axis,
+      pos: guideScreen(g, cam),
+      locked: !!g.locked,
+    }))
+    // A guide under the pointer is asking about itself, so the element behind it stops measuring.
+    const onGuide = dragging ? undefined : guidesAt.find((g) => g.id === this.guideHover)
+    // Guides that measure: every locked one, and the one under the pointer.
+    const measuring = guidesAt.filter((g) => g.locked || g.id === onGuide?.id)
+
+    // Between objects: Alt over another object with a selection (Figma).
+    const selR = this.alt && this.altOver ? this.selectionRect() : null
+    const over = this.altOver ? this.objects.get(this.altOver)?.view : undefined
+    if (selR && over && !this.selection.has(over.id)) {
+      const to = stageRect({ x: over.x, y: over.y, width: over.width, height: over.height })
+      measures.push(...gapSegments(stageRect(selR), to, z))
+      edges = to
+    }
+
+    // The locked set and the hovered one: elements in the picked object (Measure), else, with the
+    // rulers on, the selected objects and the object under the pointer.
+    let set: MeasureBox[] = []
+    let to: MeasureBox | null = null
+    let chainSet = false
+    if (elObj && el?.picked) {
+      set = [el.picked, ...(el.marked ?? [])].map((b) => pageBox(elObj, b))
+      to = el.to ? pageBox(elObj, el.to) : null
+      chainSet = true
+    } else if (liveObj && el?.to) {
+      // Measure mode, nothing picked yet: the element under the pointer measures to the guides.
+      to = pageBox(liveObj, el.to)
+    } else if (!liveObj && this.guides.length) {
+      set = [...this.selection].flatMap((id) => {
+        const v = this.objects.get(id)?.view
+        return v ? [stageRect({ x: v.x, y: v.y, width: v.width, height: v.height })] : []
+      })
+      const h =
+        this.hoverObj && !this.selection.has(this.hoverObj)
+          ? this.objects.get(this.hoverObj)
+          : undefined
+      to = h
+        ? stageRect({ x: h.view.x, y: h.view.y, width: h.view.width, height: h.view.height })
+        : null
+    }
+    // Pointing at a locked one, or at a guide, brings its own lines forward and steps the rest back,
+    // so four answers on screen read one at a time.
+    const lockedHover = to ? set.find((b) => sameBox(b, to as Rect)) : undefined
+    const focusEl = onGuide ? null : (lockedHover ?? null)
+    const focus = onGuide ?? focusEl
+    const add = (segs: Segment[], owns: boolean) => {
+      for (const seg of segs) measures.push(focus && !owns ? { ...seg, faded: true } : seg)
+    }
+    if (chainSet)
+      for (const [p, q] of chainPairs(set))
+        add(gapSegments(p, q, z), p === focusEl || q === focusEl)
+    const last = set.at(-1)
+    if (chainSet && last && to && !lockedHover && !onGuide) add(gapSegments(last, to, z), true)
+    // From every locked one to each guide that is measuring.
+    for (const g of measuring)
+      for (const b of set) add(guideSegments(b, [g], z), g.id === onGuide?.id || b === focusEl)
+    // And from the hovered one to the nearest guide each way.
+    if (to && !lockedHover && !onGuide && guidesAt.length) add(guideSegments(to, guidesAt, z), true)
+    if (to && chainSet) edges = to
+    // Two measuring guides are a measurement on their own.
+    const mid = { x: this.stage.clientWidth / 2, y: this.stage.clientHeight / 2 }
+    for (const seg of guideGapSegments(measuring, mid, z)) {
+      const ends = seg.axis === 'x' ? [seg.x1, seg.x2] : [seg.y1, seg.y2]
+      const touches = !!onGuide && ends.some((e) => Math.abs(e - onGuide.pos) < 0.5)
+      add([seg], touches)
+    }
+
+    const outlines: Rect[] = []
+    const bands: OverlayFrame['bands'] = []
+    for (const [id, data] of this.layerData) {
+      const o = this.objects.get(id)
+      if (!o) continue
+      for (const b of data.xray ?? []) outlines.push(pageRect(o, b))
+      for (const b of data.lint?.bands ?? [])
+        bands.push({
+          rect: pageRect(o, b),
+          kind: b.kind,
+          ok: b.ok,
+          label: b.ok ? null : `${fmt(b.value)} → ${b.token ?? fmt(b.suggestion ?? b.value)}`,
+        })
+    }
+
+    return {
+      rulers: this.rulersOn
+        ? {
+            origin,
+            selection: selected,
+            cursor: this.pointerAt,
+            // What is locked stays findable on the rules when it scrolls off (align-ui).
+            shaded: set.length ? set : selected ? [stageRect(selected)] : [],
+            labels: this.guides.map((g) => ({
+              axis: g.axis,
+              at: guideScreen(g, cam),
+              text: fmt(value(g)),
+            })),
+          }
+        : null,
+      guides,
+      guideChip,
+      snaps: this.snaps,
+      measures,
+      edges,
+      outlines,
+      bands,
+    }
+  }
+
+  /**
+   * A guide press (align-ui onMouseDown): on a ruler, a new guide follows the pointer; on a guide,
+   * Shift adds it to the selection or takes it out (nothing moves); else it is grabbed, with copies
+   * when Alt is held. Let go without moving, a click locks or unlocks it.
+   */
+  private startGuide(e: PointerEvent, axis: 'x' | 'y' | null, hit: CanvasGuide | null) {
+    const prev = this.guides
+    const s = this.size()
+    const p = { x: e.clientX - s.left, y: e.clientY - s.top }
+    let grabbed: CanvasGuide
+    let created = false
+    let copies = false
+    if (!hit && axis) {
+      grabbed = { id: newGuideId(this.guides.map((g) => g.id)), axis, pos: 0 }
+      this.placeGuide(grabbed, p, e.ctrlKey || e.metaKey, null)
+      this.guides = [...this.guides, grabbed]
+      this.selectGuides([grabbed.id])
+      created = true
+    } else if (hit) {
+      if (e.shiftKey) return void this.selectGuides([hit.id], true)
+      grabbed = hit
+      if (!this.guideSel.has(hit.id)) this.selectGuides([hit.id])
+      // Alt-drag leaves the originals and drags copies (Figma, align-ui).
+      if (e.altKey) {
+        copies = true
+        const sel = this.guides.filter((g) => this.guideSel.has(g.id))
+        const taken = this.guides.map((x) => x.id)
+        const map = new Map<string, CanvasGuide>()
+        for (const g of sel) {
+          const id = newGuideId([...taken, ...[...map.values()].map((c) => c.id)])
+          map.set(g.id, { id, axis: g.axis, pos: g.pos })
+        }
+        this.guides = [...this.guides, ...map.values()]
+        grabbed = map.get(hit.id) ?? hit
+        this.selectGuides([...map.values()].map((c) => c.id))
+      }
+    } else return
+    const from = new Map(
+      this.guides.filter((g) => this.guideSel.has(g.id) && !g.pinned).map((g) => [g.id, g.pos]),
+    )
+    this.drag = {
+      kind: 'guide',
+      x: e.clientX,
+      y: e.clientY,
+      id: e.pointerId,
+      started: created,
+      grabbed: grabbed.id,
+      from,
+      prev,
+      created,
+      copies,
+    }
+    this.stage.dataset.guide = grabbed.axis
+    this.overlay.invalidate()
+  }
+
+  private moveGuides(
+    d: Extract<NonNullable<CanvasEngine['drag']>, { kind: 'guide' }>,
+    e: PointerEvent,
+  ) {
+    const dx = e.clientX - d.x
+    const dy = e.clientY - d.y
+    if (!d.started && Math.hypot(dx, dy) < (DRAG_THRESHOLD[e.pointerType] ?? 3)) return
+    d.started = true
+    const g = this.guides.find((x) => x.id === d.grabbed)
+    if (!g || g.pinned) return
+    const s = this.size()
+    const p = { x: e.clientX - s.left, y: e.clientY - s.top }
+    this.pointerAt = p
+    const moving = new Set(d.from.keys())
+    const placed = { ...g }
+    this.placeGuide(placed, p, e.ctrlKey || e.metaKey, this.underAt(p), moving)
+    const list = this.guides.map((x) => (x.id === placed.id ? placed : x))
+    this.guides = dragGroup(list, moving, placed.id, d.from, {
+      x: dx / this.cam.zoom,
+      y: dy / this.cam.zoom,
+    })
+    for (const id of moving) if (id !== placed.id) this.guideCaught.delete(id)
+    this.overlay.invalidate()
+  }
+
+  private endGuides(
+    d: Extract<NonNullable<CanvasEngine['drag']>, { kind: 'guide' }>,
+    e: PointerEvent,
+  ) {
+    delete this.stage.dataset.guide
+    if (!d.started) {
+      if (d.created || d.copies) {
+        // A ruler click makes nothing; Alt let go in place drops the copies, which would sit
+        // indistinguishably on their originals (align-ui).
+        this.setGuides(d.prev)
+        if (d.copies)
+          this.selectGuides(d.prev.filter((g) => this.guideSel.has(g.id)).map((g) => g.id))
+        return
+      }
+      // A click: lock the guide so it keeps measuring after the pointer leaves, or let it go quiet;
+      // a click also narrows a selection to this one (align-ui).
+      this.setGuides(
+        this.guides.map((g) => {
+          if (g.id !== d.grabbed) return g
+          const { locked: _, ...rest } = g
+          return g.locked ? rest : { ...rest, locked: true }
+        }),
+      )
+      this.selectGuides([d.grabbed])
+      return void this.commitGuides(d.prev)
+    }
+    // Dropped back on a ruler (or off the canvas's top or left edge): the guides go (Penpot).
+    const s = this.size()
+    const g = this.guides.find((x) => x.id === d.grabbed)
+    const edge = g?.axis === 'y' ? e.clientY - s.top : e.clientX - s.left
+    if (g && edge < RULER_SIZE) {
+      const gone = new Set(d.from.keys())
+      this.setGuides(this.guides.filter((x) => !gone.has(x.id)))
+    }
+    this.commitGuides(d.prev)
+    this.overlay.invalidate()
+  }
+
+  /**
+   * The pointer over a picked object, relayed by its page (page px): the rulers' cursor marks follow
+   * it, and a guide drawn over the page can be pointed at. While one is, the page lets the pointer
+   * through to the canvas, so the guide can be clicked and dragged as anywhere else.
+   */
+  private relayPointer(o: Obj, x: number, y: number, shift: boolean) {
+    const cam = this.cam
+    const p = { x: (o.view.x + x) * cam.zoom + cam.x, y: (o.view.y + y) * cam.zoom + cam.y }
+    this.pointerAt = p
+    this.shiftHeld = shift
+    this.overLive = true
+    const g = this.tool === 'select' ? hitGuide(this.guides, cam, p) : null
+    this.setGuideHover(g)
+    this.syncThrough()
+    this.overlay.invalidate()
+  }
+
+  /**
+   * A live page lets the pointer through to the canvas while a guide over it is pointed at, or while
+   * Shift is held over it with guides about (a Shift-drag selects guides), so either works there.
+   */
+  private syncThrough() {
+    const on =
+      this.tool === 'select' &&
+      (!!this.guideHover || (this.shiftHeld && this.overLive && this.guides.length > 0))
+    if (on) this.stage.dataset.guideThrough = ''
+    else delete this.stage.dataset.guideThrough
+  }
+
+  private setGuideHover(g: CanvasGuide | null) {
+    if ((g?.id ?? null) === this.guideHover) return
+    this.guideHover = g?.id ?? null
+    if (g) this.stage.dataset.guideHover = g.pinned ? 'pinned' : g.axis
+    else delete this.stage.dataset.guideHover
+    this.syncThrough()
+    this.overlay.invalidate()
+  }
+
+  /** Hovered guide (cursor and value on the ruler), and Alt measuring between objects. */
+  private hoverIdle(e: PointerEvent) {
+    const s = this.size()
+    const p = { x: e.clientX - s.left, y: e.clientY - s.top }
+    this.pointerAt = p
+    const onRuler = this.rulersOn && (p.x < RULER_SIZE || p.y < RULER_SIZE)
+    const g = this.tool === 'select' && !onRuler ? hitGuide(this.guides, this.cam, p) : null
+    this.shiftHeld = e.shiftKey
+    this.overLive = !!(e.target as HTMLElement).closest?.('.obj.entered')
+    this.setGuideHover(g)
+    this.syncThrough()
+    // The rulers' cursor marks follow the pointer.
+    if (this.rulersOn) this.overlay.invalidate()
+    // With the rulers on, the object under the pointer measures to the nearest guides (align-ui).
+    const obj = this.guides.length && !g && !onRuler ? this.hit(e.clientX, e.clientY) : null
+    if (obj !== this.hoverObj) {
+      this.hoverObj = obj
+      this.overlay.invalidate()
+    }
+    this.alt = e.altKey
+    const over = e.altKey && this.selection.size ? this.hit(e.clientX, e.clientY) : null
+    if (over !== this.altOver) {
+      this.altOver = over
+      this.overlay.invalidate()
+    }
+  }
+
+  /** Snap a moving selection to the ruler guides (Ctrl skips it, as in Figma). */
+  private snapMove(
+    d: Extract<NonNullable<CanvasEngine['drag']>, { kind: 'move' }>,
+    dx: number,
+    dy: number,
+    skip: boolean,
+  ): { dx: number; dy: number } {
+    this.snaps = []
+    if (skip || !this.guides.length) return { dx, dy }
+    const starts = [...d.origins].map(([id, p]) => {
+      const v = this.objects.get(id)?.view
+      return { x: p.x, y: p.y, width: v?.width ?? 0, height: v?.height ?? 0 }
+    })
+    if (!starts.length) return { dx, dy }
+    const box = unionRects(starts)
+    if (!box) return { dx, dy }
+    const moving = { x: box.x + dx, y: box.y + dy, width: box.width, height: box.height }
+    const res = snapRect(
+      moving,
+      guideLines(this.guides).map((line) => ({ line, tier: 0 as const })),
+      SNAP_THRESHOLD_PX / this.cam.zoom,
+    )
+    this.snaps = res.guides
+    return { dx: dx + res.dx, dy: dy + res.dy }
   }
 
   private pushSession() {
@@ -1410,17 +2279,57 @@ export class CanvasEngine {
       if (id) this.enter(id)
     })
     listen(window, 'keydown', (e) => this.keyDown(e))
+    const alt = (e: KeyboardEvent) => {
+      if (e.key !== 'Alt' || this.alt === (e.type === 'keydown')) return
+      this.alt = e.type === 'keydown'
+      if (!this.alt) this.altOver = null
+      this.overlay.invalidate()
+    }
+    listen(window, 'keydown', alt)
+    listen(window, 'keyup', alt)
+    // Shift with the canvas focused and the pointer over a live page: the page lets the drag through.
+    const shift = (e: KeyboardEvent) => {
+      if (e.key !== 'Shift' || e.repeat) return
+      this.shiftHeld = e.type === 'keydown'
+      this.syncThrough()
+    }
+    listen(window, 'keydown', shift)
+    listen(window, 'keyup', shift)
+    listen(window, 'blur', () => {
+      this.alt = false
+      this.altOver = null
+      this.overlay.invalidate()
+    })
     listen(window, 'keyup', (e) => {
       if (e.code === 'Space') {
         this.spaceDown = false
         delete this.stage.dataset.space
+        this.syncHand()
       }
+    })
+    // A key or button released outside the window never sends its up event.
+    listen(window, 'blur', () => {
+      this.spaceDown = false
+      this.middleDown = false
+      delete this.stage.dataset.space
+      this.syncHand()
     })
     listen(window, 'resize', () => this.motion())
     // The stage also changes size when the files panel opens or is resized.
     const resized = new ResizeObserver(() => this.motion())
     resized.observe(this.stage)
     this.disposers.push(() => resized.disconnect())
+  }
+
+  /** App chrome and what the overlay paints: a window grab never bakes either into a snapshot. */
+  private blockers(): DOMRect[] {
+    const s = this.size()
+    return [
+      ...this.obstacles(),
+      ...this.overlay
+        .painted()
+        .map((r) => new DOMRect(r.x + s.left, r.y + s.top, r.width, r.height)),
+    ]
   }
 
   private hit(x: number, y: number) {
@@ -1433,9 +2342,45 @@ export class CanvasEngine {
     if (e.button !== 0 && e.button !== 1) return
     this.stage.setPointerCapture(e.pointerId)
     if (panning) {
+      if (e.button === 1) {
+        this.middleDown = true
+        this.syncHand()
+      }
       this.drag = { kind: 'pan', x: e.clientX, y: e.clientY, id: e.pointerId }
       this.stage.dataset.panning = ''
       return
+    }
+    // Rulers and guides come before objects: a guide drawn over an object is grabbed, not the object.
+    if (this.tool === 'select') {
+      const s = this.size()
+      const p = { x: e.clientX - s.left, y: e.clientY - s.top }
+      const ruler = target.closest<HTMLElement>('.ruler-hit')?.dataset.ruler as
+        | 'x'
+        | 'y'
+        | undefined
+      if (ruler) return void this.startGuide(e, ruler, null)
+      const g = hitGuide(this.guides, this.cam, p)
+      if (g && (!target.closest('.obj.entered') || g.id === this.guideHover))
+        return void this.startGuide(e, null, g)
+      // Shift-drag over a live page draws a box that selects the guides it crosses (align-ui).
+      if (e.shiftKey && this.guides.length && target.closest('.obj.entered')) {
+        const r = this.stage.getBoundingClientRect()
+        this.drag = {
+          kind: 'marquee',
+          x: e.clientX,
+          y: e.clientY,
+          id: e.pointerId,
+          sx: e.clientX - r.left,
+          sy: e.clientY - r.top,
+          started: false,
+          mode: 'add',
+          base: new Set(this.selection),
+          hits: [],
+          guides: new Set(this.guideSel),
+        }
+        return
+      }
+      if (this.guideSel.size) this.selectGuides([])
     }
     const resize = target.closest<HTMLElement>('[data-resize]')?.dataset.resize
     if (resize) {
@@ -1531,6 +2476,11 @@ export class CanvasEngine {
       width: `${box.width}px`,
       height: `${box.height}px`,
     })
+    if (d.guides) {
+      this.marqueeEl.classList.add('guides')
+      this.selectGuides([...new Set([...d.guides, ...guidesIn(this.guides, this.cam, box)])])
+      return
+    }
     // An object counts when it is fully inside the box (open-pencil marquee.ts, MIT).
     const z = this.cam.zoom
     const wx = (box.x - this.cam.x) / z
@@ -1556,9 +2506,11 @@ export class CanvasEngine {
 
   private pointerMove(e: PointerEvent) {
     const d = this.drag
-    if (!d || d.id !== e.pointerId) return
-    const dx = e.clientX - d.x
-    const dy = e.clientY - d.y
+    if (!d) return this.hoverIdle(e)
+    if (d.id !== e.pointerId) return
+    let dx = e.clientX - d.x
+    let dy = e.clientY - d.y
+    if (d.kind === 'guide') return this.moveGuides(d, e)
     if (d.kind === 'pan') {
       d.x = e.clientX
       d.y = e.clientY
@@ -1571,6 +2523,15 @@ export class CanvasEngine {
       if (!d.started && Math.hypot(dx, dy) < (DRAG_THRESHOLD[e.pointerType] ?? 3)) return
       d.started = true
       this.world.classList.add('dragging')
+      const snapped = this.snapMove(
+        d,
+        dx / this.cam.zoom,
+        dy / this.cam.zoom,
+        e.ctrlKey || e.metaKey,
+      )
+      dx = snapped.dx * this.cam.zoom
+      dy = snapped.dy * this.cam.zoom
+      this.overlay.invalidate()
       for (const [id, start] of d.origins) {
         const o = this.objects.get(id)
         if (!o) continue
@@ -1640,15 +2601,47 @@ export class CanvasEngine {
     o.el.classList.remove('resizing')
   }
 
+  /** Tell the toolbar whether Space or the middle button is lending the hand right now. */
+  private syncHand() {
+    const on = this.spaceDown || this.middleDown
+    if (on === this.handShown) return
+    this.handShown = on
+    this.on.hand?.(on)
+  }
+
   private pointerUp(e: PointerEvent) {
+    if ((e.button === 1 || e.type === 'pointercancel') && this.middleDown) {
+      this.middleDown = false
+      this.syncHand()
+    }
     const d = this.drag
     if (!d || d.id !== e.pointerId) return
     this.drag = null
     delete this.stage.dataset.panning
     this.world.classList.remove('dragging')
+    if (this.snaps.length) {
+      this.snaps = []
+      this.overlay.invalidate()
+    }
+    if (d.kind === 'guide') return this.endGuides(d, e)
     if (d.kind === 'marquee') {
       this.marqueeEl?.remove()
       this.marqueeEl = null
+      if (d.guides) return
+      // A box around guides and no objects selects those guides (align-ui guide-select.ts).
+      if (d.started && !d.hits.length && this.tool === 'select' && this.guides.length) {
+        const s = this.size()
+        const ex = e.clientX - s.left
+        const ey = e.clientY - s.top
+        const box = {
+          x: Math.min(d.sx, ex),
+          y: Math.min(d.sy, ey),
+          width: Math.abs(ex - d.sx),
+          height: Math.abs(ey - d.sy),
+        }
+        const inside = guidesIn(this.guides, this.cam, box)
+        if (inside.length) this.selectGuides(inside, d.mode === 'add')
+      }
       if (d.started && this.tool === 'comment') {
         const ids = d.hits
         this.select([], false)
@@ -1701,9 +2694,13 @@ export class CanvasEngine {
       if (d && d.kind !== 'pan') {
         this.drag = null
         this.world.classList.remove('dragging')
+        this.snaps = []
         if (d.kind === 'move') this.restoreMoves(d.origins)
         else if (d.kind === 'resize') this.restoreSize(d.target, d.w, d.h)
-        else {
+        else if (d.kind === 'guide') {
+          delete this.stage.dataset.guide
+          this.setGuides(d.prev)
+        } else {
           this.marqueeEl?.remove()
           this.marqueeEl = null
           this.select([...d.base], false)
@@ -1711,6 +2708,7 @@ export class CanvasEngine {
         return
       }
       if (this.on.escape?.()) return
+      if (this.guideSel.size) return void this.selectGuides([])
       if (this.entered) this.leave()
       else if (this.selection.size) this.select([], false)
       return
@@ -1718,12 +2716,86 @@ export class CanvasEngine {
     if (e.code === 'Space' && !e.repeat) {
       this.spaceDown = true
       this.stage.dataset.space = ''
+      this.syncHand()
       e.preventDefault()
       return
     }
-    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z' && this.lastDeleted.length) {
+    // Redo (align-ui): Ctrl+Shift+Z or Ctrl+Y puts back a guide change just undone.
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      ((e.shiftKey && e.code === 'KeyZ') || (!e.shiftKey && e.code === 'KeyY')) &&
+      this.guideRedo.length
+    ) {
       e.preventDefault()
-      return void this.undoDelete()
+      const next = this.guideRedo.pop() as CanvasGuide[]
+      const now = this.guides
+      this.undoStack.push({ kind: 'guides', prev: now, at: 0 })
+      this.setGuides(next)
+      void api.guides(next).catch((err) => {
+        this.setGuides(now)
+        this.on.notice('error', `Couldn't redo: ${(err as Error).message}`)
+      })
+      return
+    }
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+      // The newest change first: a guide edit, or a delete still in the trash.
+      while (this.undoStack.length) {
+        const top = this.undoStack.pop() as (typeof this.undoStack)[number]
+        if (top.kind === 'guides') {
+          e.preventDefault()
+          const now = this.guides
+          this.guideRedo.push(now)
+          this.setGuides(top.prev)
+          void api.guides(top.prev).catch((err) => {
+            this.setGuides(now)
+            this.on.notice('error', `Couldn't undo: ${(err as Error).message}`)
+          })
+          return
+        }
+        if (this.lastDeleted.length) {
+          e.preventDefault()
+          return void this.undoDelete()
+        }
+      }
+      return
+    }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.shiftKey && e.code === 'KeyR') {
+        e.preventDefault()
+        return void this.overlayKey('R')
+      }
+      if (!e.shiftKey && (e.code === 'KeyX' || e.code === 'KeyS')) {
+        e.preventDefault()
+        return void this.overlayKey(e.code === 'KeyX' ? 'x' : 's')
+      }
+    }
+    // Delete (align-ui): Shift clears every unpinned guide; a guide under the pointer that isn't
+    // selected goes alone; otherwise the selected guides go.
+    if (
+      (e.key === 'Delete' || e.key === 'Backspace') &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      (e.shiftKey || this.guideHover || this.guideSel.size) &&
+      this.guideDelete(e.shiftKey)
+    )
+      return void e.preventDefault()
+    if (this.guideSel.size) {
+      const arrow = {
+        ArrowLeft: [-1, 'x'],
+        ArrowRight: [1, 'x'],
+        ArrowUp: [-1, 'y'],
+        ArrowDown: [1, 'y'],
+      }[e.key] as [number, 'x' | 'y'] | undefined
+      if (arrow && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        const prev = this.guides
+        // One canvas unit per press, ten with Shift (Figma); positions stay whole numbers.
+        const step = (e.shiftKey ? 10 : 1) * arrow[0]
+        this.setGuides(nudge(this.guides, this.guideSel, arrow[1], step))
+        return void this.commitGuides(prev, { merge: true })
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') return void this.deleteGuides()
+      if (e.code === 'KeyL' && !e.ctrlKey && !e.metaKey) return void this.togglePin()
     }
     if (
       e.key === 'Tab' &&
@@ -1776,6 +2848,9 @@ export class CanvasEngine {
     for (const w of this.snapWorkers) w.terminate()
     for (const d of this.disposers) d()
     for (const o of this.objects.values()) this.unmount(o)
+    this.overlay.destroy()
+    for (const s of this.rulerStrips) s.remove()
+    this.clearButton?.remove()
     this.pan.remove()
   }
 }

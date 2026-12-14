@@ -129,6 +129,33 @@ describe('Store', () => {
     expect(s.manifest(id).revision).toBe(1)
   })
 
+  it('keeps ruler guides in workspace.json and refuses bad ones', () => {
+    const s = new Store(dir)
+    expect(s.view().guides).toEqual([])
+    s.setGuides([
+      { id: 'ga', axis: 'x', pos: 120 },
+      { id: 'gb', axis: 'y', pos: -40.5, pinned: true, extra: 1 },
+      { id: 'gc', axis: 'x', pos: 8, locked: true, pinned: false },
+    ])
+    expect(new Store(dir).view().guides).toEqual([
+      { id: 'ga', axis: 'x', pos: 120 },
+      { id: 'gb', axis: 'y', pos: -40.5, pinned: true },
+      { id: 'gc', axis: 'x', pos: 8, locked: true },
+    ])
+    for (const bad of [
+      'nope',
+      [{ id: 'ga', axis: 'z', pos: 1 }],
+      [{ id: 'ga', axis: 'x', pos: Number.NaN }],
+      [
+        { id: 'ga', axis: 'x', pos: 1 },
+        { id: 'ga', axis: 'y', pos: 2 },
+      ],
+    ])
+      expect(() => s.setGuides(bad)).toThrow(StoreError)
+    s.setGuides([])
+    expect(new Store(dir).view().guides).toEqual([])
+  })
+
   it('moving never touches source files', () => {
     const s = new Store(dir)
     const [id] = s.createObjects(

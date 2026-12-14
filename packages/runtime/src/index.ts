@@ -22,7 +22,15 @@ export type FromObject =
   | { type: 'css-applied'; file: string }
   // Inspector (planning/11 §3.2): only while the canvas is picking in this object.
   | { type: 'hover'; name: null }
-  | { type: 'hover'; name: string; crumbs: string[]; box: Box; deep: boolean }
+  | {
+      type: 'hover'
+      name: string
+      crumbs: string[]
+      box: Box
+      deep: boolean
+      /** Alt is held: the canvas measures from the picked element to this one. */
+      alt?: boolean
+    }
   | {
       type: 'picked'
       name: string
@@ -44,10 +52,34 @@ export type FromObject =
        */
       selectors: { add: string; only: string; onlyIn: Record<string, string> }
     }
-  | { type: 'boxes'; picked: Box }
+  /** Fresh boxes; `marked` are the other elements the Measure tool clicked, measured between (align-ui). */
+  | { type: 'boxes'; picked: Box; marked?: Box[] }
   | { type: 'lost' }
   | { type: 'using'; on: boolean }
   | { type: 'pick-toggle' }
+  /** An overlay key pressed while picking keeps focus in the object: x-ray, spacing lint, rulers. */
+  | { type: 'key'; key: 'x' | 's' | 'R' }
+  /**
+   * V / H with the Measure tool: a guide at the pointer (`at`, page px), caught by the edges of the
+   * element under it (`box`); with Shift, clear that axis.
+   */
+  | {
+      type: 'guide-key'
+      axis: 'x' | 'y'
+      clear: boolean
+      /** Ctrl: place it exactly here, without snapping (align-ui). */
+      free?: boolean
+      at: { x: number; y: number }
+      box: Box | null
+    }
+  /** Where the pointer is (page px, Shift held), so the canvas can find guides drawn over the page. */
+  | { type: 'pointer'; x: number; y: number; shift?: boolean }
+  /** Delete (the guide pointed at, or the selected ones) or, with Shift, every unpinned guide. */
+  | { type: 'guide-delete'; all: boolean }
+  /** The element at a point the canvas asked about (`probe`), for snapping a dragged guide to it. */
+  | { type: 'probe'; box: Box | null }
+  /** X-ray boxes and spacing-lint results, in the page's CSS px; null when that layer is off. */
+  | { type: 'layers'; xray: Box[] | null; lint: LintResult | null }
 
 /** Messages the app sends to the stub. */
 export type ToObject =
@@ -55,10 +87,14 @@ export type ToObject =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'reload' }
-  | { type: 'inspect'; on: boolean; path?: string }
+  /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel). */
+  | { type: 'inspect'; on: boolean; path?: string; measure?: boolean }
   | { type: 'pick-at'; x: number; y: number }
+  /** What is at this point (page px)? Answered with a `probe` message. */
+  | { type: 'probe'; x: number; y: number }
   | { type: 'rematch' }
   | { type: 'unpick' }
+  | { type: 'layers'; xray: boolean; lint: boolean }
 
 /** A box in the object page's own CSS pixels (its viewport). */
 /** The picked element's layout, as computed (see inspect.js factsOf). */
@@ -77,11 +113,39 @@ export interface ElementFacts {
   replaced: boolean
 }
 
+/** One padding or gap the spacing lint measured (inspect.js `lint`). */
+export interface LintBand extends Box {
+  value: number
+  axis: 'x' | 'y'
+  kind: 'gap' | 'padding'
+  /** Which padding, for a padding band. */
+  side: 'top' | 'right' | 'bottom' | 'left' | null
+  ok: boolean
+  /** Nearest on-scale value, and the token holding it, when not ok. */
+  suggestion?: number
+  token?: string
+  /** The element (its padding) or container (its children's gap), when not ok. */
+  selector?: string
+}
+
+export interface LintResult {
+  /** The page's spacing tokens (name → px) when it defines 3 or more; else multiples of 4. */
+  scale: { source: 'tokens' | 'base'; values: number[]; tokens: Record<string, number> }
+  bands: LintBand[]
+}
+
 export interface Box {
   x: number
   y: number
   width: number
   height: number
+  /**
+   * The element's own CSS scale (transform, `scale`, `zoom` up its ancestors), so a distance is
+   * reported in the units its stylesheet uses (align-ui `scaleOf`). Absent means 1.
+   */
+  scale?: { x: number; y: number }
+  /** `tag#id.class`, for naming what a guide snapped to (align-ui). */
+  label?: string
 }
 
 /** One rule that matches the picked element, as the inspector found it in the page. */

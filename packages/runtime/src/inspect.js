@@ -9,8 +9,14 @@
   let picking = false
   let using = false
   let picked = null
+  /** Elements clicked with the Measure tool after the first: the canvas measures the gaps between them all. */
+  let marked = []
+  /** The Measure tool: every click adds to the set, and the pointer is always measured to. */
+  let measure = false
   let hoverEl = null
-  const last = { x: -1, y: -1, deep: false }
+  const last = { x: -1, y: -1, deep: false, alt: false }
+  /** Where the pointer was when Alt went down: a lone Alt tap toggles using; Alt held to measure doesn't. */
+  let altFrom = null
   let frame = 0
   let watch = 0
   let lastBox = ''
@@ -135,6 +141,68 @@
     return { x: r.left, y: r.top, width: r.width, height: r.height }
   }
 
+  // --- scale and labels, for measuring (align-ui measure.ts) --------------------------------
+  /** Scale out of a computed `transform` matrix; hypot, so a rotation doesn't read as a squash. */
+  function scaleFromTransform(t) {
+    const m = /matrix(3d)?\(([^)]+)\)/.exec(t || '')
+    if (!m) return { x: 1, y: 1 }
+    const v = m[2].split(',').map((n) => Number.parseFloat(n))
+    const [a, b, c, d] = m[1] ? [v[0], v[1], v[4], v[5]] : [v[0], v[1], v[2], v[3]]
+    return { x: Math.hypot(a ?? 1, b ?? 0) || 1, y: Math.hypot(c ?? 0, d ?? 1) || 1 }
+  }
+  /** The standalone `scale` property: `none`, `1.5`, `1.5 2`, `150%`. */
+  function scaleFromScaleProperty(v) {
+    const parts = (v || '').trim().split(/\s+/).filter(Boolean)
+    if (!parts.length || parts[0] === 'none') return { x: 1, y: 1 }
+    const num = (p) => {
+      const n = Number.parseFloat(p)
+      if (!Number.isFinite(n)) return 1
+      return p.endsWith('%') ? n / 100 : n
+    }
+    const x = Math.abs(num(parts[0])) || 1
+    return { x, y: parts[1] !== undefined ? Math.abs(num(parts[1])) || 1 : x }
+  }
+  function zoomFactor(v) {
+    const t = (v || '').trim()
+    const n = Number.parseFloat(t)
+    if (!Number.isFinite(n) || n <= 0) return 1
+    return t.endsWith('%') ? n / 100 : n
+  }
+  /** Every scale between an element and the document, multiplied together (align-ui `scaleOf`). */
+  function scaleOf(el) {
+    let x = 1
+    let y = 1
+    for (
+      let n = el;
+      n;
+      n = n.parentElement || (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null)
+    ) {
+      const cs = getComputedStyle(n)
+      const t = scaleFromTransform(cs.transform)
+      const p = scaleFromScaleProperty(cs.scale)
+      const z = zoomFactor(cs.zoom)
+      x *= t.x * p.x * z
+      y *= t.y * p.y * z
+    }
+    return { x, y }
+  }
+  /** `tag#id.class`, cut at 32 (align-ui `label`). */
+  function labelOf(el) {
+    let s = el.tagName.toLowerCase()
+    if (el.id) s += `#${el.id}`
+    const cls = el.classList[0]
+    if (cls) s += `.${cls}`
+    return s.length > 32 ? `${s.slice(0, 31)}…` : s
+  }
+  /** A box to measure: in the element's own units too, with a name for what a guide catches. */
+  const measured = (el) => {
+    const b = box(el)
+    const s = scaleOf(el)
+    if (Math.abs(s.x - 1) > 0.001 || Math.abs(s.y - 1) > 0.001) b.scale = s
+    b.label = labelOf(el)
+    return b
+  }
+
   // --- hit-testing -------------------------------------------------------------------------
   const visible = (el) =>
     el.checkVisibility
@@ -173,15 +241,27 @@
     return best
   }
 
+  let altSent = false
+  let measureChanged = false
   function hover(deep) {
     frame = 0
     const el = last.x < 0 ? null : elementAt(last.x, last.y, deep)
-    if (el === hoverEl && deep === last.deep) return
+    if (el === hoverEl && deep === last.deep && last.alt === altSent && !measureChanged) return
+    measureChanged = false
     hoverEl = el
     last.deep = deep
+    altSent = last.alt
+    // `alt`: Alt is held, so the canvas measures from the picked element to this one (Figma).
     send(
       el
-        ? { type: 'hover', name: nameOf(el), crumbs: crumbs(el), box: box(el), deep }
+        ? {
+            type: 'hover',
+            name: nameOf(el),
+            crumbs: crumbs(el),
+            box: measured(el),
+            deep,
+            alt: last.alt || (measure && el !== document.body),
+          }
         : { type: 'hover', name: null },
     )
   }
@@ -495,7 +575,7 @@
       name: nameOf(el),
       crumbs: crumbs(el),
       path: pathOf(el),
-      box: box(el),
+      box: measured(el),
       tag: el.tagName.toLowerCase(),
       rules: m.rules,
       inline: m.inline,
@@ -517,10 +597,13 @@
         return
       }
       const b = box(picked)
-      const key = `${b.x},${b.y},${b.width},${b.height}`
+      marked = marked.filter((m) => m.isConnected)
+      const more = marked.map(box)
+      const key = [b, ...more].map((r) => `${r.x},${r.y},${r.width},${r.height}`).join('|')
       if (key !== lastBox) {
         lastBox = key
-        send({ type: 'boxes', picked: b })
+        // Scale and label only when something moved: reading them walks up the tree.
+        send({ type: 'boxes', picked: measured(picked), marked: marked.map(measured) })
       }
       watch = requestAnimationFrame(tick)
     }
@@ -534,17 +617,41 @@
     e.preventDefault()
     e.stopImmediatePropagation()
   }
+  let relayFrame = 0
+  let relayAt = null
   const onMove = (e) => {
+    // The canvas finds ruler guides over the page from where the pointer is. The stub reports it;
+    // a page served an older stub (a server started before it learned to) gets it from here.
+    if (!window.__canvasPointerRelay) {
+      relayAt = { x: e.clientX, y: e.clientY, shift: e.shiftKey }
+      if (!relayFrame)
+        relayFrame = requestAnimationFrame(() => {
+          relayFrame = 0
+          if (relayAt) send({ type: 'pointer', ...relayAt })
+        })
+    }
     if (!picking || using) return
     last.x = e.clientX
     last.y = e.clientY
+    last.alt = e.altKey
+    if (lone && e.altKey && altFrom && Math.hypot(e.clientX - altFrom.x, e.clientY - altFrom.y) > 4)
+      lone = false
     queue(e.ctrlKey || e.metaKey)
   }
   const onClick = (e) => {
     if (!picking || using) return
     swallow(e)
     const el = elementAt(e.clientX, e.clientY, e.ctrlKey || e.metaKey)
-    if (el) pickEl(el)
+    if (!el) return
+    // With the Measure tool, a click adds an element to the measured set or takes it out; the first
+    // one stays.
+    if (measure && picked && el !== picked) {
+      marked = marked.includes(el) ? marked.filter((m) => m !== el) : [...marked, el]
+      lastBox = ''
+      return
+    }
+    marked = []
+    pickEl(el)
   }
   const onLeave = (e) => {
     if (!picking || e.relatedTarget) return
@@ -555,17 +662,70 @@
   // Ctrl pressed or let go re-checks the same point; a lone Alt toggles using the card.
   const onKey = (e) => {
     if (!picking) return
+    // Shift over the page lets a Shift-drag through to select guides; an older stub won't say so.
+    if (e.key === 'Shift' && !e.repeat && relayAt && !window.__canvasPointerRelay) {
+      relayAt = { ...relayAt, shift: e.type === 'keydown' }
+      send({ type: 'pointer', ...relayAt })
+    }
     if (e.type === 'keydown') {
       if (e.key === 'Alt') {
-        lone = !e.repeat && !e.target.closest?.('input, textarea, select, [contenteditable]')
+        if (e.repeat) return
+        lone = !e.target.closest?.('input, textarea, select, [contenteditable]')
         if (lone) e.preventDefault()
+        altFrom = { x: last.x, y: last.y }
+        last.alt = true
+        if (last.x >= 0 && !using) queue(last.deep)
         return
       }
       lone = false
-    } else if (e.key === 'Alt' && lone) {
-      e.preventDefault()
-      lone = false
-      setUsing(!using)
+      // Measure tool: V / H put a guide where the pointer is, Shift+V / Shift+H clear that axis, Ctrl
+      // places it without snapping (align-ui).
+      if (
+        !using &&
+        measure &&
+        !e.altKey &&
+        (e.code === 'KeyV' || e.code === 'KeyH') &&
+        last.x >= 0 &&
+        !(e.shiftKey && (e.ctrlKey || e.metaKey))
+      ) {
+        e.preventDefault()
+        if (e.repeat) return
+        const under = elementAt(last.x, last.y, false)
+        send({
+          type: 'guide-key',
+          axis: e.code === 'KeyV' ? 'x' : 'y',
+          clear: e.shiftKey,
+          free: e.ctrlKey || e.metaKey,
+          at: { x: last.x, y: last.y },
+          box: under && under !== document.body ? measured(under) : null,
+        })
+        return
+      }
+      // The canvas's overlay keys, while picking keeps focus in here: X x-ray, S spacing, Shift+R rulers.
+      if (!using && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        // By physical key, so a layout or a synthetic event that reports `r` with Shift still counts.
+        const key =
+          e.code === 'KeyR' && e.shiftKey
+            ? 'R'
+            : !e.shiftKey && (e.code === 'KeyX' || e.code === 'KeyS')
+              ? e.code.slice(3).toLowerCase()
+              : ''
+        if (key === 'x' || key === 's' || key === 'R') {
+          e.preventDefault()
+          send({ type: 'key', key })
+          return
+        }
+      }
+    } else if (e.key === 'Alt') {
+      last.alt = false
+      altFrom = null
+      if (lone) {
+        e.preventDefault()
+        lone = false
+        setUsing(!using)
+        return
+      }
+      if (last.x >= 0 && !using) queue(last.deep)
       return
     }
     if (e.key === 'Control' || e.key === 'Meta') {
@@ -601,8 +761,14 @@
     'touchstart',
     'touchend',
   ]
-  function start(fn) {
+  function start(fn, m = false) {
     send = fn
+    if (measure !== m) {
+      measure = m
+      measureChanged = true
+      marked = []
+      lastBox = ''
+    }
     if (picking) return
     picking = true
     using = false
@@ -618,6 +784,8 @@
   }
   function stop() {
     picking = false
+    marked = []
+    lastBox = ''
     using = false
     cancelAnimationFrame(frame)
     frame = 0
@@ -630,6 +798,345 @@
     document.documentElement.removeEventListener('pointerleave', onLeave)
     removeEventListener('keydown', onKey, true)
     removeEventListener('keyup', onKey, true)
+  }
+
+  // --- x-ray and spacing lint (the canvas overlay draws both) --------------------------------
+  // The lint is align-ui's (align/lint.ts and lint-dom.ts, MIT, Copyright (c) 2026 Vishesh Kathuria):
+  // every padding and every gap between in-flow children on screen, checked against the spacing
+  // tokens the page defines (names decide: --space-4 counts, --radius-md doesn't), else multiples of 4.
+  const LINT_MAX_VISITS = 50000
+  const LINT_MAX_ELEMENTS = 3000
+  const XRAY_MAX = 3000
+  const MIN = 0.5
+  const SKIP_TAGS = new Set([
+    'SCRIPT',
+    'STYLE',
+    'LINK',
+    'META',
+    'NOSCRIPT',
+    'TEMPLATE',
+    'BR',
+    'WBR',
+    'HEAD',
+    'IFRAME',
+    'OPTION',
+  ])
+  const SPACING_SEG = new Set([
+    'space',
+    'spacing',
+    'gap',
+    'gutter',
+    'inset',
+    'pad',
+    'padding',
+    'margin',
+    'stack',
+    'offset',
+  ])
+  const NOT_SEG = new Set([
+    'radius',
+    'rounded',
+    'font',
+    'text',
+    'leading',
+    'line',
+    'tracking',
+    'letter',
+    'border',
+    'stroke',
+    'shadow',
+    'blur',
+    'z',
+    'zindex',
+    'opacity',
+    'duration',
+    'delay',
+    'ease',
+    'breakpoint',
+    'screen',
+    'container',
+    'width',
+    'height',
+    'icon',
+    'avatar',
+    'max',
+    'min',
+    'w',
+    'h',
+  ])
+  const num = (v) => Number.parseFloat(v) || 0
+  const inView = (r) => r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth
+  const skipped = (el) =>
+    SKIP_TAGS.has(el.tagName) ||
+    (el.namespaceURI === 'http://www.w3.org/2000/svg' && el.tagName.toLowerCase() !== 'svg')
+
+  function isSpacingName(name) {
+    const segs = name.replace(/^--/, '').toLowerCase().split(/[-_]/)
+    if (segs.some((s) => NOT_SEG.has(s))) return false
+    if (segs.some((s) => SPACING_SEG.has(s))) return true
+    return /^--(size|s)-?\d/i.test(name)
+  }
+
+  /** The page's spacing scale (align-ui `scaleFrom`): tokens when it defines 3+, else multiples of 4. */
+  /** The scale when the page defines no spacing tokens: base multiples to max, plus allow (align-ui). */
+  const LINT_DEFAULTS = { base: 4, allow: [], max: 128 }
+  function spacingScale() {
+    const root = document.documentElement
+    const cs = getComputedStyle(root)
+    const rootPx = num(cs.fontSize) || 16
+    const toPx = (v) => {
+      const s = v.trim()
+      if (/^-?\d*\.?\d+px$/.test(s)) return Number.parseFloat(s)
+      if (/^-?\d*\.?\d+rem$/.test(s)) return Number.parseFloat(s) * rootPx
+      return null
+    }
+    const tokens = []
+    for (const name of Array.from(cs))
+      if (name.startsWith('--')) tokens.push({ name, value: cs.getPropertyValue(name) })
+    let base = LINT_DEFAULTS.base
+    const unit = tokens.find((t) => t.name === '--spacing')
+    const unitPx = unit ? toPx(unit.value) : null
+    if (unitPx && unitPx > 0 && unitPx <= 16) base = unitPx
+    const candidates = new Map()
+    for (const t of tokens) {
+      if (t.name === '--spacing' || !isSpacingName(t.name)) continue
+      let px = toPx(t.value)
+      if (px === null || !(px > 0) || px > 512) continue
+      px = Math.round(px * 100) / 100
+      candidates.set(px, [...(candidates.get(px) ?? []), t.name])
+    }
+    // Two tokens for one value: the one from the biggest family (the scale) wins over an alias.
+    const family = (n) => n.replace(/[-_][^-_]*$/, '')
+    const size = new Map()
+    for (const names of candidates.values())
+      for (const n of names) size.set(family(n), (size.get(family(n)) ?? 0) + 1)
+    const byValue = new Map()
+    for (const [px, names] of candidates)
+      byValue.set(
+        px,
+        [...names].sort(
+          (a, b) =>
+            size.get(family(b)) - size.get(family(a)) || a.length - b.length || (a < b ? -1 : 1),
+        )[0],
+      )
+    if (byValue.size >= 3)
+      return {
+        values: [...byValue.keys()].sort((a, b) => a - b),
+        tokens: byValue,
+        source: 'tokens',
+      }
+    const values = new Set(LINT_DEFAULTS.allow.filter((v) => v > 0))
+    for (let v = base; v <= Math.max(LINT_DEFAULTS.max, base); v += base)
+      values.add(Math.round(v * 100) / 100)
+    return { values: [...values].sort((a, b) => a - b), tokens: new Map(), source: 'base' }
+  }
+
+  /** On the scale, or the nearest step that is (align-ui `check`); fractions are never on it. */
+  function verdict(value, scale) {
+    const whole = Math.abs(value - Math.round(value)) < 0.25
+    if (whole && scale.values.some((v) => Math.abs(v - value) < 0.25)) return { ok: true }
+    let best = scale.values[0] ?? Math.round(value)
+    for (const v of scale.values) {
+      const d = Math.abs(v - value)
+      const bd = Math.abs(best - value)
+      if (d < bd || (d === bd && v > best)) best = v
+    }
+    return { ok: false, suggestion: best, token: scale.tokens.get(best) }
+  }
+
+  /** Children that take part in the container's layout (align-ui `inFlow`). */
+  function inFlow(el) {
+    const out = []
+    for (const child of el.children) {
+      if (skipped(child)) continue
+      const cs = getComputedStyle(child)
+      if (cs.position === 'absolute' || cs.position === 'fixed') continue
+      if (cs.display === 'none' || cs.display === 'contents' || cs.display === 'inline') continue
+      if (cs.visibility === 'hidden') continue
+      const r = child.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) continue
+      out.push(r)
+    }
+    return out
+  }
+
+  /** Every on-screen padding and gap, judged (align-ui `collectLintBoxes` + `analyze`). */
+  function lint() {
+    const scale = spacingScale()
+    const bands = []
+    const unique = (sel) => {
+      try {
+        return document.querySelectorAll(sel).length === 1
+      } catch {
+        return false
+      }
+    }
+    const add = (el, rect, value, axis, kind, side) => {
+      if (!(value >= MIN) || value > 128) return
+      const v = verdict(value, scale)
+      bands.push({
+        x: rect.x,
+        y: rect.y,
+        width: rect.w,
+        height: rect.h,
+        value: Math.round(value * 10) / 10,
+        axis,
+        kind,
+        side,
+        ok: v.ok,
+        ...(v.ok ? {} : { suggestion: v.suggestion, ...(v.token ? { token: v.token } : {}) }),
+        el,
+      })
+    }
+    const all = document.body ? document.body.querySelectorAll('*') : []
+    let measured = 0
+    for (
+      let i = 0;
+      i < Math.min(all.length, LINT_MAX_VISITS) && measured < LINT_MAX_ELEMENTS;
+      i++
+    ) {
+      const el = all[i]
+      if (skipped(el)) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1 || !inView(r)) continue
+      const cs = getComputedStyle(el)
+      if (cs.display === 'inline' || cs.display === 'none' || cs.visibility === 'hidden') continue
+      const [pt, pr, pb, pl] = [
+        cs.paddingTop,
+        cs.paddingRight,
+        cs.paddingBottom,
+        cs.paddingLeft,
+      ].map(num)
+      const [bt, br, bb, bl] = [
+        cs.borderTopWidth,
+        cs.borderRightWidth,
+        cs.borderBottomWidth,
+        cs.borderLeftWidth,
+      ].map(num)
+      // Table rows and cells sit apart by border-spacing nobody set: only a cell's own padding counts.
+      const tabular =
+        cs.display.startsWith('table') &&
+        cs.display !== 'table-cell' &&
+        cs.display !== 'table-caption'
+      const kids = tabular ? [] : inFlow(el)
+      // A bare leaf is not spacing someone chose; a padded one is.
+      if (!kids.length && !pt && !pr && !pb && !pl) continue
+      measured++
+      const inner = { x: r.left + bl, y: r.top + bt, w: r.width - bl - br, h: r.height - bt - bb }
+      if (inner.w > 0 && inner.h > 0) {
+        add(el, { x: inner.x, y: inner.y, w: pl, h: inner.h }, pl, 'x', 'padding', 'left')
+        add(
+          el,
+          { x: inner.x + inner.w - pr, y: inner.y, w: pr, h: inner.h },
+          pr,
+          'x',
+          'padding',
+          'right',
+        )
+        add(el, { x: inner.x, y: inner.y, w: inner.w, h: pt }, pt, 'y', 'padding', 'top')
+        add(
+          el,
+          { x: inner.x, y: inner.y + inner.h - pb, w: inner.w, h: pb },
+          pb,
+          'y',
+          'padding',
+          'bottom',
+        )
+      }
+      if (kids.length < 2 || /space-/.test(cs.justifyContent) || /space-/.test(cs.alignContent))
+        continue
+      for (let k = 1; k < kids.length; k++) {
+        const a = kids[k - 1]
+        const b = kids[k]
+        const overlapY = a.top < b.bottom - MIN && b.top < a.bottom - MIN
+        const overlapX = a.left < b.right - MIN && b.left < a.right - MIN
+        if (b.left >= a.right - MIN && overlapY) {
+          const top = Math.max(a.top, b.top)
+          const h = Math.min(a.bottom, b.bottom) - top
+          add(
+            el,
+            { x: a.right, y: top, w: b.left - a.right, h },
+            b.left - a.right,
+            'x',
+            'gap',
+            null,
+          )
+        } else if (b.top >= a.bottom - MIN && overlapX) {
+          const left = Math.max(a.left, b.left)
+          const w = Math.min(a.right, b.right) - left
+          add(
+            el,
+            { x: left, y: a.bottom, w, h: b.top - a.bottom },
+            b.top - a.bottom,
+            'y',
+            'gap',
+            null,
+          )
+        }
+      }
+    }
+    const where = new Map()
+    const at = (el) => {
+      if (!where.has(el)) where.set(el, shortPath(el, unique))
+      return where.get(el)
+    }
+    return {
+      scale: {
+        source: scale.source,
+        values: scale.values,
+        tokens: Object.fromEntries([...scale.tokens].map(([v, n]) => [n, v])),
+      },
+      bands: bands.map(({ el, ...b }) => ({ ...b, selector: b.ok ? undefined : at(el) })),
+    }
+  }
+
+  /** X-ray: the box of every element on screen. */
+  function xray() {
+    const out = []
+    const all = document.body ? document.body.querySelectorAll('*') : []
+    for (let i = 0; i < Math.min(all.length, LINT_MAX_VISITS) && out.length < XRAY_MAX; i++) {
+      const el = all[i]
+      if (skipped(el)) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1 || !inView(r)) continue
+      out.push({ x: r.left, y: r.top, width: r.width, height: r.height })
+    }
+    return out
+  }
+
+  // Both refresh while on: a few times a second and on scroll or resize, sent only when they changed.
+  const layers = { xray: false, lint: false, send: () => {}, timer: 0, frame: 0, key: '' }
+  function refreshLayers() {
+    const msg = {
+      type: 'layers',
+      xray: layers.xray ? xray() : null,
+      lint: layers.lint ? lint() : null,
+    }
+    const key = JSON.stringify(msg)
+    if (key === layers.key) return
+    layers.key = key
+    layers.send(msg)
+  }
+  const refreshSoon = () => {
+    if (!layers.frame)
+      layers.frame = requestAnimationFrame(() => {
+        layers.frame = 0
+        refreshLayers()
+      })
+  }
+  function setLayers(send, on) {
+    layers.send = send
+    layers.xray = !!on.xray
+    layers.lint = !!on.lint
+    layers.key = ''
+    clearInterval(layers.timer)
+    removeEventListener('scroll', refreshSoon, true)
+    removeEventListener('resize', refreshSoon)
+    if (!layers.xray && !layers.lint) return send({ type: 'layers', xray: null, lint: null })
+    refreshLayers()
+    layers.timer = setInterval(refreshLayers, 300)
+    addEventListener('scroll', refreshSoon, true)
+    addEventListener('resize', refreshSoon)
   }
 
   window.__canvasInspect = {
@@ -648,14 +1155,24 @@
       const el = elementAt(x, y, false)
       if (el) pickEl(el)
     },
+    /** The element at a point, for snapping a guide dragged over the page (align-ui hitTest). */
+    probe(x, y) {
+      const el = elementAt(x, y, false)
+      send({ type: 'probe', box: el && el !== document.body ? measured(el) : null })
+    },
     /** Run the match again: after a CSS change, the picked element's rules may differ. */
     rematch() {
       if (picked?.isConnected) pickEl(picked)
     },
     clear() {
       picked = null
+      marked = []
       cancelAnimationFrame(watch)
     },
+    /** X-ray and spacing lint on or off; results arrive as `layers` messages. */
+    layers: setLayers,
+    /** The spacing lint once, for the agent's check_spacing tool. */
+    lint,
     // For tests.
     _specificity: specificity,
     _splitTop: splitTop,

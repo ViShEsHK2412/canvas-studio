@@ -20,6 +20,7 @@ export function PickOutline({
   variant = 'hover',
   deep = false,
   showTag = true,
+  size: units,
   className,
   ref,
   style,
@@ -34,9 +35,16 @@ export function PickOutline({
   deep?: boolean
   /** The picked outline drops its tag while the block names the element. */
   showTag?: boolean
+  /**
+   * The size in the element's own units (its page px, its CSS scale divided out), so the tag says
+   * what the stylesheet says at any zoom (align-ui). Defaults to the box on screen.
+   */
+  size?: { width: number; height: number }
   ref?: Ref<HTMLDivElement>
 } & Omit<ComponentPropsWithoutRef<'div'>, 'children'>) {
-  const size = `${Math.round(box.width)} × ${Math.round(box.height)}`
+  const two = (v: number) => String(Math.round(v * 100) / 100 + 0)
+  const own = units ?? box
+  const size = `${two(own.width)} × ${two(own.height)}`
   return (
     <div
       ref={ref}

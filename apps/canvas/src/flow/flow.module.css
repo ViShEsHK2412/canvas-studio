@@ -12,7 +12,7 @@
   }
   .panel {
     position: absolute;
-    top: 52px;
+    top: calc(52px + var(--ruler, 0px));
     right: calc(16px + var(--panel-w, 0px));
     bottom: 16px;
     z-index: var(--z-menu);

@@ -46,11 +46,22 @@ export interface Camera {
   zoom: number
 }
 
+/** A ruler guide on the canvas: vertical at x = pos for axis 'x', horizontal at y = pos for 'y'. */
+export interface Guide {
+  id: string
+  axis: 'x' | 'y'
+  pos: number
+  pinned?: boolean
+  /** Clicked: keeps measuring after the pointer leaves it (align-ui). */
+  locked?: boolean
+}
+
 export interface WorkspaceFile {
   schema: 1
   nextObject: number
   nextRound: number
   camera: Camera
+  guides?: Guide[]
   rounds: Round[]
   objects: Record<string, Layout>
 }
@@ -69,6 +80,7 @@ export interface ObjectView extends Layout {
 
 export interface WorkspaceView {
   camera: Camera
+  guides: Guide[]
   rounds: Round[]
   objects: ObjectView[]
 }
@@ -78,6 +90,7 @@ export const SOURCE_FILES = ['index.html', 'styles.css', 'script.js'] as const
 
 export const LIMITS = {
   fileBytes: 2 * 1024 * 1024,
+  guides: 500,
   files: 200,
   nameLength: 120,
   viewportMin: 120,

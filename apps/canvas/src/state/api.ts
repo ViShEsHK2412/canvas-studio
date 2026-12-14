@@ -1,5 +1,7 @@
 // Client for apps/server's REST + WebSocket API (same origin). Types mirror apps/server/src/store/types.ts.
 
+import type { CanvasGuide } from '../canvas/guides.ts'
+
 export interface Viewport {
   width: number
   height: number
@@ -37,6 +39,7 @@ export interface ObjectView {
 }
 export interface WorkspaceView {
   camera: Camera
+  guides: CanvasGuide[]
   rounds: Round[]
   objects: ObjectView[]
   warnings: string[]
@@ -213,6 +216,7 @@ export const api = {
   layout: (moves: { id: string; x?: number; y?: number; width?: number; height?: number }[]) =>
     call('POST', '/api/layout', { moves }),
   camera: (c: Camera) => call('POST', '/api/camera', c),
+  guides: (guides: CanvasGuide[]) => call('POST', '/api/guides', { guides }),
   session: (selection: string[], visible: string[]) =>
     call('POST', '/api/session', { selection, visible }),
   /** The element picked in an object, or null: Claude reads it from get_workspace. */
