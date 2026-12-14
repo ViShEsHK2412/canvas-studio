@@ -26,11 +26,14 @@ The spec is [docs/new-prompt.md](docs/new-prompt.md). The old Figma-style projec
 | 1 | Runtime spike: 100 stand-ins, live budget, frame freeze/capture method | done ([results](docs/research/10-benchmarks.md)) |
 | 2 | Canvas + objects: rounds, live/paused/unloaded, select, drag, persistence | done ([review](docs/reviews/phase-2.md)) |
 | 3 | Agent over MCP: create rounds, read, edit with revisions, arrange, capture | done ([review](docs/reviews/phase-3.md)) |
-| 4 | Code panel beside the object: live CSS/HTML/JS, conflict-safe saves (**PoC complete**) | |
-| 5 | Persistence hardening + version history | |
-| 6 | Performance at scale (10 … 1,000) + snapshot overview | |
-| 7 | Polish + full acceptance | |
-| 8 | Pins on the canvas that wake Claude Code | |
+| 4 | Code panel beside the object: CSS-first editing, element picking, conflict-safe saves | done |
+| 5 | Comments on the canvas with live pictures; the wake-up hook | done |
+| 6 | Electron app (`npm start` / `npm run dev`); Chrome launcher kept as `dev:chrome` | done |
+| 7 | Crash-safe store, outside edits, version history | done |
+| 8 | Performance at scale (10 … 1,000) + snapshot overview | done ([results](docs/planning/15-performance-at-scale.md)) |
+| – | Skill flows (flow file, hooks, diagram panel, templates); rulers and guides | done |
+| 9 | Polish + full acceptance: hang guard, worst-case data, A1–A19 end to end (`npm run e2e`) | done, one open item: find-by-round ([review](docs/reviews/phase-9.md)) |
+| Later | Parked list in [09](docs/planning/09-implementation-roadmap.md#later-parked-in-this-order-unless-the-user-re-orders) | |
 
 ## Standing rules
 - npm only. Reference repos first. Design system unchanged; minimal UI and motion.

@@ -271,7 +271,7 @@ Tasks
 
 ---
 
-## Phase 9 · Polish pass + full acceptance
+## Phase 9 · Polish pass + full acceptance ✅ done 2026-12-15 ([review](../reviews/phase-9.md))
 
 **Goal:** the user's daily driver.
 

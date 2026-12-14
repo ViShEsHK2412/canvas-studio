@@ -19,6 +19,7 @@
     "standins": "node scripts/standins.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
+    "e2e": "npm run build -w @canvas/canvas && node scripts/acceptance.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "biome check .",
     "format": "biome check --write .",

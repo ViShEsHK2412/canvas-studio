@@ -311,13 +311,12 @@ describe('Store', () => {
     a.close()
     for (const id of ids) writeFileSync(join(dir, 'objects', id, 'styles.css'), 'h1{color:blue}')
     const b = new Store(dir)
-    await new Promise((r) => setTimeout(r, 50))
-    // Read from disk, not through the store (which would catch up on read).
-    for (const id of ids)
-      expect(readdirSync(join(dir, '.canvas', 'history', 'objects', id)).sort()).toEqual([
-        '1.json',
-        '2.json',
-      ])
+    // Read from disk, not through the store (which would catch up on read). The catch-up runs in
+    // the background, so wait for it rather than a fixed time a busy machine may overrun.
+    const saved = (id: string) => readdirSync(join(dir, '.canvas', 'history', 'objects', id)).sort()
+    for (let i = 0; i < 60 && ids.some((id) => saved(id).length < 2); i++)
+      await new Promise((r) => setTimeout(r, 50))
+    for (const id of ids) expect(saved(id)).toEqual(['1.json', '2.json'])
     b.close()
   })
 
