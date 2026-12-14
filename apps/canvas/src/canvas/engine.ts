@@ -24,6 +24,7 @@ import {
   type ServerMessage,
   type WorkspaceView,
 } from '../state/api.ts'
+import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
 export const LIVE_CAP = 12
 export const PAUSED_CAP = 16
@@ -32,11 +33,26 @@ export const LIVE_STAY_PX = 200
 const SETTLE_MS = 150
 const SNAPSHOT_SETTLE_MS = 600
 const SNAPSHOT_REFRESH_MS = 15_000
+/** A zoom re-rasters every visible live frame at each step (24–60 fps over them, research/14 §1).
+ * So at the start of a zoom the paused frames are captured once and shown as pictures until the
+ * camera settles. The camera waits for that capture, at most this long; then it moves anyway. */
+const STAND_IN_WAIT_MS = 160
+/** After a zoom settles the pictures stay this long before the frames come back, so the next notch
+ * of a mouse wheel reuses them instead of capturing again. */
+const STAND_IN_KEEP_MS = 350
 /** Wobble allowed before a press becomes a drag: mouse 3px, pen 6px, touch 10px. */
 const DRAG_THRESHOLD: Record<string, number> = { mouse: 3, pen: 6, touch: 10 }
 /** Full-size JPEGs scaled down to a few % cost raster time on every pan (measured: 112 → 144 fps
  * at fit-all with 100 objects when they were hidden), so far zoom shows a small copy. */
 const SNAP_SMALL = 640
+/** Far out a 640 px copy is still far too big: 1,000 of them decode to ~1 GB, past the renderer's
+ * image budget, so they were decoded again on every pan (44 fps at fit-all with 1,000 objects).
+ * Objects drawn up to SNAP_TINY_PX wide show a SNAP_TINY copy (~164 MB for 1,000). */
+const SNAP_TINY = 256
+const SNAP_TINY_PX = 200
+/** Each picture that arrives repaints and re-layers every box (~17 ms at 1,000 objects): while the
+ * camera moves, arrivals are applied together at most this often instead of one per frame. */
+const SNAP_BATCH_MS = 500
 /** Objects in a round start this far below its origin (apps/server/src/store/store.ts). */
 const LABEL_SPACE = 80
 /** Round names can be 120 characters; a toast only needs enough to recognise the round. */
@@ -49,8 +65,11 @@ type FrameState = 'unloaded' | 'loading' | 'live' | 'paused'
 interface Obj {
   view: ObjectView
   el: HTMLDivElement
-  /** Small copy of the snapshot (≤ SNAP_SMALL px wide): what shows at far zoom. */
+  /** Tiny copy of the snapshot (≤ SNAP_TINY px wide): what shows at far zoom. */
   snap: HTMLImageElement
+  /** Small copy (≤ SNAP_SMALL px), loaded only while the object is wider than SNAP_TINY_PX. */
+  mid: HTMLImageElement
+  tinyUrl: string | null
   /** Full-size snapshot, loaded only while the object is wider than SNAP_SMALL on screen. */
   hi: HTMLImageElement
   snapUrl: string | null
@@ -110,6 +129,9 @@ const objectOrigin = (id: string) => `${location.protocol}//${id}.obj.localhost:
 export class CanvasEngine {
   readonly stage: HTMLElement
   private readonly world: HTMLDivElement
+  /** Holds the world and carries only the camera's translation. See applyCamera. */
+  private readonly pan: HTMLDivElement
+  private worldZoom = 0
   private readonly on: EngineEvents
   private readonly obstacles: () => DOMRect[]
   private cam: Camera = { x: 80, y: 80, zoom: 0.3 }
@@ -120,6 +142,14 @@ export class CanvasEngine {
   private tool: Tool = 'select'
   private spaceDown = false
   private moving = false
+  /** Pictures standing in for paused live frames during a zoom (see STAND_IN_WAIT_MS). */
+  private standIns = new Map<Obj, HTMLCanvasElement>()
+  /** A zoom waiting for the stand-in capture: the latest camera asked for meanwhile. */
+  private hold: { cam: Camera } | null = null
+  private restoreTimer = 0
+  /** The window is minimized or hidden: every live object is paused and pictures aren't refreshed.
+   * Electron keeps rendering hidden windows (captures need it), so nothing else would stop them. */
+  private hidden = false
   private settleTimer = 0
   private gate = createMountGate()
   private wheelStep = createWheelSteps(detectWheelPlatform(navigator.platform, navigator.userAgent))
@@ -171,7 +201,10 @@ export class CanvasEngine {
     this.obstacles = obstacles
     this.world = document.createElement('div')
     this.world.className = 'world'
-    stage.append(this.world)
+    this.pan = document.createElement('div')
+    this.pan.className = 'pan'
+    this.pan.append(this.world)
+    stage.append(this.pan)
     this.bind()
     this.ticker = window.setInterval(() => this.tick(), SETTLE_MS)
   }
@@ -273,6 +306,12 @@ export class CanvasEngine {
     snap.className = 'snap'
     snap.alt = ''
     snap.draggable = false
+    const mid = document.createElement('img')
+    mid.className = 'snap snap-mid'
+    mid.alt = ''
+    mid.draggable = false
+    mid.decoding = 'async'
+    mid.addEventListener('load', () => mid.classList.add('ok'))
     const hi = document.createElement('img')
     hi.className = 'snap snap-hi'
     hi.alt = ''
@@ -291,14 +330,16 @@ export class CanvasEngine {
     const handle = document.createElement('div')
     handle.className = 'resize'
     handle.dataset.resize = v.id
-    el.append(snap, hi, label, ring, handle)
+    el.append(snap, mid, hi, label, ring, handle)
     this.world.append(el)
     const o: Obj = {
       view: v,
       el,
       snap,
+      mid,
       hi,
       snapUrl: null,
+      tinyUrl: null,
       smallUrl: null,
       snapSeq: 0,
       label,
@@ -317,34 +358,79 @@ export class CanvasEngine {
     if (v.snapshot) this.loadSnapshot(o, 0, v.snapshot)
   }
 
+  private snapWorkers: Worker[] = []
+  private snapJobs = new Map<number, (reply: SnapReply) => void>()
+  private snapJobId = 0
+
+  /** Fetch and shrink a snapshot in a worker (two of them, so one slow picture never holds the rest). */
+  private shrinkSnapshot(url: string): Promise<SnapReply> {
+    if (!this.snapWorkers.length)
+      for (let i = 0; i < 2; i++) {
+        const w = new Worker(new URL('./snap-worker.ts', import.meta.url), { type: 'module' })
+        w.onmessage = (e: MessageEvent<SnapReply>) => {
+          this.snapJobs.get(e.data.id)?.(e.data)
+          this.snapJobs.delete(e.data.id)
+        }
+        this.snapWorkers.push(w)
+      }
+    const id = ++this.snapJobId
+    return new Promise((resolve) => {
+      this.snapJobs.set(id, resolve)
+      this.snapWorkers[id % this.snapWorkers.length]?.postMessage({
+        id,
+        url,
+        widths: [SNAP_SMALL, SNAP_TINY],
+      } satisfies SnapRequest)
+    })
+  }
+
+  private snapQueue = new Map<Obj, () => void>()
+  private snapTimer = 0
+
+  /** Apply a picture now, or with the others that arrive while the camera moves. */
+  private queueSnap(o: Obj, apply: () => void) {
+    this.snapQueue.set(o, apply)
+    if (!this.snapTimer)
+      this.snapTimer = window.setTimeout(() => this.flushSnaps(), this.moving ? SNAP_BATCH_MS : 0)
+  }
+
+  private flushSnaps() {
+    clearTimeout(this.snapTimer)
+    this.snapTimer = 0
+    const queued = [...this.snapQueue.values()]
+    this.snapQueue.clear()
+    for (const apply of queued) apply()
+  }
+
   private async loadSnapshot(o: Obj, at: number, hash: string) {
     const seq = ++o.snapSeq
     const url = `/api/objects/${o.view.id}/snapshot?v=${hash.slice(0, 12)}-${at}`
-    try {
-      const blob = await (await fetch(url)).blob()
-      const full = await createImageBitmap(blob)
-      let small: Blob = blob
-      if (full.width > SNAP_SMALL) {
-        const bmp = await createImageBitmap(blob, {
-          resizeWidth: SNAP_SMALL,
-          resizeQuality: 'medium',
-        })
-        const c = new OffscreenCanvas(bmp.width, bmp.height)
-        c.getContext('2d')?.drawImage(bmp, 0, 0)
-        bmp.close()
-        small = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 })
-      }
-      full.close()
+    const { full, shrunk } = await this.shrinkSnapshot(url)
+    if (seq !== o.snapSeq || !this.objects.has(o.view.id)) return
+    if (!full) {
+      o.el.classList.remove('has-snap')
+      return
+    }
+    this.queueSnap(o, () => {
       if (seq !== o.snapSeq || !this.objects.has(o.view.id)) return
+      if (o.tinyUrl && o.tinyUrl !== o.smallUrl) URL.revokeObjectURL(o.tinyUrl)
       if (o.smallUrl) URL.revokeObjectURL(o.smallUrl)
+      const small = shrunk[0] ?? full
       o.smallUrl = URL.createObjectURL(small)
-      o.snap.src = o.smallUrl
+      o.tinyUrl = shrunk[1] ? URL.createObjectURL(shrunk[1]) : o.smallUrl
+      o.snap.src = o.tinyUrl
+      if (o.el.classList.contains('mid')) this.showMid(o)
       o.snapUrl = url
       o.snapHash = hash
       o.el.classList.toggle('stale', hash !== o.view.contentHash)
       if (o.el.classList.contains('hi')) this.showHi(o)
-    } catch {
-      if (seq === o.snapSeq) o.el.classList.remove('has-snap')
+    })
+  }
+
+  private showMid(o: Obj) {
+    if (o.smallUrl && o.mid.getAttribute('src') !== o.smallUrl) {
+      o.mid.classList.remove('ok')
+      o.mid.src = o.smallUrl
     }
   }
 
@@ -380,7 +466,9 @@ export class CanvasEngine {
     const o = this.objects.get(id)
     if (!o) return
     this.unmount(o)
+    this.culled.delete(o)
     o.el.remove()
+    if (o.tinyUrl && o.tinyUrl !== o.smallUrl) URL.revokeObjectURL(o.tinyUrl)
     if (o.smallUrl) URL.revokeObjectURL(o.smallUrl)
     this.objects.delete(id)
     this.selection.delete(id)
@@ -453,9 +541,44 @@ export class CanvasEngine {
     return this.cam
   }
 
+  /** Unloaded objects more than a screen away from the view. */
+  private culled = new Set<Obj>()
+
+  /** Stop painting boxes far off screen. The browser keeps far-apart objects in layers of their own
+   * (it won't merge sparse ones); 1,000 of them cost ~34 ms a frame to re-layer zoomed in on two.
+   * The margin is a whole screen, so a box is back long before a pan reaches it. Runs before the
+   * camera's style writes so reading the stage size never forces a style pass. */
+  private cull() {
+    const { x: cx, y: cy, zoom } = this.cam
+    const s = this.size()
+    for (const o of this.objects.values()) {
+      const v = o.view
+      const x = v.x * zoom + cx
+      const y = v.y * zoom + cy
+      const far =
+        x > s.width * 2 ||
+        y > s.height * 2 ||
+        x + v.width * zoom < -s.width ||
+        y + v.height * zoom < -s.height
+      const cull = far && o.state === 'unloaded' && !this.selection.has(v.id)
+      if (cull === this.culled.has(o)) continue
+      o.el.classList.toggle('culled', cull)
+      if (cull) this.culled.add(o)
+      else this.culled.delete(o)
+    }
+  }
+
   private applyCamera() {
+    this.cull()
     const { x, y, zoom } = this.cam
-    this.world.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`
+    // The translation sits on its own composited layer and the scale on the world inside it. With
+    // both on one layer, the browser culls painting in the world's own space: zoomed out to 2%, its
+    // 4,000 px margin is 80 screen pixels, so 1,000 objects repainted on nearly every pan frame.
+    this.pan.style.transform = `translate(${x}px, ${y}px)`
+    if (zoom !== this.worldZoom) {
+      this.worldZoom = zoom
+      this.world.style.transform = `scale(${zoom})`
+    }
     // Labels and rings keep a constant screen size through --inv, so names and outlines never jump
     // when a zoom ends. Still camera: one write on the world. Moving: written only on the elements
     // that use it and are on screen (a write on the world restyles everything inside: ~5 ms/frame).
@@ -508,13 +631,139 @@ export class CanvasEngine {
   }
 
   private setCamera(c: Camera) {
+    if (this.hold) {
+      this.hold.cam = c
+      return
+    }
+    if (c.zoom !== this.cam.zoom && !this.standIns.size && this.startStandIns(c)) return
     this.cam = c
     this.motion()
     this.applyCamera()
   }
 
+  /** Frames the camera will re-raster: live or paused, on screen, painted, not being edited. */
+  private standInPicks() {
+    const s = this.size()
+    const picks: { o: Obj; r: DOMRect }[] = []
+    for (const o of this.objects.values()) {
+      if ((o.state !== 'live' && o.state !== 'paused') || !o.frame) continue
+      if (o.view.id === this.entered || !o.el.classList.contains('frame-ready')) continue
+      const r = o.frame.getBoundingClientRect()
+      if (r.right <= s.left || r.left >= s.left + s.width) continue
+      if (r.bottom <= s.top || r.top >= s.top + s.height) continue
+      picks.push({ o, r })
+    }
+    return picks
+  }
+
+  /** Pause the live frames, capture the window once and put each frame's pixels over it; the zoom
+   * starts when that is done (or after STAND_IN_WAIT_MS). False when there is nothing to stand in
+   * for or no window to capture (a browser tab). */
+  private startStandIns(c: Camera): boolean {
+    if (this.hidden || performance.now() < this.captureRetryAt) return false
+    const picks = this.standInPicks()
+    if (!picks.length) return false
+    this.hold = { cam: c }
+    this.motion()
+    const s = this.size()
+    const blockers = this.obstacles()
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      clearTimeout(timer)
+      const h = this.hold
+      this.hold = null
+      if (!h) return
+      this.cam = h.cam
+      this.motion()
+      this.applyCamera()
+    }
+    const timer = window.setTimeout(release, STAND_IN_WAIT_MS)
+    void (async () => {
+      try {
+        const blob = await api.captureWindow()
+        const full = await createImageBitmap(blob)
+        // Too late: the zoom already started over the live frames; keep it that way.
+        if (released) return full.close()
+        const k = full.width / window.innerWidth
+        for (const { o, r } of picks) {
+          if (!this.objects.has(o.view.id) || !o.frame) continue
+          // Only the part on screen was captured; the rest keeps the stored picture underneath.
+          const vx = Math.max(r.left, s.left)
+          const vy = Math.max(r.top, s.top)
+          const vw = Math.min(r.right, s.left + s.width) - vx
+          const vh = Math.min(r.bottom, s.top + s.height) - vy
+          if (vw < 1 || vh < 1) continue
+          const c2 = document.createElement('canvas')
+          c2.className = 'stand-in'
+          c2.width = Math.round(vw * k)
+          c2.height = Math.round(vh * k)
+          const g = c2.getContext('2d')
+          if (!g) continue
+          g.drawImage(full, vx * k, vy * k, vw * k, vh * k, 0, 0, c2.width, c2.height)
+          // Panels drawn over the canvas were captured too: cut them out.
+          for (const b of blockers) {
+            const x0 = Math.max(b.left, vx)
+            const y0 = Math.max(b.top, vy)
+            const x1 = Math.min(b.right, vx + vw)
+            const y1 = Math.min(b.bottom, vy + vh)
+            if (x1 > x0 && y1 > y0)
+              g.clearRect((x0 - vx) * k, (y0 - vy) * k, (x1 - x0) * k, (y1 - y0) * k)
+          }
+          // Screen px to the object's own px (its box is in world units, scaled by the camera).
+          const toObj = o.view.width / r.width
+          c2.style.left = `${(vx - r.left) * toObj}px`
+          c2.style.top = `${(vy - r.top) * toObj}px`
+          c2.style.width = `${vw * toObj}px`
+          c2.style.height = `${vh * toObj}px`
+          o.el.appendChild(c2)
+          o.el.classList.add('standing-in')
+          this.standIns.set(o, c2)
+        }
+        full.close()
+      } catch {
+        this.captureBackoff = Math.min(60_000, Math.max(2000, this.captureBackoff * 2))
+        this.captureRetryAt = performance.now() + this.captureBackoff
+      } finally {
+        release()
+      }
+    })()
+    return true
+  }
+
+  /** Frames back over their stand-ins: shown (still under the picture), resumed, and the picture
+   * removed two frames later so a frame that re-rasters at the new zoom never shows a blank. */
+  private restoreFrames() {
+    this.restoreTimer = 0
+    const done = [...this.standIns]
+    this.standIns.clear()
+    for (const [o] of done) {
+      o.el.classList.remove('standing-in')
+      if (o.state === 'live' && !this.hidden) this.post(o, { type: 'resume' })
+    }
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        for (const [, c2] of done) c2.remove()
+      }),
+    )
+  }
+
+  private dropStandIn(o: Obj) {
+    const c2 = this.standIns.get(o)
+    if (!c2) return
+    c2.remove()
+    o.el.classList.remove('standing-in')
+    this.standIns.delete(o)
+  }
+
   /** Called on every camera change: hide live frames behind snapshots until the camera settles. */
   private motion() {
+    // Moving again before the frames came back: they are still paused, so the pictures still match.
+    if (this.restoreTimer) {
+      clearTimeout(this.restoreTimer)
+      this.restoreTimer = 0
+    }
     if (!this.moving) {
       this.moving = true
       this.world.classList.add('moving')
@@ -527,9 +776,14 @@ export class CanvasEngine {
 
   private settle() {
     this.moving = false
+    if (this.snapQueue.size) this.flushSnaps()
     this.world.classList.remove('moving')
     this.applyScaleVars()
-    for (const o of this.objects.values()) if (o.state === 'live') this.post(o, { type: 'resume' })
+    if (this.standIns.size)
+      this.restoreTimer = window.setTimeout(() => this.restoreFrames(), STAND_IN_KEEP_MS)
+    if (!this.hidden)
+      for (const o of this.objects.values())
+        if (o.state === 'live' && !this.standIns.has(o)) this.post(o, { type: 'resume' })
     this.lod()
     this.on.camera(this.cam)
     clearTimeout(this.cameraTimer)
@@ -846,7 +1100,7 @@ export class CanvasEngine {
           const f = o.frame
           if (f) requestAnimationFrame(() => requestAnimationFrame(() => this.showFrame(o, f)))
         }
-        if (o.state === 'paused' || (this.moving && o.view.id !== this.entered))
+        if (o.state === 'paused' || this.hidden || (this.moving && o.view.id !== this.entered))
           this.post(o, { type: 'pause' })
         this.on.object?.(o.view.id, d)
         break
@@ -912,10 +1166,11 @@ export class CanvasEngine {
     if (o.state !== 'paused') return
     o.state = 'live'
     o.el.classList.remove('paused')
-    if (!this.moving) this.post(o, { type: 'resume' })
+    if (!this.moving && !this.hidden) this.post(o, { type: 'resume' })
   }
 
   private unmount(o: Obj) {
+    this.dropStandIn(o)
     o.port?.close()
     o.port = null
     o.frame?.remove()
@@ -944,6 +1199,15 @@ export class CanvasEngine {
         continue
       visible.add(v.id)
       o.lastSeen = now
+      const mid = w > SNAP_TINY_PX
+      if (mid !== o.el.classList.contains('mid')) {
+        o.el.classList.toggle('mid', mid)
+        if (mid) this.showMid(o)
+        else {
+          o.mid.removeAttribute('src')
+          o.mid.classList.remove('ok')
+        }
+      }
       const hi = w > SNAP_SMALL
       if (hi !== o.el.classList.contains('hi')) {
         o.el.classList.toggle('hi', hi)
@@ -1001,8 +1265,9 @@ export class CanvasEngine {
   }
 
   private tick() {
-    if (this.moving || this.drag) return
+    if (this.moving || this.drag || this.hidden) return
     this.lod()
+    this.cull()
     void this.captureNext()
   }
 
@@ -1102,6 +1367,23 @@ export class CanvasEngine {
       t.addEventListener(type, fn as EventListener, opts)
       this.disposers.push(() => t.removeEventListener(type, fn as EventListener, opts))
     }
+    // Electron sends canvas:visibility on minimize and restore (desktop main.mjs); a browser tab
+    // reports visibilitychange.
+    const setHidden = (h: boolean) => {
+      if (h === this.hidden) return
+      this.hidden = h
+      for (const o of this.objects.values()) {
+        if (o.state !== 'live') continue
+        if (h) this.post(o, { type: 'pause' })
+        else if (!this.moving || o.view.id === this.entered) this.post(o, { type: 'resume' })
+      }
+    }
+    const onVis = (e: Event) => setHidden(!!(e as CustomEvent<{ hidden: boolean }>).detail?.hidden)
+    window.addEventListener('canvas:visibility', onVis)
+    this.disposers.push(() => window.removeEventListener('canvas:visibility', onVis))
+    const onDoc = () => setHidden(document.hidden)
+    document.addEventListener('visibilitychange', onDoc)
+    this.disposers.push(() => document.removeEventListener('visibilitychange', onDoc))
     listen(
       st,
       'wheel',
@@ -1489,9 +1771,12 @@ export class CanvasEngine {
   destroy() {
     clearInterval(this.ticker)
     clearTimeout(this.settleTimer)
+    clearTimeout(this.restoreTimer)
+    clearTimeout(this.snapTimer)
+    for (const w of this.snapWorkers) w.terminate()
     for (const d of this.disposers) d()
     for (const o of this.objects.values()) this.unmount(o)
-    this.world.remove()
+    this.pan.remove()
   }
 }
 

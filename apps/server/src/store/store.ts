@@ -84,7 +84,13 @@ const now = () => new Date().toISOString()
 export class Store extends EventEmitter<{ change: [StoreEvent] }> {
   readonly objectsDir: string
   readonly canvasDir: string
-  readonly history: History
+  private readonly hist: History
+  /** Objects whose history must still record what is on disk (found at startup). Recorded in the
+   * background so a new workspace opens at once: 1,000 objects took 30 s of crash-safe writes, most
+   * of it Windows closing each file. Any write to an object, and any outside read of the history,
+   * records its catch-up first, so no version is ever lost. */
+  private historyDue = new Map<string, { revision: number; by: Author }>()
+  private historyTimer: NodeJS.Immediate | null = null
   private ws!: WorkspaceFile
   private manifests = new Map<string, Manifest>()
   /** Where objects removed outside the app sat, so a folder that comes back (git checkout) keeps its place. */
@@ -99,8 +105,54 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     this.canvasDir = join(root, '.canvas')
     mkdirSync(this.objectsDir, { recursive: true })
     mkdirSync(join(this.canvasDir, 'trash'), { recursive: true })
-    this.history = new History(join(this.canvasDir, 'history'))
+    this.hist = new History(join(this.canvasDir, 'history'))
     this.load()
+    this.drainHistory()
+  }
+
+  /** The version history, complete: anything still due is recorded first. */
+  get history(): History {
+    this.syncHistory()
+    return this.hist
+  }
+
+  /** Record every catch-up now. */
+  syncHistory() {
+    for (const id of [...this.historyDue.keys()]) this.catchUp(id)
+  }
+
+  /** Record one object's catch-up if it is still due. */
+  private catchUp(id: string) {
+    const due = this.historyDue.get(id)
+    if (!due) return
+    this.historyDue.delete(id)
+    if (!existsSync(join(this.objectsDir, id, 'index.html'))) return
+    const files = this.readAll(id)
+    if (!this.hist.isLatest(id, files)) this.hist.record(id, due.revision, files, due.by)
+  }
+
+  /** One catch-up per turn of the event loop, so requests are served in between. */
+  private drainHistory() {
+    if (this.historyTimer || !this.historyDue.size) return
+    const step = () => {
+      this.historyTimer = null
+      const id = this.historyDue.keys().next().value
+      if (id === undefined) return
+      try {
+        this.catchUp(id)
+      } catch {
+        // Unreadable right now (a file held open elsewhere); the next write or read retries it.
+        this.historyDue.delete(id)
+      }
+      if (this.historyDue.size) this.historyTimer = setImmediate(step)
+    }
+    this.historyTimer = setImmediate(step)
+  }
+
+  /** Stop the background catch-up (tests, shutdown). What is left is recorded on the next start. */
+  close() {
+    if (this.historyTimer) clearImmediate(this.historyTimer)
+    this.historyTimer = null
   }
 
   // --- loading -----------------------------------------------------------------------------
@@ -311,9 +363,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     if (JSON.stringify(m) !== JSON.stringify(fixed)) this.writeManifest(fixed)
     // A kill can land between writing the files and recording their version: the history must always
     // end with what is on disk, or restoring "the latest version" would lose that last edit.
-    const files = this.readAll(id)
-    if (!this.history.isLatest(id, files))
-      this.history.record(id, fixed.revision, files, fixed.lastEditBy)
+    this.historyDue.set(id, { revision: fixed.revision, by: fixed.lastEditBy })
     return fixed
   }
 
@@ -572,8 +622,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       this.writeManifest(m)
       this.manifests.set(id, m)
       this.placeInRound(id, round)
-      this.history.record(id, 1, this.readAll(id), by)
-      this.history.event({ by, type: 'create', id, revision: 1 })
+      this.hist.record(id, 1, this.readAll(id), by)
+      this.hist.event({ by, type: 'create', id, revision: 1 })
     }
     this.saveWorkspace()
     this.emit('change', { type: 'objects.created', ids, round: round.id })
@@ -582,6 +632,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
 
   /** Revision-checked update (planning/04 §3). Edits are exact replacements; all apply or none. */
   updateObject(id: string, input: UpdateInput, by: Author) {
+    this.catchUp(id)
     const m = this.manifest(id)
     if (input.baseRevision !== m.revision) {
       throw new StoreError(
@@ -645,8 +696,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       m.contentHash = this.computeHash(id)
       m.updatedAt = now()
       m.lastEditBy = by
-      this.history.record(id, m.revision, this.readAll(id), by)
-      this.history.event({ by, type: 'update', id, revision: m.revision })
+      this.hist.record(id, m.revision, this.readAll(id), by)
+      this.hist.event({ by, type: 'update', id, revision: m.revision })
     }
     this.writeManifest(m)
     if (input.viewport) this.saveWorkspace()
@@ -661,13 +712,14 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
    * Revision-checked like any edit, so it never silently overwrites a newer one.
    */
   restoreVersion(id: string, n: number, baseRevision: number, by: Author) {
+    this.catchUp(id)
     const m = this.manifest(id)
     if (baseRevision !== m.revision)
       throw new StoreError('conflict', `${id} is at revision ${m.revision}, not ${baseRevision}`, {
         revision: m.revision,
         files: this.readObject(id).files,
       })
-    const target = this.history.read(id, n)
+    const target = this.hist.read(id, n)
     const current = this.readAll(id)
     const changed = [
       ...Object.keys(current).filter((p) => !(p in target)),
@@ -676,7 +728,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
           !(p in current) || !Buffer.from(current[p] as Uint8Array).equals(target[p] as Buffer),
       ),
     ]
-    if (!changed.length) return { revision: m.revision, changed, version: this.history.latest(id) }
+    if (!changed.length) return { revision: m.revision, changed, version: this.hist.latest(id) }
     for (const p of changed) {
       const path = join(this.objectsDir, id, ...p.split('/'))
       const data = target[p]
@@ -688,7 +740,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     m.updatedAt = now()
     m.lastEditBy = by
     this.writeManifest(m)
-    const version = this.history.record(
+    const version = this.hist.record(
       id,
       m.revision,
       this.readAll(id),
@@ -696,7 +748,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       Date.now(),
       `Restored from version ${n}`,
     )
-    this.history.event({ by, type: 'update', id, revision: m.revision })
+    this.hist.event({ by, type: 'update', id, revision: m.revision })
     this.emit('change', { type: 'object.changed', id, revision: m.revision, files: changed, by })
     return { revision: m.revision, changed, version }
   }
@@ -704,6 +756,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
   /** The watcher saw files change on disk. Returns the change if the content really differs. */
   /** `files`: changed paths relative to the object folder, when known (the app hot-swaps CSS-only changes). */
   externalChange(id: string, files: string[] = []) {
+    // The files on disk already changed: the old state is gone, and the edit below records the new one.
+    this.historyDue.delete(id)
     if (!existsSync(join(this.objectsDir, id, 'index.html'))) {
       // Folder (or its index.html) removed outside the app: forget it; history keeps its versions.
       if (!existsSync(join(this.objectsDir, id)) && this.manifests.has(id)) {
@@ -716,7 +770,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
         this.manifests.delete(id)
         delete this.ws.objects[id]
         this.saveWorkspace()
-        this.history.event({ by: 'external', type: 'delete', id })
+        this.hist.event({ by: 'external', type: 'delete', id })
         this.emit('change', { type: 'objects.deleted', ids: [id] })
       }
       return null
@@ -751,8 +805,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     m.updatedAt = now()
     m.lastEditBy = 'external'
     this.writeManifest(m)
-    this.history.record(id, m.revision, this.readAll(id), 'external')
-    this.history.event({ by: 'external', type: 'update', id, revision: m.revision })
+    this.hist.record(id, m.revision, this.readAll(id), 'external')
+    this.hist.event({ by: 'external', type: 'update', id, revision: m.revision })
     this.emit('change', {
       type: 'object.changed',
       id,
@@ -793,7 +847,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       ids.push(mv.id)
     }
     this.saveWorkspace()
-    for (const id of ids) this.history.event({ by, type: 'move', id })
+    for (const id of ids) this.hist.event({ by, type: 'move', id })
     this.emit('change', { type: 'layout.changed', ids })
   }
 
@@ -811,7 +865,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       x += l.width + COL_GAP
     }
     this.saveWorkspace()
-    this.history.event({ by, type: 'round', id: roundId })
+    this.hist.event({ by, type: 'round', id: roundId })
     this.emit('change', { type: 'layout.changed', ids: members })
   }
 
@@ -841,6 +895,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     const at = Date.now()
     mkdirSync(join(this.canvasDir, 'trash'), { recursive: true })
     for (const id of ids) {
+      this.catchUp(id)
       const layout = this.ws.objects[id]
       const round = this.ws.rounds.find((r) => r.id === this.manifests.get(id)?.round)
       renameWithRetry(join(this.objectsDir, id), join(this.canvasDir, 'trash', `${id}-${at}`))
@@ -848,7 +903,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       writeJsonAtomic(join(this.canvasDir, 'trash', `${id}-${at}.json`), { layout, round })
       this.manifests.delete(id)
       delete this.ws.objects[id]
-      this.history.event({ by, type: 'delete', id })
+      this.hist.event({ by, type: 'delete', id })
     }
     // A round left with no objects would be a stray label on the canvas.
     const used = new Set([...this.manifests.values()].map((m) => m.round))
@@ -894,7 +949,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       }
       if (meta.layout) this.ws.objects[id] = meta.layout
       else this.placeInRound(id, round)
-      this.history.event({ by, type: 'restore', id })
+      this.hist.event({ by, type: 'restore', id })
       restored.push(id)
     }
     if (!restored.length) return { restored }

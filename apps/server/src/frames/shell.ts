@@ -65,6 +65,8 @@ export function electronShell(): Shell | null {
       async idle() {
         send({ t: 'idle' } satisfies ShellMessage)
       },
+      // Electron renders objects in a small pool of hidden windows (desktop main.mjs).
+      slots: Number(process.env.CANVAS_THUMB_SLOTS ?? 3),
     },
     ready(origin) {
       send({ t: 'ready', origin } satisfies ShellMessage)

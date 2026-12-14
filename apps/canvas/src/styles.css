@@ -38,12 +38,30 @@ body {
 .stage[data-panning] {
   cursor: grabbing;
 }
+.pan {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform;
+}
+/* The scale is not composited on its own: see engine applyCamera. */
 .world {
   position: absolute;
   left: 0;
   top: 0;
   transform-origin: 0 0;
-  will-change: transform;
+}
+/* An empty box over the whole canvas lets the browser paint every object into one layer. Far apart,
+   each object became its own layer (the browser won't merge sparse ones), and moving 1,000 layers
+   cost ~19 ms a frame: 29 fps panning at 1,000 objects, 144 with this. */
+.world::before {
+  content: "";
+  position: absolute;
+  left: -200000px;
+  top: -200000px;
+  width: 400000px;
+  height: 400000px;
+  pointer-events: none;
 }
 
 /* --- objects --- */
@@ -73,6 +91,11 @@ html[data-capturing] .obj.resizing::after {
   display: none;
   opacity: 0;
 }
+/* Far off screen (engine cull): not painted at all, and gone at once, never faded. */
+.obj.culled {
+  display: none;
+  transition: none;
+}
 @starting-style {
   .obj.reveal {
     opacity: 0;
@@ -98,7 +121,8 @@ html[data-capturing] .obj.resizing::after {
   visibility: hidden;
   pointer-events: none;
 }
-.obj.has-snap .snap:not(.snap-hi),
+.obj.has-snap .snap:not(.snap-hi, .snap-mid),
+.obj.mid .snap-mid.ok,
 .obj.hi .snap-hi.ok {
   visibility: visible;
 }
@@ -108,6 +132,15 @@ html[data-capturing] .obj.resizing::after {
    painted (engine showFrame), so its white default never flashes. */
 .obj.has-snap:not(.frame-ready) iframe {
   visibility: hidden;
+}
+/* During a zoom the paused frame is hidden under a fresh capture of itself (engine startStandIns),
+   so the zoom never re-rasters it. The capture matches the paused page exactly: no pop. */
+.obj.standing-in iframe {
+  visibility: hidden;
+}
+.obj .stand-in {
+  position: absolute;
+  pointer-events: none;
 }
 /* No picture yet and not live: a quiet placeholder with the name. */
 .obj:not(.has-snap):not(.mounted) {

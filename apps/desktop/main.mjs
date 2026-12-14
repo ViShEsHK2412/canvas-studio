@@ -54,8 +54,13 @@ if (!app.requestSingleInstanceLock()) {
 
 /** @type {BrowserWindow | null} */
 let win = null
-/** @type {BrowserWindow | null} */
-let shotWin = null
+/** Hidden offscreen windows that render objects, one per slot (thumbs.ts runs them at once). */
+/** @type {Map<number, BrowserWindow>} */
+const shotWins = new Map()
+const closeShots = () => {
+  for (const w of shotWins.values()) if (!w.isDestroyed()) w.destroy()
+  shotWins.clear()
+}
 /** @type {import('node:child_process').ChildProcess | null} */
 let server = null
 let quitting = false
@@ -168,7 +173,7 @@ function stopServer() {
 async function quit() {
   if (quitting) return
   quitting = true
-  shotWin?.destroy()
+  closeShots()
   await stopServer()
   app.exit(0)
 }
@@ -177,8 +182,7 @@ async function quit() {
 async function onServerMessage(m) {
   if (!m || typeof m !== 'object') return
   if (m.t === 'idle') {
-    shotWin?.destroy()
-    shotWin = null
+    closeShots()
     return
   }
   if (m.t !== 'req') return
@@ -200,6 +204,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** One object in a hidden offscreen window at scale 1 (what headless Chrome did in thumbs.ts). */
 async function shoot(r) {
+  const slot = Number(r.slot ?? 0)
+  let shotWin = shotWins.get(slot)
   if (!shotWin || shotWin.isDestroyed()) {
     shotWin = new BrowserWindow({
       show: false,
@@ -209,6 +215,7 @@ async function shoot(r) {
       webPreferences: { offscreen: { deviceScaleFactor: 1 }, backgroundThrottling: false },
     })
     shotWin.webContents.setAudioMuted(true)
+    shotWins.set(slot, shotWin)
   }
   const wc = shotWin.webContents
   shotWin.setContentSize(r.width, r.height)
@@ -261,6 +268,18 @@ function openWindow() {
   })
   const wc = win.webContents
   win.once('ready-to-show', () => win?.show())
+  // Hidden windows keep rendering here (the backgrounding switches above), so tell the page and it
+  // pauses every live object until the window is back.
+  const visibility = (hidden) =>
+    win?.webContents
+      .executeJavaScript(
+        `window.dispatchEvent(new CustomEvent('canvas:visibility',{detail:{hidden:${hidden}}}))`,
+      )
+      .catch(() => {})
+  win.on('minimize', () => visibility(true))
+  win.on('hide', () => visibility(true))
+  win.on('restore', () => visibility(false))
+  win.on('show', () => visibility(false))
   // Pinch arrives as Ctrl+wheel for the canvas; page zoom would break capture crops.
   wc.on('did-finish-load', () => void wc.setVisualZoomLevelLimits(1, 1))
   wc.on('before-input-event', (_e, input) => {

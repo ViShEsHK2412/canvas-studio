@@ -253,6 +253,47 @@ describe('Store', () => {
     expect(s.manifest(id).revision).toBe(7)
   })
 
+  it('opens at once and records edits made while it was off, before the next edit', () => {
+    const a = new Store(dir)
+    const [id] = a.createObjects(
+      { round: { name: 'R' }, objects: [{ name: 'A', files: files('A') }] },
+      'agent',
+    ).ids as [string]
+    a.close()
+    writeFileSync(join(dir, 'objects', id, 'styles.css'), 'h1{color:blue}')
+    const b = new Store(dir)
+    // Edited at once, before the background catch-up ran: the offline edit must still be a version.
+    b.updateObject(
+      id,
+      { baseRevision: b.manifest(id).revision, files: { 'styles.css': 'h1{color:green}' } },
+      'agent',
+    )
+    const versions = b.history.list(id)
+    expect(versions.map((v) => v.by)).toEqual(['agent', 'external', 'agent'])
+    expect(b.history.read(id, 2)['styles.css']?.toString()).toBe('h1{color:blue}')
+    expect(b.history.read(id, 3)['styles.css']?.toString()).toBe('h1{color:green}')
+    b.close()
+  })
+
+  it('finishes the history catch-up in the background', async () => {
+    const a = new Store(dir)
+    const { ids } = a.createObjects(
+      { round: { name: 'R' }, objects: ['A', 'B', 'C'].map((n) => ({ name: n, files: files(n) })) },
+      'agent',
+    )
+    a.close()
+    for (const id of ids) writeFileSync(join(dir, 'objects', id, 'styles.css'), 'h1{color:blue}')
+    const b = new Store(dir)
+    await new Promise((r) => setTimeout(r, 50))
+    // Read from disk, not through the store (which would catch up on read).
+    for (const id of ids)
+      expect(readdirSync(join(dir, '.canvas', 'history', 'objects', id)).sort()).toEqual([
+        '1.json',
+        '2.json',
+      ])
+    b.close()
+  })
+
   it('rejects unsafe paths', () => {
     const s = new Store(dir)
     for (const p of ['../x.html', '/abs.js', 'a\\b.css', 'manifest.json', 'C:/x', 'a//b']) {

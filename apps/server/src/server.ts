@@ -171,6 +171,7 @@ export async function startServer({
     save: saveSnapshot,
     log,
     shooter,
+    priority: () => session.visible,
   })
   // Objects whose files changed get a fresh picture once edits settle.
   const thumbTimers = new Map<string, NodeJS.Timeout>()
@@ -704,6 +705,7 @@ export async function startServer({
       appWindow = w
     },
     async stop() {
+      store.close()
       await watcher.close()
       for (const t of thumbTimers.values()) clearTimeout(t)
       for (const w of [...hookWaiters]) w(true)

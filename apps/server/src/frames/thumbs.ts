@@ -51,12 +51,16 @@ export interface ShotRequest {
   quality: number
   clip: { x: number; y: number; width: number; height: number }
   scale: number
+  /** Which of the shooter's pages to use (0 … slots-1); renders in different slots run at once. */
+  slot?: number
 }
 
 export interface Shooter {
   shoot(req: ShotRequest): Promise<{ data: Buffer; errors: string[] }>
   /** Free what it holds when idle; the next shoot opens it again. */
   idle(): Promise<void>
+  /** How many pages it can render at once (default 1). */
+  slots?: number
 }
 
 /** Headless Chrome through playwright-core (needs Chrome installed). */
@@ -118,11 +122,11 @@ export function chromeShooter(): Shooter {
 
 export class ThumbRenderer {
   private queue = new Set<string>()
-  private running = false
+  private workers = 0
   private closed = false
   private idleTimer: NodeJS.Timeout | null = null
-  /** Serialises use of the one page between the queue and on-demand renders. */
-  private lock: Promise<unknown> = Promise.resolve()
+  /** Serialises use of each page (slot) between the queue and on-demand renders. */
+  private locks: Promise<unknown>[] = []
   private readonly shooter: Shooter
   private readonly opts: {
     port: number
@@ -131,6 +135,8 @@ export class ThumbRenderer {
     save: (id: string, hash: string, data: Buffer) => void
     log: (m: string) => void
     shooter?: Shooter | undefined
+    /** Objects to render first (what the user is looking at). */
+    priority?: (() => Iterable<string>) | undefined
   }
 
   constructor(opts: ThumbRenderer['opts']) {
@@ -143,10 +149,23 @@ export class ThumbRenderer {
     void this.run()
   }
 
-  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.lock.then(fn, fn)
-    this.lock = next.catch(() => {})
+  private exclusive<T>(slot: number, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks[slot] ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    this.locks[slot] = next.catch(() => {})
     return next
+  }
+
+  /** The next queued id, preferring what the user is looking at. */
+  private take(): string | undefined {
+    for (const id of this.opts.priority?.() ?? [])
+      if (this.queue.has(id)) {
+        this.queue.delete(id)
+        return id
+      }
+    const id = this.queue.values().next().value
+    if (id !== undefined) this.queue.delete(id)
+    return id
   }
 
   private url(id: string) {
@@ -173,7 +192,7 @@ export class ThumbRenderer {
       clip?: { x: number; y: number; width: number; height: number } | undefined
     } = {},
   ): Promise<{ data: Buffer; width: number; height: number; errors: string[] }> {
-    return this.exclusive(async () => {
+    return this.exclusive(0, async () => {
       if (this.closed) throw new Error('Renderer closed')
       if (this.idleTimer) clearTimeout(this.idleTimer)
       const t = this.opts.target(id)
@@ -218,18 +237,29 @@ export class ThumbRenderer {
     })
   }
 
-  private async run() {
-    if (this.running || this.closed) return
-    this.running = true
+  private run() {
+    if (this.closed) return
     if (this.idleTimer) clearTimeout(this.idleTimer)
+    const slots = Math.max(1, this.shooter.slots ?? 1)
+    for (let s = 0; s < slots && this.workers < this.queue.size; s++) {
+      if (this.busy[s]) continue
+      this.busy[s] = true
+      this.workers++
+      void this.work(s)
+    }
+  }
+
+  private busy: boolean[] = []
+
+  private async work(slot: number) {
     try {
       while (this.queue.size && !this.closed) {
-        const id = this.queue.values().next().value as string
-        this.queue.delete(id)
+        const id = this.take()
+        if (id === undefined) break
         const t = this.opts.target(id)
         if (!t || this.opts.current(id) === t.hash) continue
         try {
-          await this.exclusive(async () => {
+          await this.exclusive(slot, async () => {
             const { data } = await this.shooter.shoot({
               url: this.url(id),
               width: t.width,
@@ -239,6 +269,7 @@ export class ThumbRenderer {
               quality: 80,
               clip: { x: 0, y: 0, width: t.width, height: t.height },
               scale: 1,
+              slot,
             })
             // Files may have changed while it rendered; only keep it if the hash still matches.
             if (this.opts.target(id)?.hash === t.hash) this.opts.save(id, t.hash, data)
@@ -255,8 +286,9 @@ export class ThumbRenderer {
         }
       }
     } finally {
-      this.running = false
-      this.rest()
+      this.busy[slot] = false
+      this.workers--
+      if (this.workers === 0) this.rest()
     }
   }
 

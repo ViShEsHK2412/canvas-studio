@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { heavyLanding } from './heavy-landing.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -18,6 +19,8 @@ const { values } = parseArgs({
     seed: { type: 'string', default: '7' },
     offline: { type: 'boolean', default: false },
     clean: { type: 'boolean', default: true },
+    // Extra round of heavy animated landing pages (scripts/heavy-landing.mjs), 1440 x 3200 each.
+    heavy: { type: 'string', default: '0' },
   },
 })
 
@@ -335,7 +338,49 @@ for (let r = 1; r <= ROUNDS; r++) {
   }
   y += 80 + rowH + ROW_GAP
 }
+const HEAVY = Number(values.heavy)
+if (HEAVY > 0) {
+  const roundId = `round-${String(ROUNDS + 1).padStart(3, '0')}`
+  const createdAt = new Date(now + (ROUNDS + 1) * 600_000).toISOString()
+  workspace.rounds.push({
+    id: roundId,
+    name: 'Heavy landing pages',
+    prompt: 'animated landing page',
+    createdAt,
+    origin: { x: 0, y },
+    collapsed: false,
+  })
+  let x = 0
+  for (let i = 0; i < HEAVY; i++) {
+    objN++
+    const id = `object-${String(objN).padStart(3, '0')}`
+    const viewport = { width: 1440, height: 3200 }
+    const files = heavyLanding()
+    const dir = join(out, 'objects', id)
+    mkdirSync(dir, { recursive: true })
+    const hashes = []
+    for (const [path, body] of Object.entries(files)) {
+      writeFileSync(join(dir, path), body)
+      hashes.push(`${path}\0${sha(body)}`)
+    }
+    const name = `Heavy landing ${String.fromCharCode(65 + i)}`
+    writeFileSync(
+      join(dir, 'manifest.json'),
+      `${JSON.stringify({ schema: 1, id, name, round: roundId, revision: 1, contentHash: sha(hashes.sort().join('\n')), viewport, entry: 'index.html', createdAt, updatedAt: createdAt, createdBy: 'agent', lastEditBy: 'agent' }, null, 2)}\n`,
+    )
+    workspace.objects[id] = {
+      x,
+      y: y + 80,
+      width: viewport.width,
+      height: viewport.height,
+      z: objN,
+      hidden: false,
+      standin: 'heavyLanding',
+    }
+    x += viewport.width + COL_GAP
+  }
+}
 workspace.nextObject = objN + 1
-workspace.nextRound = ROUNDS + 1
+workspace.nextRound = ROUNDS + (HEAVY > 0 ? 2 : 1)
 writeFileSync(join(out, 'workspace.json'), `${JSON.stringify(workspace, null, 2)}\n`)
 console.log(`wrote ${objN} objects in ${ROUNDS} rounds to ${out}${OFFLINE ? ' (offline)' : ''}`)

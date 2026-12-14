@@ -35,6 +35,8 @@ try {
       : { appDist: resolve(values['app-dist'] ?? resolve(repo, 'apps/canvas/dist')) }),
     staticDirs: { '/spike/': resolve(repo, 'scripts/spike') },
     ...(shell ? { shooter: shell.shooter } : {}),
+    // Benchmarks turn the background renderer off to measure the canvas alone.
+    ...(process.env.CANVAS_THUMBNAILS === '0' ? { thumbnails: false } : {}),
     ...(process.env.CANVAS_FLOW_TEMPLATES
       ? { templatesFile: resolve(process.env.CANVAS_FLOW_TEMPLATES) }
       : {}),
