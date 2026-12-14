@@ -35,6 +35,9 @@ try {
       : { appDist: resolve(values['app-dist'] ?? resolve(repo, 'apps/canvas/dist')) }),
     staticDirs: { '/spike/': resolve(repo, 'scripts/spike') },
     ...(shell ? { shooter: shell.shooter } : {}),
+    ...(process.env.CANVAS_FLOW_TEMPLATES
+      ? { templatesFile: resolve(process.env.CANVAS_FLOW_TEMPLATES) }
+      : {}),
   })
   log(`http://127.0.0.1:${port}  workspace ${workspaceDir}${values.dev ? '  (dev)' : ''}`)
   let stopping = false

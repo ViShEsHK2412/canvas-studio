@@ -5,6 +5,7 @@ import { CanvasEngine, type Tool } from './canvas/engine.ts'
 import { FilesPanel, type FilesPanelHandle } from './code/FilesPanel.tsx'
 import { Inspector, type InspectorHandle } from './code/Inspector.tsx'
 import { Comments, type CommentsHandle } from './comments/Comments.tsx'
+import { SkillFlow, type SkillFlowHandle } from './flow/SkillFlow.tsx'
 import { api, connectEvents } from './state/api.ts'
 import s from './toolbar.module.css'
 
@@ -31,6 +32,7 @@ export function App() {
   const onPanel = useCallback((open: boolean, w: number) => setPanelWidth(open ? w : 0), [])
   const [picking, setPicking] = useState(false)
   const commentsRef = useRef<CommentsHandle>(null)
+  const flowRef = useRef<SkillFlowHandle>(null)
   const [commentingIn, setCommentingIn] = useState<string | null>(null)
   const notifyRef = useRef<
     (level: ToastItem['level'], message: string, action?: ToastItem['action']) => void
@@ -125,6 +127,7 @@ export function App() {
         void engine.handle(m).catch(() => {})
         if (m.type === 'store') filesRef.current?.storeEvent(m.event)
         else if (m.type === 'comments') commentsRef.current?.comments(m.comments)
+        else if (m.type === 'flow') flowRef.current?.refresh()
       },
       (open) => {
         setConnected(open)
@@ -316,6 +319,11 @@ export function App() {
             </span>
           ) : null}
         </span>
+        <SkillFlow
+          ref={flowRef}
+          host={() => chromeRef.current}
+          notify={(level, message, action) => notifyRef.current(level, message, action)}
+        />
         {/* ds-allow restyle: .zoom keeps a fixed min-width and right-aligns the % so the toolbar doesn't shift as zoom changes */}
         <Button
           variant="ghost"

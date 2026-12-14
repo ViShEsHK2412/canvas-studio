@@ -54,7 +54,7 @@ const card = (label: string) => ({
 })
 
 describe('mcp', () => {
-  it('lists the nine tools and sends instructions', async () => {
+  it('lists the ten tools and sends instructions', async () => {
     const { tools } = await client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
@@ -65,6 +65,7 @@ describe('mcp', () => {
         'get_comments',
         'get_object',
         'get_workspace',
+        'report_skill',
         'resolve_comment',
         'update_object',
       ].sort(),

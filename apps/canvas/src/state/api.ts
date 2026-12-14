@@ -90,8 +90,51 @@ export interface Comment {
   dismissed?: boolean
 }
 
+/** Skill flows (planning 14). Mirrors apps/server/src/flow.ts. */
+export interface FlowStep {
+  id: string
+  skill: string
+  when?: string
+  phase: 'build' | 'after'
+  note?: string
+  next?: string[]
+  /** A top-level step drawn beside this one: same level. */
+  beside?: string
+}
+export interface SkillInfo {
+  name: string
+  description: string
+  userOnly: boolean
+}
+export type StepStatus = 'ran' | 'skipped' | 'user_only'
+/** A saved flow, kept in the user's folder so every workspace can use it. */
+export interface FlowTemplate {
+  name: string
+  steps: FlowStep[]
+  savedAt: string
+}
+export interface FlowTemplates {
+  templates: FlowTemplate[]
+  /** Set when the templates file can't be read: nothing is saved over it then. */
+  broken?: string
+}
+
+export interface FlowRun {
+  at: string
+  live: boolean
+  reports: Record<string, { status: StepStatus; reason: string }>
+}
+export interface FlowView {
+  steps: FlowStep[]
+  problems: string[]
+  run: FlowRun | null
+  /** Set when .canvas/flow.json can't be read: the parse error. The app doesn't edit it then. */
+  broken?: string
+}
+
 export type ServerMessage =
   | { type: 'store'; event: StoreEvent }
+  | { type: 'flow' }
   | { type: 'comments'; comments: Comment[] }
   | { type: 'snapshot'; id: string; contentHash: string; at: number }
 
@@ -207,6 +250,16 @@ export const api = {
   /** Draft or sent: gone. A "could not do" result: dismissed. */
   removeComment: (id: string) => call('DELETE', `/api/comments/${id}`),
   sendComments: () => call<{ batch: string; count: number }>('POST', '/api/comments/send'),
+  flow: () => call<FlowView>('GET', '/api/flow'),
+  /** Save the whole flow; 400 `bad_flow` when the server can't read it. */
+  saveFlow: (steps: FlowStep[]) => call<FlowView>('PUT', '/api/flow', { steps }),
+  skills: () => call<{ skills: SkillInfo[] }>('GET', '/api/skills'),
+  flowTemplates: () => call<FlowTemplates>('GET', '/api/flow/templates'),
+  /** Saves `steps` as `name`, replacing a template of that name. */
+  saveFlowTemplate: (name: string, steps: FlowStep[]) =>
+    call<FlowTemplates>('PUT', `/api/flow/templates/${encodeURIComponent(name)}`, { steps }),
+  removeFlowTemplate: (name: string) =>
+    call<FlowTemplates>('DELETE', `/api/flow/templates/${encodeURIComponent(name)}`),
   reportError: (id: string, error: unknown) => call('POST', `/api/objects/${id}/errors`, error),
 }
 

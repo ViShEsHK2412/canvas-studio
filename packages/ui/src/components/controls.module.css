@@ -472,12 +472,17 @@
   }
 
   /* ---------- Segmented ---------- */
+  /* Even at every Windows display scale, like the Switch below. A 2px inset is 2.5 device pixels at 125%,
+     so the selected option sat 3 device px from the top of the track and 2 from the bottom. --b lands on
+     whole device pixels at each scale; the option fills the rest (28 - 2 * --b): 2 + 31 + 2 at 125%,
+     3 + 43 + 3 at 175%. */
   .segmented {
+    --b: 2px;
     min-width: 0;
     display: flex;
-    gap: 2px;
+    gap: var(--b);
     height: var(--size-control-m);
-    padding: 2px;
+    padding: var(--b);
     border-radius: var(--radius-none);
     background: var(--fill-control);
   }
@@ -496,6 +501,16 @@
     white-space: nowrap;
     user-select: none;
     transition: color var(--dur-micro) var(--ease-out);
+  }
+  @media (resolution: 1.25dppx) {
+    .segmented {
+      --b: 1.6px;
+    }
+  }
+  @media (resolution: 1.75dppx) {
+    .segmented {
+      --b: calc(3px / 1.75);
+    }
   }
   .segment input {
     position: absolute;
@@ -731,7 +746,10 @@
 
 /* ---------- Anchor grid (§9.9) ---------- */
 @layer components {
+  /* --b is the outer padding and the selected cell's inset, per display scale like .segmented: 2px is 2.5
+     device pixels at 125%, so a 24px cell (30dp) held a 25dp box that couldn't sit evenly. */
   .anchor {
+    --b: 2px;
     display: inline-grid;
     /* Only as wide as its 3×3 cells: a parent column (LabeledRow) would otherwise stretch the grey
        background across the row and leave the cells in its corner. */
@@ -740,9 +758,19 @@
     width: max-content;
     grid-template-columns: repeat(3, 24px);
     grid-auto-rows: 24px;
-    padding: 2px;
+    padding: var(--b);
     border-radius: var(--radius-none);
     background: var(--fill-control);
+  }
+  @media (resolution: 1.25dppx) {
+    .anchor {
+      --b: 1.6px;
+    }
+  }
+  @media (resolution: 1.75dppx) {
+    .anchor {
+      --b: calc(3px / 1.75);
+    }
   }
   .anchorCell {
     position: relative;
@@ -756,7 +784,7 @@
   .anchorCell::before {
     content: "";
     position: absolute;
-    inset: 2px;
+    inset: var(--b);
     border-radius: var(--radius-none);
   }
   .anchorCell span {

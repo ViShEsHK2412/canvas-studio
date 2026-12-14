@@ -10,6 +10,7 @@ colors:
   grey-50: "#0a0a0a"
   grey-100: "#121212"
   grey-150: "#171717"
+  grey-175: "#1e1e1e"
   grey-200: "#292929"
   grey-250: "#303030"
   grey-300: "#393939"
@@ -43,6 +44,8 @@ colors:
   content-on-accent-muted: "rgb(255 255 255 / 0.85)"
   border: "{colors.grey-250}"
   border-strong: "{colors.grey-400}"
+  well: "{colors.grey-175}"
+  line: "oklch(0.4 0 0)"
   ring: "rgb(255 255 255 / 0.1)"
   focus: "{colors.grey-700}"
   accent: "{colors.blue-500}"
@@ -161,6 +164,10 @@ for (Use); an Avoid line names the mistake and what to use instead.
   - Use: between sections, under a header.
 - **border-strong**: Input outlines and dividers that must stay visible (2:1, pair with a fill).
   - Use: text field outlines, the code box outline.
+- **well**: A sunken area inside a raised card.
+  - Use: the When / Note block of a Skill flow step.
+- **line**: Connector and tree lines (one token, see Depth).
+  - Use: the Skill flow wires, ports and branch bars.
 - **ring**: The 1px edge of raised surfaces, white at 10%.
   - Use: through `shadow-ring` / `shadow-popover`, never as a solid border.
 - **focus**: Keyboard focus outline, 2px (7.6:1 on surface).
@@ -207,6 +214,15 @@ second family. Numbers that change use `font-variant-numeric: tabular-nums` (`.n
 - **text-code**: CSS lines in the popup and code views.
 - **text-tag**: Element tags (`h1.title`), selectors, sizes on the canvas.
 
+**Copy**
+
+- **Panels, popovers and pickers carry no helper copy.** No explanatory sub-line under a panel header,
+  no hint beside a section title, no key-hint footer, no "Saved to…" line, no context line at the top of a
+  picker restating where the choice goes ("After building · at the end"). An empty state is only its action ("Add step").
+  A label stays only when the UI is ambiguous without it.
+  Why: every extra line costs attention, and the structure should explain itself.
+  <!-- 2026-12-14: "remove all the texts that are not needed only keep whats absolutely necessary"; then "remove this text" on the skill picker's context line -->
+
 ## Shape and space
 
 - **radius**: `rounded.none` (0). Nothing in the editor chrome is rounded. Canvas objects keep their own.
@@ -217,9 +233,50 @@ second family. Numbers that change use `font-variant-numeric: tabular-nums` (`.n
 - **size-icon**: 14px lucide icons at lucide's default stroke 2 (1.17px on screen), round caps.
   Icons lucide lacks live in `packages/ui/src/icons.ts`, drawn to the same rules (24 grid, stroke 2):
   `RulerNeedle` is the CssRuleBlock switch that makes numbers draggable.
-- **size-label**: Label column in two-column rows.
+- **size-label**: Label column in two-column rows, for forms whose labels run longer than one word.
+  One-word labels (When, If, Note) never get a column: they sit inline before their text.
+  Why: a fixed column leaves empty space wherever the label is shorter than the column.
+  <!-- 2026-12-14: "this weird gap on left fix it" (the "If" column in the Skill flow) -->
 - **z-raised / z-toolbar / z-menu / z-toast**: The only z-index steps (1, 10, 100, 400). A toast sits over menus and the dialog backdrop on purpose: it reports what just happened. Dialogs and popovers use the browser top layer and need none. Inside a component, prefer `isolation: isolate` over a new number.
 - **size-block**: CssRuleBlock width. **size-block-head**: its blue header height. **size-panel**: files panel default width.
+
+**Measuring and balance**
+
+- **Every UI build is measured with `/alignment` at 2x before it is shown.** Paddings, gaps and margins
+  stay on the 4px scale. The only exception is the 2px icon-side offset.
+  Why: gaps and proportions that are eyeballed come out uneven.
+  <!-- 2026-12-14: "look at the propotions and gaps u havent used /alignment properly anywhere" -->
+- **Every nested control (a pill inside a track, a thumb inside a switch, an option inside a
+  segmented control) picks its inset per Windows display scale, so every length lands on whole device
+  pixels and the leftover splits evenly top and bottom. Never a single px inset for all scales, never a
+  padding nudge on the label.** `Switch`, `Segmented` and the anchor grid in
+  `packages/ui/src/components/controls.module.css`, and the Slider's edit box in `slider.module.css`,
+  are the reference implementations; copy them, don't reinvent:
+  `.segmented { --b: 2px; padding: var(--b); gap: var(--b); height: 28px }`, then
+  `@media (resolution: 1.25dppx) { --b: 1.6px }` (2 + 31 + 2 device px) and
+  `@media (resolution: 1.75dppx) { --b: calc(3px / 1.75) }` (3 + 43 + 3). The option fills the rest of
+  the fixed track height and centres its label with `display: grid; place-items: center`.
+  In Inter Variable that is even at every scale with nothing else. A per-scale label shift
+  (`padding-top: calc(2px / 1.75)` at 175%) is only for a surface rendering a fallback font, such as a
+  canvas object that doesn't load Inter Variable, and only at the scale where the screenshot shows it off.
+  Prove it in pixels at 125% (most Windows laptops) and 175%: screenshot, count the rows of track above
+  and below the pill and of empty pill above and below the letters. They must match. Font-metric maths is
+  not proof, and a 100% screenshot taken on a 125% screen is resampled and can't be measured.
+  Why: an optical issue. The top looked wider than the bottom.
+  What went wrong first: the label was nudged with bottom padding (2px, then 1px), then trimmed with
+  `text-box`. Neither touched the real fault: at 125% the 2px inset is 2.5 device px, so the pill itself
+  sat 3 device px from the top of the track and 2 from the bottom. The per-scale inset fixed it, and the
+  user confirmed it: "finally its correct".
+  <!-- 2026-12-14: "the top feels more wide then bottom this maybe a optical alingment issue fix it"; then "the switcher is still not proportional top and bottom dude its worse improve this"; then "use /emil-ui-polish and /alignment on this fix it optically"; then, pointing at the Switch, "how did u set this up for it to be top and bottom perfectly proportional"; then "apply the same fix to the design system segmented finally its correct" -->
+- **Controls that sit side by side in one row share one height and one surface.** An icon button next
+  to the 28px segmented control is 28×28 with the same `fill-control`.
+  Why: mismatched neighbours make a row look misaligned even when it is centred.
+  <!-- 2026-12-14: "why not same size" (close button beside Edit / Last build) -->
+- **A hierarchy is shown by one device only: indentation or gap size, never both.** When indentation
+  shows nesting, every vertical gap is the same: sibling to sibling, parent to first child, last child
+  to the next item (12px in the Skill flow).
+  Why: mixing both reads as unequal and confusing.
+  <!-- 2026-12-14: "keep one thing if u are deciding branches thorugh gap keep gaps if u are deciding through indentation keep that dont mix both" -->
 
 ## Depth
 
@@ -229,6 +286,11 @@ Separators inside a surface use `border`. No glass, no blur.
 - **shadow-ring**: Edge only (cards on a panel).
 - **shadow-popover**: Menus, tooltips, toasts.
 - **shadow-panel**: The popup and docked panels.
+
+- **Connector and tree lines are hairlines** (1px, 0.5px on 2x screens) in one line token. They run all
+  the way into the element they join, with no stubs, gaps or overshoot.
+  Why: lines that stop short or sit heavy look cheap and unfinished.
+  <!-- 2026-12-14: "the lines look shit and feel so cheap improve their quality" -->
 
 ## Motion
 
@@ -242,7 +304,15 @@ durations are 0.
 ## Components
 
 The system is `packages/ui/src/components` (exported from `@canvas/ui`). Each component has a
-`*.meta.ts` next to it saying when not to use it and its limits. Product code (`apps/canvas`) builds
+`*.meta.ts` next to it saying when not to use it and its limits.
+
+- **Editable text never gets a fill on hover or focus.** This covers inline fields, conditions, notes
+  and code lines. At rest it is `content-secondary`; on hover it goes to `content-primary`; while editing
+  it stays `content-primary` with the caret. Placeholders are `content-tertiary`.
+  Why: a fill turns quiet text into a box and makes the panel busy. Lighter text is enough to say "editable".
+  <!-- 2026-12-14: "instead of highlighting full only make the text lighter and greyed out before" -->
+
+Product code (`apps/canvas`) builds
 from these and the roles above; it does not restyle them.
 
 Picking (Phase 4) is built from three of them, drawn by the canvas in screen space over the object:

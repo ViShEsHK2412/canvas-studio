@@ -1,0 +1,333 @@
+// Skill flows (planning 14): the flow file, the per-turn record and the hooks that hold Claude to it,
+// end to end through the real MCP tools and scripts/flow-hook.mjs.
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { checkFlow, listSkills, parseFrontmatter } from './flow.ts'
+import { startServer } from './server.ts'
+
+let srv: Awaited<ReturnType<typeof startServer>>
+let dir: string
+let skillsDir: string
+let client: Client
+const port = 6200 + Math.floor(Math.random() * 300)
+const base = `http://127.0.0.1:${port}`
+const hookScript = resolve(import.meta.dirname, '../../../scripts/flow-hook.mjs')
+
+// biome-ignore lint/suspicious/noExplicitAny: JSON bodies
+const call = async (name: string, args: Record<string, unknown> = {}): Promise<any> => {
+  const r = await client.callTool({ name, arguments: args })
+  const first = (r.content as { type: string; text: string }[])[0]
+  return {
+    isError: !!r.isError,
+    body: first?.text.startsWith('{') ? JSON.parse(first.text) : first?.text,
+  }
+}
+const hook = (mode: string, input: unknown = {}) =>
+  new Promise<string>((ok) => {
+    const p = spawn(process.execPath, [hookScript, mode], {
+      env: { ...process.env, CANVAS_PORT: String(port) },
+    })
+    let out = ''
+    p.stdout.on('data', (d) => (out += d))
+    p.stdin.end(JSON.stringify(input))
+    p.on('close', () => ok(out))
+  })
+const skill = (name: string, front: string) => {
+  mkdirSync(join(skillsDir, name), { recursive: true })
+  writeFileSync(join(skillsDir, name, 'SKILL.md'), `---\n${front}\n---\n\n# ${name}\n`)
+}
+const writeFlow = (steps: unknown[]) =>
+  writeFileSync(join(dir, '.canvas', 'flow.json'), JSON.stringify({ version: 1, steps }))
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'canvas-flow-'))
+  skillsDir = mkdtempSync(join(tmpdir(), 'canvas-skills-'))
+  skill('emil-typography', 'name: emil-typography\ndescription: Type rules.')
+  skill('emil-color', 'name: emil-color\ndescription: >\n  Color in oklch,\n  contrast by L.')
+  skill('break-ui', "name: break-ui\ndescription: 'Worst-case data.'")
+  skill('verify', 'name: verify\ndescription: Check it running.')
+  skill('emil-product-thinking', 'name: emil-product-thinking\ndisable-model-invocation: true')
+  srv = await startServer({
+    workspaceDir: dir,
+    port,
+    thumbnails: false,
+    skillDirs: [skillsDir],
+    templatesFile: join(dir, 'home', 'flow-templates.json'),
+  })
+  client = new Client({ name: 'test', version: '1.0.0' })
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)))
+})
+afterAll(async () => {
+  await client?.close()
+  await srv?.stop()
+  rmSync(dir, { recursive: true, force: true })
+  rmSync(skillsDir, { recursive: true, force: true })
+})
+beforeEach(async () => {
+  writeFlow([
+    { id: 's1', skill: 'emil-typography', phase: 'build', when: 'the build touches text styles' },
+    { id: 's2', skill: 'emil-color', phase: 'build', when: 'the build sets colors' },
+    { id: 's3', skill: 'break-ui', phase: 'after', note: 'then fix what it reports', next: ['s4'] },
+    { id: 's4', skill: 'verify', phase: 'after' },
+  ])
+  await hook('prompt')
+})
+
+describe('skills on disk', () => {
+  it('reads names, folded descriptions and user-only skills', () => {
+    const list = listSkills([skillsDir])
+    expect(list.map((s) => s.name)).toEqual([
+      'break-ui',
+      'emil-color',
+      'emil-product-thinking',
+      'emil-typography',
+      'verify',
+    ])
+    expect(list.find((s) => s.name === 'emil-color')?.description).toBe(
+      'Color in oklch, contrast by L.',
+    )
+    expect(list.find((s) => s.name === 'break-ui')?.description).toBe('Worst-case data.')
+    expect(list.find((s) => s.name === 'emil-product-thinking')?.userOnly).toBe(true)
+    expect(parseFrontmatter('no frontmatter')).toEqual({})
+  })
+
+  it('names every problem with a flow', () => {
+    const problems = checkFlow(
+      [
+        { id: 'a', skill: 'nope', phase: 'after', next: ['b', 'zz'] },
+        { id: 'b', skill: 'emil-product-thinking', phase: 'after', next: ['a'] },
+      ],
+      listSkills([skillsDir]),
+    )
+    expect(problems.join('\n')).toMatch(/no skill called "nope"/)
+    expect(problems.join('\n')).toMatch(/can only be run by you/)
+    expect(problems.join('\n')).toMatch(/leads to zz/)
+    expect(problems.join('\n')).toMatch(/loops back/)
+  })
+})
+
+describe('a turn that follows the flow', () => {
+  it('get_workspace shows the flow with exact skill names', async () => {
+    const r = await call('get_workspace')
+    expect(r.body.flow.steps[0]).toBe(
+      's1 [while building] emil-typography — when: the build touches text styles',
+    )
+    expect(r.body.flow.steps[2]).toMatch(
+      /break-ui — always — note: then fix what it reports — then: s4/,
+    )
+  })
+
+  it('denies building until the while-building steps are reported', async () => {
+    const out = await hook('pre', { tool_name: 'mcp__canvas__create_objects' })
+    const j = JSON.parse(out)
+    expect(j.hookSpecificOutput.permissionDecision).toBe('deny')
+    expect(j.hookSpecificOutput.permissionDecisionReason).toMatch(
+      /s1 emil-typography.*s2 emil-color/,
+    )
+  })
+
+  it('refuses "ran" for a skill that was never invoked, then accepts it once it was', async () => {
+    const no = await call('report_skill', { step: 's1', status: 'ran', reason: 'checked type' })
+    expect(no.isError).toBe(true)
+    expect(no.body).toMatch(/wasn't invoked this turn/)
+    await hook('skill', { tool_name: 'Skill', tool_input: { skill: 'emil-typography' } })
+    const yes = await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
+    expect(yes.isError).toBe(false)
+    expect(yes.body.left).toEqual(['s2 emil-color', 's3 break-ui'])
+  })
+
+  it('a skipped step needs a reason; then building is allowed', async () => {
+    await hook('skill', { tool_input: { skill: 'emil-typography' } })
+    await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
+    expect(
+      (await call('report_skill', { step: 's2', status: 'skipped', reason: ' ' })).isError,
+    ).toBe(true)
+    await call('report_skill', {
+      step: 's2',
+      status: 'skipped',
+      reason: 'no colors in this change',
+    })
+    expect(await hook('pre')).toBe('')
+  })
+
+  it('stop is free when nothing was built; held once something was, until every step is reported', async () => {
+    expect(await hook('stop', { stop_hook_active: false })).toBe('')
+    await hook('skill', { tool_input: { skill: 'emil-typography' } })
+    await call('report_skill', { step: 's1', status: 'ran', reason: 'ok' })
+    await call('report_skill', { step: 's2', status: 'skipped', reason: 'no colors' })
+    const made = await call('create_objects', {
+      round: { name: 'Cards' },
+      objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
+    })
+    expect(made.isError).toBe(false)
+    const held = JSON.parse(await hook('stop'))
+    expect(held.decision).toBe('block')
+    expect(held.reason).toMatch(/s3 break-ui/)
+    expect(held.reason).not.toMatch(/s4/) // a child waits for its parent
+    await hook('skill', { tool_input: { skill: 'break-ui' } })
+    await call('report_skill', { step: 's3', status: 'ran', reason: 'fixed 2 overflows' })
+    expect(JSON.parse(await hook('stop')).reason).toMatch(/s4 verify/)
+    await hook('skill', { tool_input: { skill: '/verify' } })
+    await call('report_skill', { step: 's4', status: 'ran', reason: 'checked in the app' })
+    expect(await hook('stop')).toBe('')
+  })
+
+  it('a skipped parent drops its children, and the stop hold gives up after a few tries', async () => {
+    await hook('skill', { tool_input: { skill: 'emil-typography' } })
+    await call('report_skill', { step: 's1', status: 'ran', reason: 'ok' })
+    await call('report_skill', { step: 's2', status: 'skipped', reason: 'no colors' })
+    await call('create_objects', {
+      round: { name: 'Cards' },
+      objects: [{ name: 'Card 2', files: { 'index.html': '<h1>Hi</h1>' } }],
+    })
+    const blocks = []
+    for (let i = 0; i < 6; i++) blocks.push(await hook('stop'))
+    expect(blocks.filter(Boolean)).toHaveLength(4)
+    await call('report_skill', { step: 's3', status: 'skipped', reason: 'nothing visual changed' })
+    const r = await call('report_skill', { step: 's3', status: 'skipped', reason: 'again' })
+    expect(r.body.left).toEqual([])
+  })
+
+  it('a user-only skill is reported as user_only, never as ran', async () => {
+    writeFlow([{ id: 'p1', skill: 'emil-product-thinking', phase: 'after' }])
+    expect((await call('get_workspace')).body.flow.problems[0]).toMatch(/can only be run by you/)
+    expect(
+      (await call('report_skill', { step: 'p1', status: 'user_only', reason: 'asked the user' }))
+        .isError,
+    ).toBe(false)
+    writeFlow([{ id: 'b1', skill: 'break-ui', phase: 'after' }])
+    expect(
+      (await call('report_skill', { step: 'b1', status: 'user_only', reason: 'x' })).isError,
+    ).toBe(true)
+  })
+
+  it('no flow file: nothing in get_workspace and the hooks stay out of the way', async () => {
+    rmSync(join(dir, '.canvas', 'flow.json'))
+    expect((await call('get_workspace')).body.flow).toBeUndefined()
+    expect(await hook('pre')).toBe('')
+    expect(await hook('stop')).toBe('')
+  })
+})
+
+describe('the flow in the app', () => {
+  const api = (path: string, init?: RequestInit) =>
+    fetch(`${base}${path}`, init).then(async (r) => ({
+      status: r.status,
+      // biome-ignore lint/suspicious/noExplicitAny: the tests read whatever JSON came back
+      body: (await r.json()) as any,
+    }))
+  const put = (body: unknown) =>
+    api('/api/flow', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+  it('saves the whole flow, and the file reads back the same', async () => {
+    const steps = [
+      { id: 's1', skill: 'emil-color', phase: 'build', when: 'it sets colors' },
+      { id: 's2', skill: 'break-ui', phase: 'after', next: ['s3'] },
+      { id: 's3', skill: 'verify', phase: 'after', note: 'in the app' },
+    ]
+    const saved = await put({ steps })
+    expect(saved.status).toBe(200)
+    expect(saved.body.steps).toEqual(steps)
+    expect((await api('/api/flow')).body.steps).toEqual(steps)
+  })
+
+  it('refuses a flow it cannot read, and keeps the old one', async () => {
+    expect((await put({ steps: [{ id: 's1' }] })).status).toBe(400)
+    expect(
+      (
+        await put({
+          steps: [
+            { id: 'a', skill: 'verify' },
+            { id: 'a', skill: 'verify' },
+          ],
+        })
+      ).status,
+    ).toBe(400)
+    expect((await api('/api/flow')).body.steps).toHaveLength(4)
+  })
+
+  it('remembers what the last build reported, live until the next prompt', async () => {
+    await hook('skill', { tool_input: { skill: 'emil-typography' } })
+    await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
+    await call('report_skill', { step: 's2', status: 'skipped', reason: 'no colors' })
+    await call('create_objects', {
+      round: { name: 'Run record' },
+      objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
+    })
+    await hook('skill', { tool_input: { skill: 'break-ui' } })
+    await call('report_skill', { step: 's3', status: 'ran', reason: 'fixed 2 overflows' })
+    const run = (await api('/api/flow')).body.run
+    expect(run.live).toBe(true)
+    expect(run.reports).toEqual({
+      s1: { status: 'ran', reason: 'scale ok' },
+      s2: { status: 'skipped', reason: 'no colors' },
+      s3: { status: 'ran', reason: 'fixed 2 overflows' },
+    })
+    await hook('prompt')
+    const after = (await api('/api/flow')).body.run
+    expect(after.live).toBe(false)
+    expect(Object.keys(after.reports)).toEqual(['s1', 's2', 's3'])
+  })
+
+  it('a file broken by hand reads as broken, and a save never overwrites it', async () => {
+    const file = join(dir, '.canvas', 'flow.json')
+    writeFileSync(file, '{"steps": [ }')
+    const got = (await api('/api/flow')).body
+    expect(got.broken).toMatch(/JSON/)
+    expect(got.steps).toEqual([])
+    expect((await put({ steps: [{ id: 's1', skill: 'verify' }] })).status).toBe(400)
+    expect(readFileSync(file, 'utf8')).toBe('{"steps": [ }')
+  })
+})
+
+describe('flow templates', () => {
+  const req = (method: string, path: string, body?: unknown) =>
+    fetch(`${base}/api/flow/templates${path}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }).then(async (r) => ({
+      status: r.status,
+      // biome-ignore lint/suspicious/noExplicitAny: the tests read whatever JSON came back
+      body: (await r.json()) as any,
+    }))
+  const steps = [
+    { id: 's1', skill: 'emil-color', phase: 'build' },
+    { id: 's2', skill: 'break-ui', phase: 'after', next: ['s3'] },
+    { id: 's3', skill: 'verify', phase: 'after' },
+  ]
+
+  it('saves, lists by name, replaces the same name in any case, and deletes', async () => {
+    expect((await req('GET', '')).body.templates).toEqual([])
+    expect((await req('PUT', `/${encodeURIComponent('UI build / v2')}`, { steps })).status).toBe(
+      200,
+    )
+    await req('PUT', '/Quick', { steps: steps.slice(0, 1) })
+    const again = await req('PUT', '/quick', { steps: steps.slice(0, 2) })
+    expect(again.body.templates.map((t: { name: string }) => t.name)).toEqual([
+      'quick',
+      'UI build / v2',
+    ])
+    expect(again.body.templates[1].steps).toEqual(steps)
+    expect((await req('DELETE', '/QUICK')).body.templates).toHaveLength(1)
+  })
+
+  it('refuses an empty flow or a long name, and never writes over a broken file', async () => {
+    expect((await req('PUT', '/Empty', { steps: [] })).status).toBe(400)
+    expect((await req('PUT', `/${'x'.repeat(61)}`, { steps })).status).toBe(400)
+    writeFileSync(join(dir, 'home', 'flow-templates.json'), '{ nope')
+    expect((await req('GET', '')).body.broken).toBeTruthy()
+    const r = await req('PUT', '/Again', { steps })
+    expect(r.status).toBe(400)
+    expect(r.body.message).toMatch(/wasn't overwritten/)
+    expect(readFileSync(join(dir, 'home', 'flow-templates.json'), 'utf8')).toBe('{ nope')
+  })
+})

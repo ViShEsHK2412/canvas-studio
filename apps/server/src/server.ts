@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stubTag } from '@canvas/runtime'
@@ -15,6 +16,7 @@ import {
   targetObjects,
   type UploadedCaptures,
 } from './comments.ts'
+import { Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
@@ -38,6 +40,10 @@ export interface ServerOptions {
   thumbnails?: boolean
   /** The hidden page: headless Chrome unless given (the desktop app passes its offscreen window). */
   shooter?: Shooter
+  /** Where skill flows look for skills (planning 14): the user's and this repo's skills by default. */
+  skillDirs?: string[]
+  /** The user's skill-flow templates, shared by every workspace. */
+  templatesFile?: string
 }
 
 /** What the app tells the server about the user's view, for get_workspace (planning/04). */
@@ -76,8 +82,15 @@ export async function startServer({
   log = () => {},
   thumbnails: thumbsEnabled = true,
   shooter,
+  skillDirs = [
+    join(homedir(), '.claude', 'skills'),
+    resolve(import.meta.dirname, '../../../.claude/skills'),
+  ],
+  templatesFile = join(homedir(), '.canvas-studio', 'flow-templates.json'),
 }: ServerOptions) {
   const store = new Store(workspaceDir)
+  const flow = new Flow(workspaceDir, skillDirs)
+  const templates = new Templates(templatesFile)
   for (const w of store.warnings) log(`workspace: ${w}`)
   const objectsDir = store.objectsDir
   const thumbsDir = join(store.canvasDir, 'thumbs')
@@ -281,6 +294,7 @@ export async function startServer({
     for (const c of clients) if (c.readyState === c.OPEN) c.send(text)
   }
   comments.on('change', (list) => broadcast({ type: 'comments', comments: list }))
+  flow.onChange = () => broadcast({ type: 'flow' })
   store.on('change', (e) => {
     broadcast({ type: 'store', event: e })
     if (!thumbsEnabled) return
@@ -299,6 +313,7 @@ export async function startServer({
     appOpen: () => !!appWindow,
     port,
     log,
+    flow,
   })
 
   // --- vite (dev) ----------------------------------------------------------------------------
@@ -374,6 +389,8 @@ export async function startServer({
           const b = comments.undelivered()
           if (!b.length) return false
           comments.markDelivered(b)
+          // A woken Claude starts a new turn: the skill flow is checked afresh.
+          flow.newTurn()
           json(res, 200, { text: wakeText(b) })
           return true
         }
@@ -399,6 +416,44 @@ export async function startServer({
           res.on('close', finish)
         })
         return
+      }
+    }
+    if (parts[1] === 'skills' && m === 'GET') return json(res, 200, { skills: flow.skills() })
+    if (parts[1] === 'flow') {
+      // scripts/flow-hook.mjs (planning 14): turn = a prompt was typed; invoked = the Skill tool ran;
+      // hold = should the hook stop Claude (build: before a build tool; after: before it stops).
+      if (!parts[2] && m === 'GET') return json(res, 200, { ...flow.load(), run: flow.run() })
+      if (!parts[2] && m === 'PUT') {
+        try {
+          return json(res, 200, { ...flow.save(await readBody(req)), run: flow.run() })
+        } catch (e) {
+          return json(res, 400, { error: 'bad_flow', message: (e as Error).message })
+        }
+      }
+      if (parts[2] === 'templates') {
+        if (!parts[3] && m === 'GET') return json(res, 200, templates.load())
+        const name = parts[3] ? decodeURIComponent(parts[3]) : ''
+        try {
+          if (name && m === 'PUT')
+            return json(res, 200, { templates: templates.save(name, await readBody(req)) })
+          if (name && m === 'DELETE') return json(res, 200, { templates: templates.remove(name) })
+        } catch (e) {
+          return json(res, 400, { error: 'bad_template', message: (e as Error).message })
+        }
+      }
+      if (parts[2] === 'turn' && m === 'POST') {
+        flow.newTurn()
+        return json(res, 200, { ok: true })
+      }
+      if (parts[2] === 'invoked' && m === 'POST') {
+        const b = await readBody(req)
+        if (typeof b.skill === 'string' && b.skill) flow.invoked(b.skill)
+        return json(res, 200, { ok: true })
+      }
+      if (parts[2] === 'hold' && m === 'GET') {
+        const phase = url.searchParams.get('phase') === 'build' ? 'build' : 'after'
+        const reason = flow.hold(phase)
+        return json(res, 200, reason ? { reason } : {})
       }
     }
     if (parts[1] === 'camera' && m === 'POST') {

@@ -1,0 +1,310 @@
+// The skill flow as a tree (planning 14). The file keeps a flat list; a step listed in another's `next`
+// is a branch under it, every other step is a root of its phase. Every edit returns a new list, in an
+// order the file can keep: a step always comes after its parent.
+
+import type { FlowRun, FlowStep } from '../state/api.ts'
+
+export type Phase = FlowStep['phase']
+export const PHASES: { id: Phase; name: string }[] = [
+  { id: 'build', name: 'While building' },
+  { id: 'after', name: 'After building' },
+]
+
+export function parents(steps: readonly FlowStep[]): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const s of steps) for (const n of s.next ?? []) out.set(n, s.id)
+  return out
+}
+
+export function roots(steps: readonly FlowStep[], phase: Phase): FlowStep[] {
+  const p = parents(steps)
+  return steps.filter((s) => s.phase === phase && !p.has(s.id))
+}
+
+export function kids(steps: readonly FlowStep[], id: string): FlowStep[] {
+  const byId = new Map(steps.map((s) => [s.id, s]))
+  const step = byId.get(id)
+  return (step?.next ?? []).flatMap((n) => byId.get(n) ?? [])
+}
+
+/** The step and everything under it. */
+export function subtree(steps: readonly FlowStep[], id: string): Set<string> {
+  const out = new Set<string>()
+  const walk = (i: string) => {
+    if (out.has(i)) return // a loop in a hand-edited file
+    out.add(i)
+    for (const k of kids(steps, i)) walk(k.id)
+  }
+  walk(id)
+  return out
+}
+
+export function newId(steps: readonly FlowStep[]): string {
+  const max = steps.reduce((m, s) => Math.max(m, Number(/^s(\d+)$/.exec(s.id)?.[1] ?? 0)), 0)
+  return `s${max + 1}`
+}
+
+/** A new step at the end of a phase. */
+export function addRoot(steps: readonly FlowStep[], skill: string, phase: Phase) {
+  const step: FlowStep = { id: newId(steps), skill, phase }
+  return { steps: [...steps, step], step }
+}
+
+/** A new top-level step placed before `before` (and anything beside it); null = at the end. */
+export function insertRoot(
+  steps: readonly FlowStep[],
+  skill: string,
+  phase: Phase,
+  before: string | null,
+) {
+  const step: FlowStep = { id: newId(steps), skill, phase }
+  const at = before ? steps.findIndex((s) => s.id === before) : -1
+  if (at < 0) return { steps: [...steps, step], step }
+  const next = [...steps]
+  next.splice(at, 0, step)
+  return { steps: next, step }
+}
+
+/** A new branch under `parent`: it runs only when the parent ran. */
+export function addChild(steps: readonly FlowStep[], parent: string, skill: string) {
+  const p = steps.find((s) => s.id === parent)
+  if (!p) return { steps: [...steps], step: null }
+  const step: FlowStep = { id: newId(steps), skill, phase: p.phase }
+  const next = steps.map((s) =>
+    s.id === parent ? { ...s, next: [...(s.next ?? []), step.id] } : s,
+  )
+  const at = Math.max(...[...subtree(steps, parent)].map((i) => next.findIndex((s) => s.id === i)))
+  next.splice(at + 1, 0, step)
+  return { steps: next, step }
+}
+
+/** A phase's top-level steps in rows: a step and those beside it share a row, side by side. */
+export function rows(steps: readonly FlowStep[], phase: Phase): FlowStep[][] {
+  const list = roots(steps, phase)
+  const ids = new Set(list.map((s) => s.id))
+  const out: FlowStep[][] = []
+  const row = new Map<string, FlowStep[]>()
+  for (const s of list) {
+    const lead = s.beside && ids.has(s.beside) && s.beside !== s.id ? s.beside : null
+    const r = lead ? row.get(lead) : undefined
+    if (r) r.push(s)
+    else {
+      const fresh = [s]
+      row.set(s.id, fresh)
+      out.push(fresh)
+    }
+  }
+  return out
+}
+
+/** A new step at the same level as `id`: another branch of its parent, or beside it at the top. */
+export function addBeside(steps: readonly FlowStep[], id: string, skill: string) {
+  const at = steps.find((s) => s.id === id)
+  if (!at) return { steps: [...steps], step: null }
+  const parent = parents(steps).get(id)
+  const step: FlowStep = { id: newId(steps), skill, phase: at.phase }
+  let next: FlowStep[]
+  let after: string[]
+  if (parent) {
+    next = steps.map((s) => {
+      if (s.id !== parent) return s
+      const n = [...(s.next ?? [])]
+      n.splice(n.indexOf(id) + 1, 0, step.id)
+      return { ...s, next: n }
+    })
+    after = [...subtree(steps, id)]
+  } else {
+    const lead = rows(steps, at.phase).find((r) => r.some((s) => s.id === id))?.[0] ?? at
+    step.beside = lead.id
+    next = [...steps]
+    after = rows(steps, at.phase)
+      .find((r) => r[0] === lead)
+      ?.flatMap((s) => [...subtree(steps, s.id)]) ?? [id]
+  }
+  const pos = Math.max(...after.map((i) => next.findIndex((s) => s.id === i)))
+  next.splice(pos + 1, 0, step)
+  return { steps: next, step }
+}
+
+/** Removes a step with everything under it; returns how many went. */
+export function remove(steps: readonly FlowStep[], id: string) {
+  const gone = subtree(steps, id)
+  // Steps beside a removed one stay a row: the first of them leads it now.
+  const heir = steps.find((s) => s.beside === id && !gone.has(s.id))?.id
+  const next = steps
+    .filter((s) => !gone.has(s.id))
+    .map((s) => {
+      if (s.beside === id) {
+        const { beside: _b, ...rest } = s
+        s = s.id === heir || !heir ? rest : { ...rest, beside: heir }
+      }
+      if (!s.next?.some((n) => gone.has(n))) return s
+      const left = s.next.filter((n) => !gone.has(n))
+      const { next: _drop, ...rest } = s
+      return left.length ? { ...rest, next: left } : rest
+    })
+  return { steps: next, removed: gone.size }
+}
+
+/** Sets `when` or `note`; empty text removes the field. */
+export function setText(
+  steps: readonly FlowStep[],
+  id: string,
+  field: 'when' | 'note',
+  text: string,
+) {
+  const v = text.replace(/\s+/g, ' ').trim()
+  return steps.map((s) => {
+    if (s.id !== id) return s
+    const { [field]: _old, ...rest } = s
+    return v ? { ...rest, [field]: v } : rest
+  })
+}
+
+export type Status = 'ran' | 'skipped' | 'user_only' | 'waiting' | 'unreached' | 'none' | 'missing'
+
+/** What the last build did with a step, and the one line that says why. */
+export function status(
+  steps: readonly FlowStep[],
+  run: FlowRun | null,
+  id: string,
+): { status: Status; reason: string } {
+  const parent = parents(steps).get(id)
+  if (parent && run) {
+    const p = status(steps, run, parent)
+    if (p.status !== 'ran' && p.status !== 'waiting')
+      return { status: 'unreached', reason: 'Its parent step did not run' }
+  }
+  const r = run?.reports[id]
+  if (r) return r
+  if (run?.live) return { status: 'waiting', reason: 'Not reported yet in this build' }
+  return { status: 'none', reason: run ? 'Added after the last build' : 'Nothing built yet' }
+}
+
+export const STATUS_LABEL: Record<Status, string> = {
+  ran: 'Ran',
+  skipped: 'Skipped',
+  user_only: 'Only you',
+  waiting: 'Waiting',
+  unreached: 'Not reached',
+  none: 'Not run yet',
+  missing: 'Not found',
+}
+
+/** status(), plus what the skills folders say: a skill that isn't there, or one only the user runs. */
+export function stepStatus(
+  steps: readonly FlowStep[],
+  run: FlowRun | null,
+  skills: ReadonlyMap<string, { userOnly: boolean }>,
+  step: FlowStep,
+): { status: Status; reason: string } {
+  const info = skills.get(step.skill)
+  if (skills.size && !info)
+    return { status: 'missing', reason: `No skill called ${step.skill} in your skills folders` }
+  const st = status(steps, run, step.id)
+  if (info?.userOnly && st.status === 'none')
+    return { status: 'user_only', reason: `Claude reminds you to run /${step.skill}` }
+  return st
+}
+
+/** The problems a card already shows (unknown or user-only skill) don't repeat above the flow. */
+export const onCard = (problem: string) =>
+  /^Step \S+: (no skill called|.+ can only be run by you)/.test(problem)
+
+/** "4 min ago", from the run's time. */
+export function ago(at: string, now: number): string {
+  const s = Math.max(0, Math.round((now - Date.parse(at)) / 1000))
+  if (s < 60) return 'just now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min ago`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h} h ago`
+  return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+/** A copied block: a step with everything under it, in file order (the step first). */
+export function copyOf(steps: readonly FlowStep[], id: string): FlowStep[] {
+  const ids = subtree(steps, id)
+  const list = steps.filter((s) => ids.has(s.id))
+  const head = list.find((s) => s.id === id)
+  if (!head) return []
+  const { beside: _b, ...top } = head
+  return [top, ...list.filter((s) => s.id !== id)]
+}
+
+/**
+ * Pastes a copied block onto `made`, a step just added where the paste goes (with the block's first
+ * skill): it takes the block's text, and the rest of the block comes in under it with new ids, in the
+ * phase it lands in.
+ */
+export function graft(
+  out: { steps: FlowStep[]; step: FlowStep | null },
+  block: readonly FlowStep[],
+): { steps: FlowStep[]; step: FlowStep | null } {
+  const head = block[0]
+  const made = out.step
+  if (!head || !made) return out
+  const ids = new Map<string, string>([[head.id, made.id]])
+  let n = Number(/^s(\d+)$/.exec(newId(out.steps))?.[1] ?? 1)
+  for (const s of block.slice(1)) ids.set(s.id, `s${n++}`)
+  const remap = (s: FlowStep): FlowStep => {
+    const { next, when, note, ...rest } = s
+    const kept = (next ?? []).flatMap((x) => ids.get(x) ?? [])
+    return {
+      ...rest,
+      id: ids.get(s.id) as string,
+      phase: made.phase,
+      ...(when ? { when } : {}),
+      ...(note ? { note } : {}),
+      ...(kept.length ? { next: kept } : {}),
+    }
+  }
+  const top = { ...remap(head), ...(made.beside ? { beside: made.beside } : {}) }
+  const rest = block.slice(1).map(remap)
+  const at = out.steps.findIndex((s) => s.id === made.id)
+  const steps = [...out.steps]
+  steps.splice(at, 1, top, ...rest)
+  return { steps, step: top }
+}
+
+/** The blocks of a selection, in file order: a selected step inside another selected block goes with it. */
+export function blocksOf(steps: readonly FlowStep[], ids: ReadonlySet<string>): FlowStep[][] {
+  const up = parents(steps)
+  const covered = (id: string) => {
+    for (let p = up.get(id), n = 0; p && n < steps.length; p = up.get(p), n++)
+      if (ids.has(p)) return true
+    return false
+  }
+  return steps.filter((s) => ids.has(s.id) && !covered(s.id)).map((s) => copyOf(steps, s.id))
+}
+
+/** Removes several steps (each with everything under it); returns how many went. */
+export function removeAll(steps: readonly FlowStep[], ids: Iterable<string>) {
+  let out = [...steps]
+  let removed = 0
+  for (const id of ids) {
+    if (!out.some((s) => s.id === id)) continue // already gone under another
+    const r = remove(out, id)
+    out = r.steps
+    removed += r.removed
+  }
+  return { steps: out, removed }
+}
+
+/** A template's steps added after the flow's own, each phase at its end, with fresh ids. */
+export function append(steps: readonly FlowStep[], more: readonly FlowStep[]): FlowStep[] {
+  let n = Number(/^s(\d+)$/.exec(newId(steps))?.[1] ?? 1)
+  const ids = new Map(more.map((s) => [s.id, `s${n++}`]))
+  const added = more.map((s) => {
+    const { next, beside, ...rest } = s
+    const kept = (next ?? []).flatMap((x) => ids.get(x) ?? [])
+    const by = beside && ids.get(beside)
+    return {
+      ...rest,
+      id: ids.get(s.id) as string,
+      ...(kept.length ? { next: kept } : {}),
+      ...(by ? { beside: by } : {}),
+    }
+  })
+  return [...steps, ...added]
+}
