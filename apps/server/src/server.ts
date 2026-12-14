@@ -12,6 +12,7 @@ import {
   type Comment,
   Comments,
   checkCaptures,
+  checkJpeg,
   checkTarget,
   targetObjects,
   type UploadedCaptures,
@@ -363,11 +364,26 @@ export async function startServer({
       }
       const id = parts[2]
       if (id && parts[3] === 'capture' && m === 'GET') {
-        const p = comments.capturePath(comments.get(id), Number(url.searchParams.get('i')) || 0)
+        const c = comments.get(id)
+        // By file (attached screenshots: their index moves as others are added) or by index.
+        const file = url.searchParams.get('file')
+        const i = file
+          ? (c.captures ?? []).findIndex((x) => x.file === file)
+          : Number(url.searchParams.get('i')) || 0
+        const p = i < 0 ? null : comments.capturePath(c, i)
         if (!p) return json(res, 404, { error: 'no_capture' })
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' })
         return void res.end(await readFile(p))
       }
+      if (id && parts[3] === 'attach' && m === 'POST') {
+        const jpeg = checkJpeg(await readBody(req))
+        if (!jpeg) return json(res, 400, { error: 'invalid', message: 'Send a JPEG under 3 MB' })
+        return json(res, 200, { comment: comments.attach(id, jpeg) })
+      }
+      if (id && parts[3] === 'attach' && m === 'DELETE')
+        return json(res, 200, {
+          comment: comments.detach(id, url.searchParams.get('file') ?? ''),
+        })
       if (id && !parts[3] && m === 'PATCH')
         return json(res, 200, { comment: comments.edit(id, (await readBody(req)).text) })
       if (id && !parts[3] && m === 'DELETE') {

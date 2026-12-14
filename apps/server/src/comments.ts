@@ -28,9 +28,10 @@ export type CommentStatus = 'draft' | 'sent' | 'working' | 'done'
 
 /**
  * crop = the target alone with a margin; context = its whole object (or group) with the target
- * marked; detail = a sharper re-render of a tiny element (docs/planning/12-comment-captures.md).
+ * marked; detail = a sharper re-render of a tiny element (docs/planning/12-comment-captures.md);
+ * attached = a screenshot the user added themselves (any moment: mid-drag, hover, another window).
  */
-export type CaptureRole = 'crop' | 'context' | 'detail'
+export type CaptureRole = 'crop' | 'context' | 'detail' | 'attached'
 
 export interface CommentCapture {
   /** File name under .canvas/comments/. */
@@ -47,7 +48,7 @@ export interface CommentCapture {
 /** Pictures the app took, checked (data from a browser: trust nothing). */
 export interface UploadedCaptures {
   images: {
-    role: 'crop' | 'context'
+    role: 'crop' | 'context' | 'attached'
     data: Buffer
     width: number
     height: number
@@ -91,34 +92,47 @@ const MAX_TEXT = 4000
 const MAX_COMMENTS = 500
 const MAX_UPLOADS = 6
 const MAX_UPLOAD_BYTES = 3 * 1024 * 1024
-/** Order Claude sees a comment's pictures in: the target first, then where it sits. */
-const ROLE_RANK: Record<CaptureRole, number> = { crop: 0, context: 1, detail: 2 }
-const GROUP_RANK: Record<CaptureRole, number> = { context: 0, crop: 1, detail: 2 }
+/** Screenshots the user can attach to one comment. */
+export const MAX_ATTACHED = 4
+/** Order Claude sees a comment's pictures in: the user's own screenshots, the target, where it sits. */
+const ROLE_RANK: Record<CaptureRole, number> = { attached: -1, crop: 0, context: 1, detail: 2 }
+const GROUP_RANK: Record<CaptureRole, number> = { attached: -1, context: 0, crop: 1, detail: 2 }
+
+/** A JPEG from the browser, checked: right magic bytes, not too big, sane size. Null when bad. */
+export function checkJpeg(x: unknown) {
+  const i = (x ?? {}) as Record<string, unknown>
+  if (typeof i.data !== 'string') return null
+  const data = Buffer.from(i.data, 'base64')
+  // JPEG only: starts FF D8 FF.
+  if (data.length < 4 || data.length > MAX_UPLOAD_BYTES) return null
+  if (data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) return null
+  const dim = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.min(8000, Math.round(v))) : 1
+  return { data, width: dim(i.width), height: dim(i.height) }
+}
 
 /** Checks the pictures the app uploaded with a new comment. Bad entries are dropped, not fatal. */
 export function checkCaptures(b: unknown, objects: string[]): UploadedCaptures {
   const o = (b ?? {}) as Record<string, unknown>
-  const roles = ['crop', 'context'] as const
-  const isRole = (v: unknown): v is 'crop' | 'context' => roles.includes(v as 'crop')
+  const roles = ['crop', 'context', 'attached'] as const
+  const isRole = (v: unknown): v is (typeof roles)[number] => roles.includes(v as 'crop')
   const images: UploadedCaptures['images'] = []
-  for (const x of (Array.isArray(o.images) ? o.images : []).slice(0, MAX_UPLOADS)) {
+  let attached = 0
+  for (const x of (Array.isArray(o.images) ? o.images : []).slice(0, MAX_UPLOADS + MAX_ATTACHED)) {
     const i = (x ?? {}) as Record<string, unknown>
-    if (!isRole(i.role) || typeof i.data !== 'string') continue
-    const data = Buffer.from(i.data, 'base64')
-    // JPEG only: starts FF D8 FF.
-    if (data.length < 4 || data.length > MAX_UPLOAD_BYTES) continue
-    if (data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) continue
-    const dim = (v: unknown) =>
-      typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.min(8000, Math.round(v))) : 1
+    if (!isRole(i.role)) continue
+    if (i.role === 'attached' && ++attached > MAX_ATTACHED) continue
+    const jpeg = checkJpeg(i)
+    if (!jpeg) continue
     images.push({
       role: i.role,
-      data,
-      width: dim(i.width),
-      height: dim(i.height),
+      ...jpeg,
       ...(typeof i.object === 'string' && objects.includes(i.object) ? { object: i.object } : {}),
     })
   }
-  const missing = (Array.isArray(o.missing) ? o.missing : []).filter(isRole)
+  const missing = (Array.isArray(o.missing) ? o.missing : []).filter(
+    (r): r is 'crop' | 'context' => r === 'crop' || r === 'context',
+  )
   return { images, missing: [...new Set(missing)], detail: o.detail === true }
 }
 
@@ -299,6 +313,34 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
     const rank = c.target.kind === 'objects' ? GROUP_RANK : ROLE_RANK
     c.captures = [...list, { file, ...cap }].sort((a, b) => rank[a.role] - rank[b.role])
     this.save()
+  }
+
+  /** A screenshot the user attaches to a comment that is not sent yet. */
+  attach(id: string, jpeg: { data: Buffer; width: number; height: number }) {
+    const c = this.get(id)
+    if (c.status !== 'draft')
+      throw new StoreError('conflict', 'Only a comment that is not sent can change')
+    if ((c.captures ?? []).filter((x) => x.role === 'attached').length >= MAX_ATTACHED)
+      throw new StoreError('invalid', `A comment holds at most ${MAX_ATTACHED} screenshots`)
+    this.addCapture(
+      id,
+      { role: 'attached', live: true, width: jpeg.width, height: jpeg.height },
+      jpeg.data,
+    )
+    return this.get(id)
+  }
+
+  /** Takes off a screenshot the user attached (by its file), while the comment is not sent. */
+  detach(id: string, file: string) {
+    const c = this.get(id)
+    if (c.status !== 'draft')
+      throw new StoreError('conflict', 'Only a comment that is not sent can change')
+    const cap = c.captures?.find((x) => x.file === file && x.role === 'attached')
+    if (!cap) throw new StoreError('not_found', `No screenshot ${file} on ${id}`)
+    rmSync(join(this.dir, cap.file), { force: true })
+    c.captures = (c.captures ?? []).filter((x) => x !== cap)
+    this.save()
+    return c
   }
 
   /** Picture `i` of a comment on disk, or null. */

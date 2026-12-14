@@ -56,7 +56,8 @@ export type StoreEvent =
 /** Live pictures the app cropped out of a window grab (apps/canvas/src/comments/capture.ts). */
 export interface CommentCaptures {
   images: {
-    role: 'crop' | 'context'
+    /** attached: a screenshot the user added (paste, drop or pick). */
+    role: 'crop' | 'context' | 'attached'
     data: string
     width: number
     height: number
@@ -91,6 +92,8 @@ export interface Comment {
   note?: string
   couldNotDo?: boolean
   dismissed?: boolean
+  /** Its pictures, in the order Claude sees them; `attached` ones the user added. */
+  captures?: { file: string; role: 'crop' | 'context' | 'detail' | 'attached' }[]
 }
 
 /** Skill flows (planning 14). Mirrors apps/server/src/flow.ts. */
@@ -257,6 +260,16 @@ export const api = {
   editComment: (id: string, text: string) => call('PATCH', `/api/comments/${id}`, { text }),
   /** Draft or sent: gone. A "could not do" result: dismissed. */
   removeComment: (id: string) => call('DELETE', `/api/comments/${id}`),
+  /** Add a screenshot (JPEG, base64) to a draft; 409 once it is sent. */
+  attachShot: (id: string, shot: { data: string; width: number; height: number }) =>
+    call<{ comment: Comment }>('POST', `/api/comments/${id}/attach`, shot),
+  detachShot: (id: string, file: string) =>
+    call<{ comment: Comment }>(
+      'DELETE',
+      `/api/comments/${id}/attach?file=${encodeURIComponent(file)}`,
+    ),
+  shotUrl: (id: string, file: string) =>
+    `/api/comments/${id}/capture?file=${encodeURIComponent(file)}`,
   sendComments: () => call<{ batch: string; count: number }>('POST', '/api/comments/send'),
   flow: () => call<FlowView>('GET', '/api/flow'),
   /** Save the whole flow; 400 `bad_flow` when the server can't read it. */

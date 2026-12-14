@@ -196,4 +196,57 @@ describe('comment captures', () => {
     expect(parts[2]?.text).toMatch(/^after/)
     expect(shots.some((x) => x.clip.x === 16 && x.clip.y === 6 && x.clip.width === 128)).toBe(true)
   })
+
+  it('attached screenshots come first, stay while drafting, and are capped', async () => {
+    const c = await api('/api/comments', 'POST', {
+      target: element,
+      text: 'Goes white while dragging',
+      images: [
+        { role: 'crop', data: jpeg(1).toString('base64'), width: 128, height: 80 },
+        { role: 'context', data: jpeg(2).toString('base64'), width: 500, height: 400 },
+        { role: 'attached', data: jpeg(7).toString('base64'), width: 1600, height: 900 },
+      ],
+      missing: [],
+    })
+    await settle()
+    let caps = srv.comments.get(c.id).captures ?? []
+    expect(caps.map((x) => x.role)).toEqual(['attached', 'crop', 'context'])
+
+    // Added and taken off while the comment is a draft; fetched by file.
+    const a = await api(`/api/comments/${c.id}/attach`, 'POST', {
+      data: jpeg(8).toString('base64'),
+      width: 400,
+      height: 300,
+    })
+    expect(a.status).toBe(200)
+    caps = srv.comments.get(c.id).captures ?? []
+    const added = caps.filter((x) => x.role === 'attached')
+    expect(added).toHaveLength(2)
+    const pic = await fetch(`${base}/api/comments/${c.id}/capture?file=${added[1]?.file}`)
+    expect([...new Uint8Array(await pic.arrayBuffer())]).toEqual([...jpeg(8)])
+    const bad = await api(`/api/comments/${c.id}/attach`, 'POST', { data: 'aGVsbG8=' })
+    expect(bad.status).toBe(400)
+    await api(`/api/comments/${c.id}/attach?file=${added[0]?.file}`, 'DELETE')
+    expect(srv.comments.get(c.id).captures?.filter((x) => x.role === 'attached')).toHaveLength(1)
+    for (let i = 0; i < 3; i++)
+      await api(`/api/comments/${c.id}/attach`, 'POST', { data: jpeg(i).toString('base64') })
+    const over = await api(`/api/comments/${c.id}/attach`, 'POST', {
+      data: jpeg(5).toString('base64'),
+    })
+    expect(over.status).toBe(400)
+
+    // Claude reads the user's screenshots first; before/after still compares the canvas's own picture.
+    await api('/api/comments/send', 'POST')
+    const r = await client.callTool({ name: 'get_comments', arguments: {} })
+    const meta =
+      (r.content as { text?: string }[]).find((x) => x.text?.startsWith(`${c.id} pictures`))
+        ?.text ?? ''
+    expect(meta.indexOf('screenshot the user attached')).toBeLessThan(meta.indexOf('margin'))
+    const cmp = await client.callTool({ name: 'capture', arguments: { comment: c.id } })
+    expect((cmp.content as { text?: string }[])[0]?.text).toContain('the element alone')
+    const sent = await api(`/api/comments/${c.id}/attach`, 'POST', {
+      data: jpeg(6).toString('base64'),
+    })
+    expect(sent.status).toBe(409)
+  })
 })

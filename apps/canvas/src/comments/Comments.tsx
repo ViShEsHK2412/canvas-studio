@@ -4,14 +4,23 @@
 // Element targets reuse the CSS block's picker (packages/runtime/src/inspect.js) inside the object.
 
 import type { FromObject } from '@canvas/runtime'
-import { Button, IconButton, Kbd } from '@canvas/ui'
-import { ChevronDown, ChevronUp, X } from 'lucide-react'
+import { Button, IconButton } from '@canvas/ui'
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Image,
+  ImagePlus,
+  X,
+} from 'lucide-react'
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { CanvasEngine } from '../canvas/engine.ts'
 import { blockRules } from '../code/cssMap.ts'
 import { api, type Comment, type CommentCaptures, type CommentTarget } from '../state/api.ts'
 import { planCaptures, type Rect, renderShots } from './capture.ts'
 import s from './comments.module.css'
+import { imageFiles, MAX_SHOTS, releaseShot, type Shot, toShot } from './shots.ts'
 
 type Box = { x: number; y: number; width: number; height: number }
 type At =
@@ -39,6 +48,10 @@ interface Draft {
   text: string
   /** The last save failed: the text stays and this says why. */
   error?: string
+  /** Screenshots the user attached (paste anywhere, drop or pick). */
+  shots?: Shot[]
+  /** The last attach or remove failed. */
+  shotError?: string
 }
 
 const OUTSET = { element: 1, object: 1, objects: 6 } as const
@@ -52,6 +65,20 @@ const targetIds = (t: CommentTarget) => (t.kind === 'objects' ? t.objects : [t.o
 const CAPTURE_WAIT_MS = 2000
 /** A browser tab has no window to grab: ask first, so its overlays never blink for nothing. */
 let hasWindow = false
+const FULL = `A comment holds ${MAX_SHOTS} screenshots. Remove one to add another.`
+const plural = new Intl.PluralRules('en')
+const shotCount = (n: number) => `${n} ${plural.select(n) === 'one' ? 'screenshot' : 'screenshots'}`
+const attachedOf = (c: Comment) => (c.captures ?? []).filter((x) => x.role === 'attached')
+/** A saved draft's screenshots, shown from the server. */
+const savedShots = (c: Comment): Shot[] =>
+  attachedOf(c).map((x, i) => ({
+    key: x.file,
+    url: api.shotUrl(c.id, x.file),
+    name: `Screenshot ${i + 1}`,
+    width: 0,
+    height: 0,
+    file: x.file,
+  }))
 const twoFrames = () =>
   new Promise<void>((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok())))
 
@@ -75,6 +102,20 @@ export function Comments({
   const [minimized, setMinimized] = useState(() => localStorage.getItem(MIN_KEY) === '1')
   const [sendError, setSendError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  /** The screenshot the pager shows. */
+  const [shotAt, setShotAt] = useState(0)
+  /** The picture being cross-faded from (a mouse step or remove); null = instant. */
+  const [fadeFrom, setFadeFrom] = useState<string | null>(null)
+  const [said, setSaid] = useState('')
+  const [dragging, setDragging] = useState(false)
+  const dragDepth = useRef(0)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const addRef = useRef<HTMLButtonElement>(null)
+  const rmRef = useRef<HTMLButtonElement>(null)
+  /** Kept on screen while the picture area closes after the last remove. */
+  const lastShot = useRef<Shot | null>(null)
+  /** Removed screenshots' object URLs: freed when the composer closes, after the close animation. */
+  const removed = useRef<Shot[]>([])
   const live = useRef({
     picking: null as string | null,
     pendingPick: null as { x: number; y: number } | null,
@@ -245,6 +286,9 @@ export function Comments({
     (d: Draft) => {
       setHover(null)
       setDraft(d)
+      setShotAt(0)
+      setFadeFrom(null)
+      lastShot.current = null
       // A new comment: picture what the user is looking at now. Editing keeps the first pictures.
       live.current.capture = d.id
         ? null
@@ -254,6 +298,8 @@ export function Comments({
   )
 
   const close = useCallback(() => {
+    for (const sh of [...(live.current.draft?.shots ?? []), ...removed.current]) releaseShot(sh)
+    removed.current = []
     setDraft(null)
     setHover(null)
     live.current.capture = null
@@ -298,7 +344,22 @@ export function Comments({
                 new Promise<null>((ok) => setTimeout(() => ok(null), CAPTURE_WAIT_MS)),
               ])
             : null
-          await api.addComment(d.target, d.text, captures)
+          const attached = (d.shots ?? []).flatMap((sh) =>
+            sh.data
+              ? [{ role: 'attached' as const, data: sh.data, width: sh.width, height: sh.height }]
+              : [],
+          )
+          await api.addComment(
+            d.target,
+            d.text,
+            attached.length
+              ? {
+                  images: [...(captures?.images ?? []), ...attached],
+                  missing: captures ? captures.missing : ['crop', 'context'],
+                  detail: captures?.detail ?? false,
+                }
+              : captures,
+          )
         }
       } catch (e) {
         // Keep what was typed; Enter tries again.
@@ -336,6 +397,126 @@ export function Comments({
     },
     [notify],
   )
+
+  /** Updates the open draft if it is still the one `d` was. */
+  const patchDraft = useCallback((d: Draft, patch: (cur: Draft) => Draft) => {
+    setDraft((cur) => (cur && cur.target === d.target && cur.id === d.id ? patch(cur) : cur))
+  }, [])
+  const shotError = useCallback(
+    (d: Draft, error?: string) =>
+      patchDraft(d, ({ shotError: _gone, ...rest }) =>
+        error ? { ...rest, shotError: error } : rest,
+      ),
+    [patchDraft],
+  )
+  const say = useCallback((t: string) => {
+    setSaid('')
+    requestAnimationFrame(() => setSaid(t))
+  }, [])
+
+  /** Paste (anywhere while a comment is open), drop or pick: up to MAX_SHOTS per comment. */
+  const attach = useCallback(
+    async (files: File[]) => {
+      const d = live.current.draft
+      if (!d) return
+      const imgs = imageFiles(files)
+      if (!imgs.length) return shotError(d, "That isn't an image. Paste or drop a PNG or JPEG.")
+      const shots = [...(d.shots ?? [])]
+      if (shots.length >= MAX_SHOTS) return shotError(d, FULL)
+      let error: string | undefined
+      let added = 0
+      for (const f of imgs) {
+        if (shots.length >= MAX_SHOTS) {
+          error = FULL
+          break
+        }
+        const sh = await toShot(f)
+        if (!sh) {
+          error = `Couldn't read ${f.name || 'that image'}. Try a PNG or JPEG.`
+          continue
+        }
+        if (d.id && sh.data) {
+          // A saved draft: the server keeps it now.
+          try {
+            const r = await api.attachShot(d.id, {
+              data: sh.data,
+              width: sh.width,
+              height: sh.height,
+            })
+            const known = new Set(shots.map((x) => x.file))
+            const file = attachedOf(r.comment).find((x) => !known.has(x.file))?.file
+            if (file) sh.file = file
+            delete sh.data
+          } catch (e) {
+            releaseShot(sh)
+            error = `Couldn't attach: ${errText(e)}.`
+            continue
+          }
+        }
+        shots.push(sh)
+        added++
+      }
+      if (live.current.draft?.target !== d.target) {
+        for (const sh of shots.slice(shots.length - added)) releaseShot(sh)
+        return
+      }
+      patchDraft(d, ({ shotError: _gone, ...cur }) => ({
+        ...cur,
+        shots,
+        ...(error ? { shotError: error } : {}),
+      }))
+      if (!added) return
+      const prev = d.shots?.[Math.min(shotAt, d.shots.length - 1)]
+      setFadeFrom(prev?.url ?? null)
+      setShotAt(shots.length - 1)
+      say(`Attached. ${shotCount(shots.length)} on this comment.`)
+    },
+    [patchDraft, say, shotAt, shotError],
+  )
+  const attachRef = useRef(attach)
+  attachRef.current = attach
+
+  const removeShot = async (i: number, keyboard: boolean) => {
+    const d = live.current.draft
+    const sh = d?.shots?.[i]
+    if (!d || !sh) return
+    if (d.id && sh.file) {
+      try {
+        await api.detachShot(d.id, sh.file)
+      } catch (e) {
+        return shotError(d, `Couldn't remove it: ${errText(e)}.`)
+      }
+    }
+    removed.current.push(sh)
+    const next = (d.shots ?? []).filter((x) => x !== sh)
+    patchDraft(d, ({ shotError: _gone, ...cur }) => ({ ...cur, shots: next }))
+    setFadeFrom(keyboard || !next.length ? null : sh.url)
+    setShotAt(Math.min(i, Math.max(next.length - 1, 0)))
+    say(`Removed. ${shotCount(next.length)} on this comment.`)
+    requestAnimationFrame(() => (next.length ? rmRef.current : addRef.current)?.focus())
+  }
+
+  const step = (dir: number, keyboard: boolean) => {
+    const shots = live.current.draft?.shots ?? []
+    if (shots.length < 2) return
+    const at = Math.min(shotAt, shots.length - 1)
+    setFadeFrom(keyboard ? null : (shots[at]?.url ?? null))
+    setShotAt((at + dir + shots.length) % shots.length)
+  }
+
+  // Paste anywhere while a comment is open: Print Screen or Win+Shift+S, then Ctrl+V.
+  const composing = draft !== null
+  useEffect(() => {
+    if (!composing) return
+    const onPaste = (e: ClipboardEvent) => {
+      const files = imageFiles(e.clipboardData?.files)
+      if (!files.length) return
+      e.preventDefault()
+      void attachRef.current(files)
+    }
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [composing])
 
   const toggleMin = () =>
     setMinimized((m) => {
@@ -442,6 +623,15 @@ export function Comments({
         : `${t.objects.length} objects · new round`
 
   const drafts = list.filter((c) => c.status === 'draft')
+  const shots = draft?.shots ?? []
+  const shotN = shots.length
+  const at = Math.min(shotAt, Math.max(shotN - 1, 0))
+  if (shots[at]) lastShot.current = shots[at]
+  const shown = shots[at] ?? lastShot.current
+  const describedBy =
+    [draft?.error && 'comment-error', draft?.shotError && 'comment-shot-error']
+      .filter(Boolean)
+      .join(' ') || undefined
   const anchor = draft ? boxes['@draft'] : null
   const stageW = e?.stage.clientWidth ?? 0
   const composerX = anchor
@@ -504,12 +694,38 @@ export function Comments({
       </div>
 
       {draft && anchor && (
+        // biome-ignore lint/a11y/noStaticElementInteractions: a file drop target; Add screenshot and paste do the same from the keyboard
         <div
           className={s.composer}
           style={{ left: composerX, top: Math.max(8, anchor.y) }}
           data-chrome
           data-capture-hide
           data-own-keys
+          data-drag={dragging || undefined}
+          onDragEnter={(ev) => {
+            if (!ev.dataTransfer.types.includes('Files')) return
+            ev.preventDefault()
+            dragDepth.current++
+            setDragging(true)
+          }}
+          onDragOver={(ev) => {
+            if (!dragDepth.current) return
+            ev.preventDefault()
+            ev.stopPropagation()
+          }}
+          onDragLeave={() => {
+            if (--dragDepth.current > 0) return
+            dragDepth.current = 0
+            setDragging(false)
+          }}
+          onDrop={(ev) => {
+            if (!dragDepth.current) return
+            ev.preventDefault()
+            ev.stopPropagation()
+            dragDepth.current = 0
+            setDragging(false)
+            void attach([...ev.dataTransfer.files])
+          }}
         >
           <div className={s.composerHead}>
             <div className={s.crumb} dir="auto" title={crumb(draft.target)}>
@@ -523,7 +739,7 @@ export function Comments({
             className={s.field}
             aria-label={`Comment on ${crumb(draft.target)}`}
             aria-invalid={draft.error ? true : undefined}
-            aria-describedby={draft.error ? 'comment-error' : undefined}
+            aria-describedby={describedBy}
             placeholder="What should change?"
             // biome-ignore lint/a11y/noAutofocus: the composer opens from a deliberate click and exists to be typed in
             autoFocus
@@ -550,6 +766,95 @@ export function Comments({
               Couldn't save: {draft.error}. Enter tries again.
             </p>
           )}
+          {/* Opens with the first screenshot and closes with the last (DESIGN: dur-move). */}
+          <div className={s.reveal} data-on={shotN > 0 || undefined} inert={shotN === 0}>
+            <div>
+              {shown && (
+                <div
+                  className={s.shot}
+                  style={fadeFrom ? { backgroundImage: `url("${fadeFrom}")` } : undefined}
+                >
+                  <img
+                    key={shown.key}
+                    src={shown.url}
+                    alt={shown.name}
+                    className={fadeFrom ? s.fadeIn : undefined}
+                  />
+                  <IconButton
+                    ref={rmRef}
+                    className={s.shotRemove}
+                    label={`Remove ${shown.name}`}
+                    size="small"
+                    onClick={(ev) => void removeShot(at, ev.detail === 0)}
+                  >
+                    <X size={12} aria-hidden />
+                  </IconButton>
+                </div>
+              )}
+            </div>
+          </div>
+          {draft.shotError && (
+            <p id="comment-shot-error" className={s.error} role="alert">
+              {draft.shotError}
+            </p>
+          )}
+          <div className={s.attachRow}>
+            <Button
+              ref={addRef}
+              variant="ghost"
+              className={s.add}
+              aria-disabled={shotN >= MAX_SHOTS || undefined}
+              title="Paste with Ctrl+V, drop, or pick a file"
+              onClick={() =>
+                shotN >= MAX_SHOTS ? shotError(draft, FULL) : fileInput.current?.click()
+              }
+            >
+              <ImagePlus size={14} aria-hidden />
+              Add screenshot
+            </Button>
+            {shotN > 1 && (
+              <div className={s.pager}>
+                <IconButton
+                  label="Previous screenshot"
+                  size="small"
+                  onClick={(ev) => step(-1, ev.detail === 0)}
+                >
+                  <ChevronLeft size={14} aria-hidden />
+                </IconButton>
+                <span className={s.pagerPos} aria-live="polite">
+                  {at + 1} of {shotN}
+                </span>
+                <IconButton
+                  label="Next screenshot"
+                  size="small"
+                  onClick={(ev) => step(1, ev.detail === 0)}
+                >
+                  <ChevronRight size={14} aria-hidden />
+                </IconButton>
+              </div>
+            )}
+          </div>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(ev) => {
+              void attach([...(ev.target.files ?? [])])
+              ev.target.value = ''
+            }}
+          />
+          <div className={s.drop} aria-hidden>
+            <span className={s.dropLabel}>
+              <ImagePlus size={14} aria-hidden />
+              Drop to attach
+            </span>
+            <span className={s.dropHint}>Up to {MAX_SHOTS} screenshots</span>
+          </div>
+          <div className="visually-hidden" role="status">
+            {said}
+          </div>
         </div>
       )}
 
@@ -599,7 +904,9 @@ export function Comments({
                           variant="ghost"
                           className={s.rowText}
                           title="Edit"
-                          onClick={() => open({ target: c.target, id: c.id, text: c.text })}
+                          onClick={() =>
+                            open({ target: c.target, id: c.id, text: c.text, shots: savedShots(c) })
+                          }
                         >
                           {c.text}
                         </Button>
@@ -617,6 +924,15 @@ export function Comments({
                           <span className={s.rowCrumb} dir="auto">
                             {crumb(c.target)}
                           </span>
+                          {attachedOf(c).length > 0 && (
+                            <span
+                              className={s.rowPics}
+                              title={`${shotCount(attachedOf(c).length)} attached`}
+                            >
+                              <Image size={12} aria-hidden />
+                              {attachedOf(c).length}
+                            </span>
+                          )}
                           {c.status !== 'draft' && (
                             <span className={s.rowStatus}>· {c.status}</span>
                           )}
@@ -651,8 +967,7 @@ export function Comments({
                 disabled={sending}
                 onClick={() => void send()}
               >
-                {sending ? 'Sending…' : sendError ? 'Try again' : 'Send to Claude'}{' '}
-                <Kbd>Ctrl ↵</Kbd>
+                {sending ? 'Sending…' : sendError ? 'Try again' : 'Send'}
               </Button>
             </footer>
           )}
