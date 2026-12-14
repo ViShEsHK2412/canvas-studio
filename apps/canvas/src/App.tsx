@@ -3,6 +3,7 @@ import { Button, IconButton, type ToastItem, Toasts } from '@canvas/ui'
 import { Hand, MessageSquare, MousePointer2, Ruler, SquareMousePointer } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CanvasEngine, type LayerStatus, type Tool } from './canvas/engine.ts'
+import { RoundStrip } from './canvas/roundStrip.ts'
 import { FilesPanel, type FilesPanelHandle } from './code/FilesPanel.tsx'
 import { Inspector, type InspectorHandle } from './code/Inspector.tsx'
 import { Comments, type CommentsHandle } from './comments/Comments.tsx'
@@ -68,12 +69,16 @@ export function App() {
     }
     notifyRef.current = notify
     const stage = stageRef.current
-    if (!stage) return
+    const chrome = chromeRef.current
+    if (!stage || !chrome) return
+    let strip: RoundStrip | null = null
     const engine = new CanvasEngine(
       stage,
       {
         selection: setSelection,
         camera: (c) => setZoom(c.zoom),
+        view: () => strip?.view(),
+        layout: () => strip?.layout(),
         hand: setHeldHand,
         entered: (id) => {
           setEntered(id)
@@ -100,6 +105,15 @@ export function App() {
         ),
     )
     engineRef.current = engine
+    strip = new RoundStrip(chrome, {
+      spans: () => engine.roundSpans(),
+      view: () => engine.viewRange(),
+      goTo: (span, animate) => engine.goToRound(span, animate),
+      scrubTo: (y) => engine.scrubToY(y),
+      stop: () => engine.stopFlight(),
+    })
+    const onResize = () => strip?.view(true)
+    window.addEventListener('resize', onResize)
     ;(window as unknown as { __canvas: unknown }).__canvas = engine
     let alive = true
     let failed = false
@@ -152,6 +166,8 @@ export function App() {
     return () => {
       alive = false
       stop()
+      window.removeEventListener('resize', onResize)
+      strip?.destroy()
       engine.destroy()
       engineRef.current = null
     }

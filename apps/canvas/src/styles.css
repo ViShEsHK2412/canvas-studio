@@ -514,3 +514,103 @@ html[data-capturing] .obj.resizing::after {
 .status-live {
   display: contents;
 }
+
+/* --- round strip (canvas/roundStrip.ts) --- */
+/* One band per round down the right edge; the frame is what's on screen. Click a band to fly to
+   its round, drag to scrub, arrows/Home/End when focused. Ported from canvas object-144. */
+.round-strip {
+  position: absolute;
+  top: calc(52px + var(--ruler, 0px));
+  bottom: 12px;
+  right: calc(8px + var(--panel-w, 0px));
+  width: 16px;
+  z-index: var(--z-toolbar);
+  background: var(--surface);
+  box-shadow: var(--shadow-ring);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 24px hit area (WCAG 2.5.8) around the 16px strip. */
+.round-strip::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.round-strip:focus {
+  outline: none;
+}
+.round-strip.kbd:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 2px;
+}
+.round-strip[hidden] {
+  display: none;
+}
+.round-strip.scrubbing,
+html.round-scrubbing,
+html.round-scrubbing * {
+  cursor: grabbing;
+  user-select: none;
+}
+.round-strip-band {
+  position: absolute;
+  left: 5px;
+  width: 6px;
+  background: var(--grey-400);
+  pointer-events: none;
+}
+.round-strip-band.current {
+  background: var(--content-secondary);
+}
+.round-strip-band.hover {
+  background: var(--content-primary);
+}
+.round-strip-frame {
+  position: absolute;
+  left: 1px;
+  width: 14px;
+  box-shadow: 0 0 0 1px var(--content-secondary);
+  pointer-events: none;
+}
+/* Round name beside the band under the pointer; the big one carries the count while scrubbing. */
+.round-strip-tip {
+  position: absolute;
+  right: calc(32px + var(--panel-w, 0px));
+  z-index: var(--z-menu);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-6);
+  max-width: 280px;
+  padding: var(--space-4) var(--space-8);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  font: var(--text-label);
+  color: var(--content-primary);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+.round-strip-tip.on {
+  opacity: 1;
+  visibility: visible;
+}
+.round-strip-tip > :first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.round-strip-tip b {
+  font-weight: 500;
+}
+.round-strip-tip .n {
+  flex: none;
+  color: var(--content-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.round-strip-tip.big {
+  padding: var(--space-8) var(--space-12);
+}

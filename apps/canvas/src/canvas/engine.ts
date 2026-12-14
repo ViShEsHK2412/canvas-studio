@@ -51,6 +51,7 @@ import {
   snapTo,
 } from './measure.ts'
 import { Overlay, type OverlayFrame } from './overlay.ts'
+import type { RoundSpan } from './roundStrip.ts'
 import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
 export const LIVE_CAP = 12
@@ -76,6 +77,23 @@ const SNAP_SMALL = 640
  * image budget, so they were decoded again on every pan (44 fps at fit-all with 1,000 objects).
  * Objects drawn up to SNAP_TINY_PX wide show a SNAP_TINY copy (~164 MB for 1,000). */
 const SNAP_TINY = 256
+/** A duration token in ms, read live so reduced motion (where it is 0) applies. */
+const cssMs = (name: string) =>
+  Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name)) || 0
+/** --ease-move, cubic-bezier(0.77, 0, 0.175, 1), solved for x by Newton's method. */
+function easeMove(t: number) {
+  const [x1, y1, x2, y2] = [0.77, 0, 0.175, 1]
+  const bx = (u: number) => 3 * x1 * u * (1 - u) ** 2 + 3 * x2 * u * u * (1 - u) + u ** 3
+  const dx = (u: number) =>
+    3 * x1 * (1 - u) ** 2 + 6 * (x2 - x1) * u * (1 - u) + 3 * (1 - x2) * u * u
+  let u = t
+  for (let i = 0; i < 8; i++) {
+    const d = dx(u)
+    if (Math.abs(d) < 1e-6) break
+    u = Math.min(1, Math.max(0, u - (bx(u) - t) / d))
+  }
+  return 3 * y1 * u * (1 - u) ** 2 + 3 * y2 * u * u * (1 - u) + u ** 3
+}
 const SNAP_TINY_PX = 200
 /** Each picture that arrives repaints and re-layers every box (~17 ms at 1,000 objects): while the
  * camera moves, arrivals are applied together at most this often instead of one per frame. */
@@ -116,6 +134,10 @@ interface Obj {
 export interface EngineEvents {
   selection: (ids: string[]) => void
   camera: (camera: Camera) => void
+  /** Rounds or objects were (re)loaded: anything drawn from their layout redraws. */
+  layout?: () => void
+  /** Every camera frame (camera fires only once it settles). Must not read layout. */
+  view?: () => void
   /** Space or the middle button is held: the hand for as long as it is, then back to the tool. */
   hand?: (on: boolean) => void
   entered: (id: string | null) => void
@@ -366,6 +388,7 @@ export class CanvasEngine {
     this.applyCollapse()
     this.applyCamera()
     this.emitSelection()
+    this.on.layout?.()
   }
 
   async handle(msg: ServerMessage) {
@@ -707,6 +730,7 @@ export class CanvasEngine {
     // both on one layer, the browser culls painting in the world's own space: zoomed out to 2%, its
     // 4,000 px margin is 80 screen pixels, so 1,000 objects repainted on nearly every pan frame.
     this.pan.style.transform = `translate(${x}px, ${y}px)`
+    this.on.view?.()
     if (zoom !== this.worldZoom) {
       this.worldZoom = zoom
       this.world.style.transform = `scale(${zoom})`
@@ -965,6 +989,86 @@ export class CanvasEngine {
   zoomBy(factor: number) {
     const s = this.size()
     this.setCamera(zoomAt(this.cam, factor, { x: s.width / 2, y: s.height / 2 }))
+  }
+
+  // --- round strip -----------------------------------------------------------------------------
+
+  /** Each round's extent in world units, top to bottom. A hidden round is just its label. */
+  roundSpans(): RoundSpan[] {
+    const spans: RoundSpan[] = []
+    for (const { round } of this.rounds.values()) {
+      const label = round.origin.y + LABEL_SPACE
+      let left = round.origin.x
+      let top = label
+      let bottom = label + LABEL_SPACE / 2
+      let count = 0
+      for (const o of this.objects.values()) {
+        const v = o.view
+        if (v.round !== round.id || v.hidden) continue
+        count++
+        if (round.collapsed) continue
+        left = Math.min(left, v.x)
+        top = Math.min(top, v.y)
+        bottom = Math.max(bottom, v.y + v.height)
+      }
+      spans.push({ id: round.id, name: round.name.trim() || 'Untitled', count, left, top, bottom })
+    }
+    return spans.sort((a, b) => a.top - b.top)
+  }
+
+  /** The world y range on screen. */
+  viewRange() {
+    const { y, zoom } = this.cam
+    return { top: -y / zoom, bottom: (this.size().height - y) / zoom }
+  }
+
+  private flight = 0
+
+  stopFlight() {
+    cancelAnimationFrame(this.flight)
+    this.flight = 0
+  }
+
+  /** Bring a round's top just under the status bar, and its left edge on screen. Flies over
+   * dur-move on ease-move (0 under reduced motion), or jumps when animate is false. */
+  goToRound(span: RoundSpan, animate: boolean) {
+    this.stopFlight()
+    const { x, zoom } = this.cam
+    const s = this.size()
+    const top = 64 + (this.rulersOn ? RULER_SIZE : 0)
+    const sx = span.left * zoom + x
+    const to = {
+      x: sx < 0 || sx > s.width * 0.6 ? 64 - span.left * zoom : x,
+      // The round's name sits above its first row at a constant screen size (about 28px with its gap).
+      y: top + 28 - span.top * zoom,
+    }
+    const ms = animate ? cssMs('--dur-move') : 0
+    if (!ms) {
+      this.setCamera({ ...this.cam, ...to })
+      return
+    }
+    const from = { x: this.cam.x, y: this.cam.y }
+    const t0 = performance.now()
+    let last = from
+    const step = (now: number) => {
+      // Something else moved the camera (wheel, pan, zoom): it wins and the flight stops.
+      if (this.cam.x !== last.x || this.cam.y !== last.y) {
+        this.flight = 0
+        return
+      }
+      const t = Math.min(1, (now - t0) / ms)
+      const k = easeMove(t)
+      last = { x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k }
+      this.setCamera({ ...this.cam, ...last })
+      this.flight = t < 1 ? requestAnimationFrame(step) : 0
+    }
+    this.flight = requestAnimationFrame(step)
+  }
+
+  /** Centre the view on a world y now (scrubbing the strip). */
+  scrubToY(worldY: number) {
+    this.stopFlight()
+    this.setCamera({ ...this.cam, y: this.size().height / 2 - worldY * this.cam.zoom })
   }
 
   setTool(t: Tool) {
