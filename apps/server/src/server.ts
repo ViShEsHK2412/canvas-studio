@@ -520,6 +520,9 @@ export async function startServer({
         return json(res, 200, store.restoreObjects((await readBody(req)).ids ?? [], 'user'))
       if (parts[2] === 'delete' && m === 'POST')
         return json(res, 200, store.deleteObjects((await readBody(req)).ids ?? [], 'user'))
+      // The canvas's hang guard: end the renderer a stuck page froze (only the desktop app can).
+      if (parts[2] === 'stop-renderer' && m === 'POST')
+        return json(res, 200, { stopped: (await appWindow?.stopObjects?.()) ?? false })
       const id = parts[2]
       if (id && !parts[3]) {
         if (m === 'GET')

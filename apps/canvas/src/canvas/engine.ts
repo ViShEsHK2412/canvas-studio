@@ -20,6 +20,7 @@ import {
   zoomAt,
 } from '@canvas/geometry'
 import { type Box, CONNECT, type FromObject, type LintResult, type ToObject } from '@canvas/runtime'
+import { blame } from '../frames/hang.ts'
 import { createMountGate, pickEvictions } from '../frames/liveViews.ts'
 import {
   api,
@@ -59,6 +60,13 @@ export const PAUSED_CAP = 16
 export const LIVE_ENTER_PX = 240
 export const LIVE_STAY_PX = 200
 const SETTLE_MS = 150
+/** Hang guard: every live page is pinged this often, and one silent for HANG_MS has stopped. */
+const PING_MS = 1000
+const HANG_MS = 5000
+/** A page that never finishes loading, with no other page to show the hang, is stopped after this. */
+const LOAD_HANG_MS = 20_000
+/** After a hang nobody could be blamed for, each page runs alone this long before the next starts. */
+const TRIAL_MS = 8000
 const SNAPSHOT_SETTLE_MS = 600
 const SNAPSHOT_REFRESH_MS = 15_000
 /** A zoom re-rasters every visible live frame at each step (24–60 fps over them, research/14 §1).
@@ -129,6 +137,10 @@ interface Obj {
   snapHash: string | null
   lastCapture: number
   errors: number
+  /** Last answer to the hang guard's ping; 0 until the page first answers (an older stub never does). */
+  pongAt: number
+  /** Last time something could have started its script running: load, reload, a press or a key. */
+  touchedAt: number
 }
 
 export interface EngineEvents {
@@ -180,6 +192,7 @@ export interface LayerStatus {
 /** X-ray and the lint run in at most this many selected objects at once. */
 const LAYER_MAX = 6
 const RULERS_KEY = 'canvas-studio:rulers'
+const HUNG_KEY = 'canvas-studio:hung'
 
 /** Where an object's page sits on screen: its box relative to the stage and its scale (screen px per page px). */
 export interface FrameBox {
@@ -224,6 +237,14 @@ export class CanvasEngine {
   private gate = createMountGate()
   private wheelStep = createWheelSteps(detectWheelPlatform(navigator.platform, navigator.userAgent))
   private ticker = 0
+  private watchdog = 0
+  private lastWatch = 0
+  /** Objects stopped for not responding, by id, with the content that hung (planning 09, Phase 9). */
+  private hung = new Map<string, string>()
+  private stopping = false
+  /** Pages run again one at a time after a hang nobody could be blamed for, and the one running. */
+  private onTrial: Obj[] = []
+  private trial: { o: Obj; at: number } | null = null
   private capturing = false
   private captureBackoff = 0
   private captureRetryAt = 0
@@ -353,8 +374,10 @@ export class CanvasEngine {
       this.rulersOn = localStorage.getItem(RULERS_KEY) === '1'
     } catch {}
     this.syncClear()
+    this.loadHung()
     this.bind()
     this.ticker = window.setInterval(() => this.tick(), SETTLE_MS)
+    this.watchdog = window.setInterval(() => this.watch(), PING_MS)
   }
 
   // --- data ------------------------------------------------------------------------------------
@@ -432,6 +455,11 @@ export class CanvasEngine {
     // New content: earlier runtime errors no longer describe it. A reload reports again if still broken.
     o.errors = 0
     o.el.classList.remove('has-error')
+    // Changed code may no longer hang: it runs again.
+    if (this.hung.delete(o.view.id)) {
+      this.markHung(o, false)
+      this.saveHung()
+    }
     if (!o.frame || !o.port) return
     const cssOnly = files.length > 0 && files.every((f) => f.endsWith('.css'))
     if (cssOnly) {
@@ -449,6 +477,131 @@ export class CanvasEngine {
     }
     this.post(o, { type: 'reload' })
     o.readyAt = 0
+    o.pongAt = 0
+    o.touchedAt = performance.now()
+  }
+
+  // --- hang guard ------------------------------------------------------------------------------
+  // Every page runs in one shared renderer (research 07 §4), so a page stuck in a loop freezes all
+  // of them, though never the canvas. The canvas pings each page; when pages go silent it stops the
+  // one most recently loaded, reloaded or used, has the desktop app end the stuck renderer, and
+  // reloads the rest. The stopped one stays stopped until its code changes or it is entered again.
+
+  private watch() {
+    const now = performance.now()
+    const late = now - this.lastWatch > PING_MS * 3
+    this.lastWatch = now
+    const pinged = [...this.objects.values()].filter((o) => o.port && o.state !== 'unloaded')
+    // Hidden, or the canvas itself was held up: nothing here measures the pages, so start over.
+    if (this.hidden || late) {
+      for (const o of pinged) if (o.pongAt) o.pongAt = now
+      return
+    }
+    for (const o of pinged) this.post(o, { type: 'ping' })
+    const silent = pinged.filter((o) => o.pongAt && now - o.pongAt > HANG_MS)
+    // A page answering means the shared renderer is free: one still loading is only slow.
+    const answering = pinged.some((o) => o.pongAt && now - o.pongAt <= HANG_MS)
+    const stuck = answering
+      ? []
+      : [...this.objects.values()].filter(
+          (o) => o.state === 'loading' && !o.port && o.frame && now - o.touchedAt > LOAD_HANG_MS,
+        )
+    if (this.stopping) return
+    if (!silent.length && !stuck.length) return this.trialNext(now)
+    // Nobody clearly to blame: the suspects run again one at a time (trialNext).
+    const suspects = [...this.objects.values()].filter(
+      (o) => o.state === 'live' || o.state === 'loading',
+    )
+    // The renderer last answered at the latest pong a silent page got; pages started after that
+    // (and the next ping) were waiting behind the hang.
+    const since = silent.length ? Math.max(...silent.map((o) => o.pongAt)) + PING_MS : now
+    const culprit = blame(
+      suspects.map((o) => ({ id: o.view.id, touchedAt: o.touchedAt })),
+      since,
+    )
+    void this.stopUnresponsive(
+      culprit ? (this.objects.get(culprit) ?? null) : null,
+      suspects.filter((o) => o.touchedAt <= since),
+    )
+  }
+
+  private async stopUnresponsive(culprit: Obj | null, suspects: Obj[]) {
+    this.stopping = true
+    if (culprit) {
+      this.hung.set(culprit.view.id, culprit.view.contentHash)
+      this.saveHung()
+      if (this.entered === culprit.view.id) this.leave()
+      this.unmount(culprit)
+      this.markHung(culprit, true)
+      this.on.notice(
+        'warning',
+        `${short(culprit.view.name.trim() || 'An object')} stopped responding, so it was stopped. Double-click it to run it again.`,
+      )
+    } else
+      this.on.notice('warning', 'Objects stopped responding. Running them again one at a time.')
+    if (this.trial?.o === culprit) this.trial = null
+    // The other pages share its renderer and are frozen with it: end that renderer, then reload them.
+    const ended = await api.stopObjects().catch(() => false)
+    if (this.entered) this.leave()
+    for (const p of this.objects.values()) {
+      if (p === culprit || p.state === 'unloaded') continue
+      this.unmount(p)
+    }
+    if (!culprit) {
+      this.trial = null
+      for (const p of suspects) if (!this.onTrial.includes(p)) this.onTrial.push(p)
+    }
+    this.stopping = false
+    if (!ended) this.on.notice('warning', 'Other objects may stay frozen until the app restarts.')
+  }
+
+  /** Suspects run again one at a time, each alone for TRIAL_MS: one that hangs then is the cause. */
+  private trialNext(now: number) {
+    if (this.trial && this.trial.o.state !== 'unloaded' && now - this.trial.at < TRIAL_MS) return
+    this.trial = null
+    let next = this.onTrial.shift()
+    while (next && this.isHung(next)) next = this.onTrial.shift()
+    if (!next) return
+    this.mount(next)
+    this.trial = { o: next, at: now }
+  }
+
+  /** Stopped objects are remembered with the code that hung, so a restart doesn't run it again. */
+  private saveHung() {
+    try {
+      localStorage.setItem(HUNG_KEY, JSON.stringify(Object.fromEntries(this.hung)))
+    } catch {}
+  }
+
+  private loadHung() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(HUNG_KEY) ?? '{}') as Record<string, string>
+      for (const [id, hash] of Object.entries(saved)) this.hung.set(id, hash)
+    } catch {}
+  }
+
+  /** Stopped, and still the code that hung: a change since then runs it again. */
+  private isHung(o: Obj) {
+    const hash = this.hung.get(o.view.id)
+    if (hash === undefined) return false
+    if (hash !== o.view.contentHash) {
+      this.hung.delete(o.view.id)
+      this.saveHung()
+      this.markHung(o, false)
+      return false
+    }
+    if (!o.el.classList.contains('hung')) this.markHung(o, true)
+    return true
+  }
+
+  /** A page that stopped answering pings shows a frozen or blank frame: never take it as a picture.
+   * Pages with an older stub (no pongs) can't be judged and count as answering. */
+  private answering(o: Obj, now: number) {
+    return !o.pongAt || now - o.pongAt < PING_MS * 2
+  }
+
+  private markHung(o: Obj, on: boolean) {
+    o.el.classList.toggle('hung', on)
   }
 
   private addObject(v: ObjectView) {
@@ -500,6 +653,8 @@ export class CanvasEngine {
       port: null,
       state: 'unloaded',
       readyAt: 0,
+      pongAt: 0,
+      touchedAt: 0,
       lastSeen: 0,
       snapHash: null,
       lastCapture: 0,
@@ -508,6 +663,7 @@ export class CanvasEngine {
     snap.addEventListener('load', () => el.classList.add('has-snap'))
     this.objects.set(v.id, o)
     this.updateObject(o, v)
+    this.isHung(o)
     if (v.snapshot) this.loadSnapshot(o, 0, v.snapshot)
   }
 
@@ -1158,6 +1314,11 @@ export class CanvasEngine {
     if (this.entered && this.entered !== id) this.leave()
     this.entered = id
     this.select([id], false)
+    // Entering a stopped object runs it again.
+    if (this.hung.delete(id)) {
+      this.markHung(o, false)
+      this.saveHung()
+    }
     if (o.state === 'unloaded') this.mount(o)
     if (o.state === 'paused') this.resume(o)
     o.el.classList.add('entered')
@@ -1306,6 +1467,8 @@ export class CanvasEngine {
     o.frame = f
     o.state = 'loading'
     o.readyAt = 0
+    o.pongAt = 0
+    o.touchedAt = performance.now()
     o.el.append(f)
     o.el.classList.add('mounted')
   }
@@ -1329,8 +1492,12 @@ export class CanvasEngine {
   private fromObject(o: Obj, d: FromObject) {
     if (!d || typeof d !== 'object') return
     switch (d.type) {
+      case 'pong':
+        o.pongAt = performance.now()
+        break
       case 'ready':
         o.readyAt = performance.now()
+        this.post(o, { type: 'ping' })
         if (o.state === 'loading') o.state = 'live'
         {
           const f = o.frame
@@ -1501,7 +1668,7 @@ export class CanvasEngine {
       } else if (o.state === 'live' || o.state === 'loading') this.pause(o)
     }
     for (const { o } of want.slice(0, LIVE_CAP)) {
-      if (o.state !== 'unloaded') continue
+      if (o.state !== 'unloaded' || this.isHung(o) || this.onTrial.includes(o)) continue
       if (!this.gate(now)) break
       this.mount(o)
     }
@@ -1545,7 +1712,7 @@ export class CanvasEngine {
    * out here. The window is never captured clipped: Chrome shows a clipped capture stretched over
    * the visible window for a moment (the "object suddenly huge" flicker). */
   private async captureNext() {
-    if (this.capturing || document.visibilityState !== 'visible') return
+    if (this.capturing || this.stopping || document.visibilityState !== 'visible') return
     const now = performance.now()
     const s = this.size()
     const blockers = this.blockers()
@@ -1553,6 +1720,7 @@ export class CanvasEngine {
     for (const o of this.objects.values()) {
       if (o.state !== 'live' || !o.frame || !o.readyAt || now - o.readyAt < SNAPSHOT_SETTLE_MS)
         continue
+      if (!this.answering(o, now)) continue
       const stale = o.snapHash !== o.view.contentHash || !o.el.classList.contains('has-snap')
       if (!stale && now - o.lastCapture < SNAPSHOT_REFRESH_MS) continue
       const r = o.frame.getBoundingClientRect()
@@ -1584,6 +1752,7 @@ export class CanvasEngine {
       const k = full.width / window.innerWidth
       for (const { o, r, hash } of picks) {
         if (!this.objects.has(o.view.id) || o.view.contentHash !== hash) continue
+        if (this.stopping || o.state !== 'live' || !this.answering(o, performance.now())) continue
         o.lastCapture = now
         const w = Math.round(r.width * k)
         const h = Math.round(r.height * k)
@@ -2238,6 +2407,8 @@ export class CanvasEngine {
     this.pointerAt = p
     this.shiftHeld = shift
     this.overLive = true
+    // Being used: if pages hang now, this one most likely started it.
+    o.touchedAt = performance.now()
     const g = this.tool === 'select' ? hitGuide(this.guides, cam, p) : null
     this.setGuideHover(g)
     this.syncThrough()
@@ -2946,6 +3117,7 @@ export class CanvasEngine {
 
   destroy() {
     clearInterval(this.ticker)
+    clearInterval(this.watchdog)
     clearTimeout(this.settleTimer)
     clearTimeout(this.restoreTimer)
     clearTimeout(this.snapTimer)

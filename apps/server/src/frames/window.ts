@@ -104,6 +104,8 @@ export interface AppWindow {
    * whole window for a frame (the "object suddenly huge" flicker). The app crops it itself. */
   capture(): Promise<Buffer | null>
   close(): void
+  /** Ends the renderer process the objects' pages share (a page in it hung). Desktop app only. */
+  stopObjects?(): Promise<boolean>
 }
 
 /**

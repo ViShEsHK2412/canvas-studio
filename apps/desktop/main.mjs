@@ -194,6 +194,7 @@ async function onServerMessage(m) {
       return reply({ ok: true, data: img.toJPEG(90).toString('base64') })
     }
     if (m.op === 'shoot') return reply({ ok: true, ...(await shoot(m)) })
+    if (m.op === 'stop-objects') return reply({ ok: await stopObjects() })
     reply({ ok: false, error: `unknown op ${m.op}` })
   } catch (e) {
     reply({ ok: false, error: String(e?.message ?? e) })
@@ -202,9 +203,66 @@ async function onServerMessage(m) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// The canvas's hang guard: a page stuck in a loop freezes the renderer every object page shares,
+// never the app's own. End that renderer (each of its frames shows as crashed; the canvas reloads
+// them). Returns whether one was found, once it has exited: a frame reloaded before then is put
+// back in the dying process and never loads.
+async function stopObjects() {
+  if (!win || win.isDestroyed()) return false
+  const own = win.webContents.getOSProcessId()
+  const pids = new Set()
+  for (const f of win.webContents.mainFrame.framesInSubtree) {
+    let host = ''
+    try {
+      host = new URL(f.url).hostname
+    } catch {}
+    if (objectHost.test(host) && f.osProcessId && f.osProcessId !== own) pids.add(f.osProcessId)
+  }
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(pid)
+      log(`ended the object renderer ${pid} (a page stopped responding)`)
+    } catch {}
+  }
+  for (let i = 0; i < 30 && [...pids].some(alive); i++) await wait(100)
+  return pids.size > 0
+}
+
+/** A page that never lets go (a loop in its script) would hold its slot for good: past this, the
+ * slot's window is ended and made again for the next picture. */
+const SHOT_LIMIT_MS = 15_000
+
 /** One object in a hidden offscreen window at scale 1 (what headless Chrome did in thumbs.ts). */
 async function shoot(r) {
   const slot = Number(r.slot ?? 0)
+  let timer
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('the page stopped responding')), SHOT_LIMIT_MS)
+  })
+  try {
+    return await Promise.race([shootIn(r, slot), limit])
+  } catch (e) {
+    const stuck = shotWins.get(slot)
+    shotWins.delete(slot)
+    if (stuck && !stuck.isDestroyed()) {
+      stuck.webContents.forcefullyCrashRenderer()
+      stuck.destroy()
+    }
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function shootIn(r, slot) {
   let shotWin = shotWins.get(slot)
   if (!shotWin || shotWin.isDestroyed()) {
     shotWin = new BrowserWindow({

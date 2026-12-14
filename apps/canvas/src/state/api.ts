@@ -265,6 +265,9 @@ export const api = {
   removeFlowTemplate: (name: string) =>
     call<FlowTemplates>('DELETE', `/api/flow/templates/${encodeURIComponent(name)}`),
   reportError: (id: string, error: unknown) => call('POST', `/api/objects/${id}/errors`, error),
+  /** Ends the renderer the objects share, after one hung it (desktop app only). */
+  stopObjects: () =>
+    call<{ stopped: boolean }>('POST', '/api/objects/stop-renderer', {}).then((r) => r.stopped),
 }
 
 /** WebSocket with automatic reconnect. */

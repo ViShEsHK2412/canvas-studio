@@ -17,6 +17,7 @@ type Reply = {
 export type ShellMessage =
   | { t: 'ready'; origin: string }
   | { t: 'req'; id: number; op: 'window' }
+  | { t: 'req'; id: number; op: 'stop-objects' }
   | ({ t: 'req'; id: number; op: 'shoot' } & ShotRequest)
   | { t: 'idle' }
 
@@ -43,7 +44,10 @@ export function electronShell(): Shell | null {
   })
   // The channel must not keep the process alive by itself.
   process.channel?.unref()
-  const ask = (msg: { op: 'window' } | ({ op: 'shoot' } & ShotRequest), ms: number) =>
+  const ask = (
+    msg: { op: 'window' } | { op: 'stop-objects' } | ({ op: 'shoot' } & ShotRequest),
+    ms: number,
+  ) =>
     new Promise<Reply>((resolve) => {
       const id = ++next
       const timer = setTimeout(() => {
@@ -63,6 +67,9 @@ export function electronShell(): Shell | null {
         return r.ok && r.data ? Buffer.from(r.data, 'base64') : null
       },
       close() {},
+      async stopObjects() {
+        return (await ask({ op: 'stop-objects' }, 3000)).ok
+      },
     },
     shooter: {
       async shoot(req) {

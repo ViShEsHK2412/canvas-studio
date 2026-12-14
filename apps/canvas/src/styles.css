@@ -187,6 +187,12 @@ html[data-capturing] .obj.resizing::after {
   flex: none;
   color: var(--danger);
 }
+/* Stopped by the hang guard (engine watch): it stays unloaded until it changes or is entered. */
+.obj.hung .obj-label::after {
+  content: "\00a0· not responding";
+  flex: none;
+  color: var(--danger);
+}
 
 .ring {
   position: absolute;

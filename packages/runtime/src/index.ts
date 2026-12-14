@@ -4,6 +4,8 @@
 /** Messages the stub sends to the app over the object's MessagePort. */
 export type FromObject =
   | { type: 'ready'; href: string }
+  /** Answer to `ping`: the page's main thread is free (the canvas's hang guard). */
+  | { type: 'pong' }
   | {
       type: 'error'
       message: string
@@ -86,6 +88,7 @@ export type ToObject =
   | { type: 'css'; file: string; text: string }
   | { type: 'pause' }
   | { type: 'resume' }
+  | { type: 'ping' }
   | { type: 'reload' }
   /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel). */
   | { type: 'inspect'; on: boolean; path?: string; measure?: boolean }

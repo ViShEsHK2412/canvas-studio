@@ -244,6 +244,7 @@
       const d = m.data || {}
       if (d.type === 'css' && typeof d.file === 'string' && typeof d.text === 'string')
         applyCss(d.file, d.text)
+      else if (d.type === 'ping') send({ type: 'pong' })
       else if (d.type === 'pause') pause()
       else if (d.type === 'resume') resume()
       else if (d.type === 'reload') location.reload()
