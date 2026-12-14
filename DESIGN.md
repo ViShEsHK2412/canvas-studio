@@ -319,7 +319,7 @@ Picking (Phase 4) is built from three of them, drawn by the canvas in screen spa
 `PickOutline` (the hover box in `accent-faint`, dashed for a deep pick, and the picked outline in
 `accent`, with an `accent-solid` Tag naming the element and its size), `Funnel` (the dotted join to
 the block), and `CssRuleBlock` (the element's rules as file lines; `at` shows a rule's `@media`,
-`others` says "also styles N others", `readOnly` when its own rule can't be written). Every rule from
+`others` feeds the shared note above the edited rule, `readOnly` when its own rule can't be written). Every rule from
 a `.css` file is `editable`: the editor sits on one at a time (`editIndex`), and a click or Enter on
 another moves it there (`onEditRule`). Other editable rules show only a text cursor: no hover fill and
 no tooltip. Rules from `<style>` and `style=""` stay read-only. When the edited rule styles other

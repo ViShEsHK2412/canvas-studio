@@ -195,13 +195,9 @@
   .selector {
     color: var(--content-primary);
   }
-  /* The conditions a rule sits in, and a shared rule's reach: context, quieter than the code. */
+  /* The conditions a rule sits in: context, quieter than the code. */
   .at {
     color: var(--content-secondary);
-  }
-  .others {
-    color: var(--content-tertiary);
-    font: var(--text-xs);
   }
   /* The edited rule is shared: a one-line bar floating 8px above the block, as wide as it, on the
      block's own surface and shadow. The text starts 12px in and the ghost button's label ends 12px in

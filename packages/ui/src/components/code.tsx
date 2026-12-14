@@ -84,7 +84,7 @@ export interface CssRule {
   state?: boolean
   /** At-rule conditions around the rule, outermost first, e.g. "@media (min-width: 600px)". */
   at?: readonly string[]
-  /** How many other elements the rule also styles: shown after the selector ("also styles 4 others"). */
+  /** How many other elements the rule also styles: the edited rule's shared note says so. */
   others?: number
   /** It can become the edited rule: a click on it calls onEditRule (it lives in a stylesheet file). */
   editable?: boolean
@@ -646,12 +646,6 @@ export function CssRuleBlock({
                   {r.at?.length ? <span className={s.at}>{r.at.join(' ')} </span> : null}
                   <span className={s.selector}>{r.selector}</span>
                   <span className={s.punctuation}> {'{'}</span>
-                  {r.others ? (
-                    <span className={s.others}>
-                      {' '}
-                      also styles {r.others.toLocaleString()} {r.others === 1 ? 'other' : 'others'}
-                    </span>
-                  ) : null}
                 </code>
               </div>
               {mine && mode === 'scrub' ? (

@@ -715,14 +715,14 @@ export function FilesPanel({
       actions={
         <>
           <Button
-            variant="secondary"
+            variant="text"
             disabled={dirty || restoring}
             title={dirty ? 'Your edits are still saving' : undefined}
             onClick={() => void restore(viewing.n)}
           >
             Restore
           </Button>
-          <Button variant="ghost" onClick={() => setViewing(null)}>
+          <Button variant="text" onClick={() => setViewing(null)}>
             Done
           </Button>
         </>

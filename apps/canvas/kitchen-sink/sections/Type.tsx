@@ -5,7 +5,7 @@ const SAMPLES: Record<string, string> = {
   'text-title': 'Keep your changes to styles.css?',
   'text-body': 'Interacting with Pricing card variants · Esc to leave',
   'text-label': 'Spacing',
-  'text-xs': '4 rules hidden · also styles 4 others',
+  'text-xs': '4 rules hidden',
   'text-code': 'font-size: clamp(32px, 4vw, 48px);',
   'text-tag': 'section.hero › h1.title  320 × 48',
 }

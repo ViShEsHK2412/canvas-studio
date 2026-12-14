@@ -250,7 +250,7 @@ export function Components() {
           />
         </Cell>
         <Cell
-          name="CssRuleBlock · read-only (own rule in index.html), @media rule, shared rule ('also styles 4 others')"
+          name="CssRuleBlock · read-only (own rule in index.html), @media rule, shared rule"
           wide
         >
           <CssRuleBlock

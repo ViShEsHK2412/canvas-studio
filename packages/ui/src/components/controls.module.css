@@ -87,11 +87,24 @@
   .ghost {
     background: transparent;
   }
+  /* A quiet text action (a banner's Restore and Done): grey, no box; the text lights on hover, as the
+     shared-rule note's "Only this one" does. */
+  .text {
+    background: transparent;
+    color: var(--content-tertiary);
+  }
+  .text:active:not(:disabled) {
+    background: transparent;
+    color: var(--content-primary);
+  }
 
   @media (hover: hover) and (pointer: fine) {
     .button:hover:not(:disabled) {
       background: var(--fill-hover);
       color: var(--content-primary);
+    }
+    .text:hover:not(:disabled) {
+      background: transparent;
     }
     .primary:hover:not(:disabled) {
       background: color-mix(in oklab, var(--content-primary) 88%, var(--surface-canvas));
