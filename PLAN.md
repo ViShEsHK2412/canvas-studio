@@ -32,7 +32,7 @@ The spec is [docs/new-prompt.md](docs/new-prompt.md). The old Figma-style projec
 | 7 | Crash-safe store, outside edits, version history | done |
 | 8 | Performance at scale (10 … 1,000) + snapshot overview | done ([results](docs/planning/15-performance-at-scale.md)) |
 | – | Skill flows (flow file, hooks, diagram panel, templates); rulers and guides | done |
-| 9 | Polish + full acceptance: hang guard, worst-case data, A1–A19 end to end (`npm run e2e`) | done, one open item: find-by-round ([review](docs/reviews/phase-9.md)) |
+| 9 | Polish + full acceptance: hang guard, worst-case data, A1–A19 end to end (`npm run e2e`) | done ([review](docs/reviews/phase-9.md)) |
 | Later | Parked list in [09](docs/planning/09-implementation-roadmap.md#later-parked-in-this-order-unless-the-user-re-orders) | |
 
 ## Standing rules

@@ -48,7 +48,7 @@ Every object page runs in one shared renderer (research 07 §4), so one page stu
 | A19 | the intruder's red body, `window.x` and localStorage key don't reach the bystander; `parent.document` throws |
 | B · edits lost | stale `update_object` returns a conflict; stale save returns 409; an outside edit reloads the clean panel; no overwrite on any path |
 | A · sluggish | Phase 8 bench, built app ([15](../planning/15-performance-at-scale.md)): at 100 objects, pan 144 fps and zoom 121–144 fps fit-all; not re-run here |
-| C · lost after 20 rounds | snapshots never blank (Phase 8), and long round labels truncate with the full name as a tooltip. **Open:** there is no find-by-round control (roadmap Phase 8 listed a round list / jump) |
+| C · lost after 20 rounds | snapshots never blank (Phase 8), and long round labels truncate with the full name as a tooltip. **Closed 2026-12-15:** the round strip on the right edge (commit b558eb4) is the round jump; no separate search by name |
 | D · setup | A3 passes through a fresh MCP client against a fresh workspace; a fresh clone + `npm install` wasn't run |
 
 ### Hang guard, in the app (Electron, throwaway workspace)
