@@ -1,6 +1,6 @@
 import { RULER_SIZE } from '@canvas/geometry'
 import { Button, IconButton, type ToastItem, Toasts } from '@canvas/ui'
-import { Hand, MessageSquare, MousePointer2, Ruler, SquareMousePointer } from 'lucide-react'
+import { Hand, MessageSquare, MousePointer2, Plus, Ruler, SquareMousePointer } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CanvasEngine, type LayerStatus, type Tool } from './canvas/engine.ts'
 import { RoundStrip } from './canvas/roundStrip.ts'
@@ -446,6 +446,14 @@ export function App() {
           onClick={() => togglePick(true)}
         >
           <Ruler size={20} strokeWidth={1.75} aria-hidden />
+        </IconButton>
+        <span className={s.divider} aria-hidden />
+        <IconButton
+          label="New object"
+          size="tool"
+          onClick={() => void engineRef.current?.newObject()}
+        >
+          <Plus size={20} strokeWidth={1.75} aria-hidden />
         </IconButton>
       </div>
 

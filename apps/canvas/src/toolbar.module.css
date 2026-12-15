@@ -25,4 +25,12 @@
     background: var(--surface-raised);
   }
   /* The tool buttons are IconButton size="tool" (packages/ui controls.module.css). */
+  /* Tools on the left, New object on the right (DESIGN: separators inside a surface use border). */
+  .divider {
+    flex: none;
+    width: 1px;
+    height: 20px;
+    margin: 0 2px;
+    background: var(--border);
+  }
 }
