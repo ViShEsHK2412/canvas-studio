@@ -7,6 +7,7 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { stubTag } from '@canvas/runtime'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { Activity } from './activity.ts'
 import {
   type CaptureRole,
   type Comment,
@@ -21,10 +22,12 @@ import { Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
+import { callLogger } from './mcp-log.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
 import { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
+import { Taste } from './taste.ts'
 import { watchObjects } from './watcher.ts'
 
 export interface ServerOptions {
@@ -108,6 +111,8 @@ export async function startServer({
   // Read per request in dev so an edit to the inspector shows on the next pick without a restart.
   const inspectSource = () => readFileSync(inspectPath, 'utf8')
   const session: Session = { selection: [], visible: [], updatedAt: new Date().toISOString() }
+  const activity = new Activity()
+  const taste = new Taste(join(store.canvasDir, 'taste.jsonl'))
   const errors = new Map<string, unknown[]>()
   let appWindow: AppWindow | null = null
 
@@ -258,7 +263,7 @@ export async function startServer({
     const run = fillCaptures(c, up).finally(() => capturing.delete(c.id))
     capturing.set(c.id, run)
   }
-  /** Send waits this long for pictures still rendering, then goes; get_comments says what's missing. */
+  /** Send waits this long for pictures still rendering, then goes; the comments tool says what's missing. */
   const awaitCaptures = (ms: number) => {
     const runs = [...capturing.values()]
     if (!runs.length) return Promise.resolve()
@@ -272,7 +277,7 @@ export async function startServer({
   comments.on('sent', () => {
     for (const w of [...hookWaiters]) w()
   })
-  /** The text that wakes Claude Code: short; get_comments carries the detail. */
+  /** The text that wakes Claude Code: short; the comments tool carries the detail. */
   const wakeText = (batches: string[]) => {
     const list = comments.pending().filter((c) => batches.includes(c.batch as string))
     const lines = list.map((c) => {
@@ -285,7 +290,7 @@ export async function startServer({
             : `${t.objects.join(', ')} (group → new round)`
       return `${c.n}. [${where}] ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`
     })
-    return `The user sent ${list.length} canvas comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas get_comments tool now and work through them in order (each has a capture), then resolve_comment each one after its change lands.\n${lines.join('\n')}`
+    return `The user sent ${list.length} canvas comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas comments tool now and work through them in order (each has a capture); resolve each one through comments after its change lands.\n${lines.join('\n')}`
   }
 
   // --- websocket events ----------------------------------------------------------------------
@@ -317,6 +322,10 @@ export async function startServer({
     log,
     flow,
     inspectSource,
+    callLog: callLogger(join(store.canvasDir, 'mcp-calls.jsonl')),
+    canRender: thumbsEnabled,
+    activity,
+    taste,
   })
 
   // --- vite (dev) ----------------------------------------------------------------------------
@@ -360,7 +369,9 @@ export async function startServer({
       }
       if (parts[2] === 'send' && m === 'POST') {
         await awaitCaptures(SEND_WAIT_MS)
-        return json(res, 200, comments.send())
+        const sent = comments.send()
+        if (sent.count) activity.add('commented', [], [String(sent.count)])
+        return json(res, 200, sent)
       }
       const id = parts[2]
       if (id && parts[3] === 'capture' && m === 'GET') {
@@ -491,9 +502,11 @@ export async function startServer({
     }
     if (parts[1] === 'session' && m === 'POST') {
       const b = await readBody(req)
+      const was = session.selection.join()
       session.selection = Array.isArray(b.selection)
         ? b.selection.filter((s: unknown) => typeof s === 'string').slice(0, 500)
         : []
+      if (session.selection.join() !== was) activity.add('selected', session.selection)
       session.visible = Array.isArray(b.visible)
         ? b.visible.filter((s: unknown) => typeof s === 'string').slice(0, 2000)
         : []
@@ -519,11 +532,19 @@ export async function startServer({
                 })),
             }
           : null
+      if (session.picked) activity.add('picked', [session.picked.object], [session.picked.name])
       session.updatedAt = new Date().toISOString()
       return json(res, 200, { ok: true })
     }
     if (parts[1] === 'layout' && m === 'POST') {
-      store.setLayout((await readBody(req)).moves ?? [], 'user')
+      const moves = (await readBody(req)).moves ?? []
+      store.setLayout(moves, 'user')
+      const moved = Array.isArray(moves)
+        ? moves
+            .map((v: { id?: unknown }) => v?.id)
+            .filter((v): v is string => typeof v === 'string')
+        : []
+      if (moved.length) activity.add('moved', moved)
       return json(res, 200, { ok: true })
     }
     if (parts[1] === 'rounds' && parts[2]) {
@@ -537,12 +558,49 @@ export async function startServer({
       }
     }
     if (parts[1] === 'objects') {
-      if (!parts[2] && m === 'POST')
-        return json(res, 200, store.createObjects(await readBody(req), 'user'))
-      if (parts[2] === 'restore' && m === 'POST')
-        return json(res, 200, store.restoreObjects((await readBody(req)).ids ?? [], 'user'))
-      if (parts[2] === 'delete' && m === 'POST')
-        return json(res, 200, store.deleteObjects((await readBody(req)).ids ?? [], 'user'))
+      if (!parts[2] && m === 'POST') {
+        const made = store.createObjects(await readBody(req), 'user')
+        activity.add('created', made.ids)
+        return json(res, 200, made)
+      }
+      if ((parts[2] === 'restore' || parts[2] === 'delete') && m === 'POST') {
+        const ids = (await readBody(req)).ids ?? []
+        const names = Array.isArray(ids)
+          ? ids.map((i) => (store.has(String(i)) ? store.manifest(String(i)).name : ''))
+          : []
+        // Deleting some variants of a round and keeping others is a choice: remember it.
+        const rounds = new Map<string, string[]>()
+        if (parts[2] === 'delete' && Array.isArray(ids))
+          for (const i of ids.map(String))
+            if (store.has(i)) {
+              const r = store.manifest(i).round
+              rounds.set(r, [...(rounds.get(r) ?? []), store.manifest(i).name])
+            }
+        const r =
+          parts[2] === 'restore'
+            ? store.restoreObjects(ids, 'user')
+            : store.deleteObjects(ids, 'user')
+        const view = store.view()
+        for (const [r, deleted] of rounds) {
+          const round = view.rounds.find((x) => x.id === r)
+          const kept = view.objects.filter((o) => o.round === r).map((o) => o.name)
+          if (round)
+            taste.record({
+              round: round.name,
+              ...(round.prompt ? { prompt: round.prompt } : {}),
+              kept,
+              deleted,
+            })
+        }
+        if (Array.isArray(ids) && ids.length)
+          activity.add(
+            parts[2] === 'restore' ? 'restored' : 'deleted',
+            ids.map(String),
+            undefined,
+            names,
+          )
+        return json(res, 200, r)
+      }
       // The canvas's hang guard: end the renderer a stuck page froze (only the desktop app can).
       if (parts[2] === 'stop-renderer' && m === 'POST')
         return json(res, 200, { stopped: (await appWindow?.stopObjects?.()) ?? false })
@@ -550,7 +608,11 @@ export async function startServer({
       if (id && !parts[3]) {
         if (m === 'GET')
           return json(res, 200, { ...store.readObject(id), errors: errors.get(id) ?? [] })
-        if (m === 'PUT') return json(res, 200, store.updateObject(id, await readBody(req), 'user'))
+        if (m === 'PUT') {
+          const r = store.updateObject(id, await readBody(req), 'user')
+          activity.add('edited', [id], r.changed)
+          return json(res, 200, r)
+        }
       }
       if (id && parts[3] === 'versions') {
         store.manifest(id)
@@ -580,7 +642,9 @@ export async function startServer({
         }
         if (Number.isInteger(n) && n > 0 && parts[5] === 'restore' && m === 'POST') {
           const b = await readBody(req)
-          return json(res, 200, store.restoreVersion(id, n, Number(b.baseRevision), 'user'))
+          const r = store.restoreVersion(id, n, Number(b.baseRevision), 'user')
+          activity.add('edited', [id], [`restored version ${n}`])
+          return json(res, 200, r)
         }
       }
       if (id && parts[3] === 'errors' && m === 'POST') {

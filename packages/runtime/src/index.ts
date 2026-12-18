@@ -22,6 +22,8 @@ export type FromObject =
   | { type: 'paused' }
   | { type: 'resumed' }
   | { type: 'css-applied'; file: string }
+  /** A CSS swap for a file this page doesn't link; the canvas reloads the page instead. */
+  | { type: 'css-unlinked'; file: string }
   // Inspector (planning/11 §3.2): only while the canvas is picking in this object.
   | { type: 'hover'; name: null }
   | {

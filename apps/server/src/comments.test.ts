@@ -1,5 +1,5 @@
-// Phase 5 link 1 and 2 without a browser: a sent batch wakes the Stop hook, get_comments hands it to
-// Claude in order, resolve_comment clears it.
+// Phase 5 link 1 and 2 without a browser: a sent batch wakes the Stop hook, the comments tool hands it
+// to Claude in order and clears it.
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -118,7 +118,7 @@ describe('comments', () => {
     expect(sent.count).toBe(2)
     const r = await waiting
     expect(r.code).toBe(2)
-    expect(r.err).toContain('get_comments')
+    expect(r.err).toContain('comments tool')
     expect(r.err).toContain('object-001 › button.buy')
     // Already delivered: "go" finds nothing new.
     expect((await runHook('check')).out).toBe('')
@@ -137,8 +137,8 @@ describe('comments', () => {
     expect((await second).code).toBe(2)
   })
 
-  it('get_comments gives the batch in order; resolve_comment clears it', async () => {
-    const r = await client.callTool({ name: 'get_comments', arguments: {} })
+  it('comments gives the batch in order; resolving through it clears it', async () => {
+    const r = await client.callTool({ name: 'comments', arguments: {} })
     const texts = (r.content as { type: string; text?: string }[])
       .filter((c) => c.type === 'text')
       .map((c) => c.text as string)
@@ -154,9 +154,41 @@ describe('comments', () => {
     expect(items[0].target.own_rule.selector).toBe('.buy')
     expect(items[1].target.do).toContain('new round')
     expect(srv.comments.pending().every((c) => c.status === 'working')).toBe(true)
-    for (const i of items)
-      await client.callTool({ name: 'resolve_comment', arguments: { id: i.id, note: 'done' } })
+    // Asked again: the same batch, marked delivered before, without pictures.
+    const again = await client.callTool({ name: 'comments', arguments: {} })
+    const againItems = (again.content as { type: string; text?: string }[])
+      .filter((c) => c.type === 'text' && c.text?.startsWith('{'))
+      .map((c) => JSON.parse(c.text as string))
+    expect(againItems.every((i) => i.previously_delivered)).toBe(true)
+    expect((again.content as { type: string }[]).some((c) => c.type === 'image')).toBe(false)
+    const done = await client.callTool({
+      name: 'comments',
+      arguments: { resolve: items.map((i) => ({ id: i.id, note: 'done' })) },
+    })
+    const body = JSON.parse((done.content as { text: string }[])[0]?.text ?? '{}')
+    expect(body.resolved).toHaveLength(3)
+    expect(body.comments).toEqual([])
     expect((await api('/api/comments')).comments).toEqual([])
+  })
+
+  it('comments with wait returns as soon as the user sends, and says when nothing came', async () => {
+    const textOf = (r: unknown) =>
+      ((r as { content: { type: string; text?: string }[] }).content ?? [])
+        .map((c) => c.text ?? '')
+        .join('\n')
+    const empty = await client.callTool({ name: 'comments', arguments: { wait: 1 } })
+    expect(textOf(empty)).toContain('No comments arrived in 1s')
+    const t0 = Date.now()
+    const waiting = client.callTool({ name: 'comments', arguments: { wait: 20 } })
+    await new Promise((ok) => setTimeout(ok, 300))
+    const c = await api('/api/comments', 'POST', {
+      target: { kind: 'object', object: 'object-001' },
+      text: 'Waited for',
+    })
+    await api('/api/comments/send', 'POST')
+    expect(textOf(await waiting)).toContain('Waited for')
+    expect(Date.now() - t0).toBeLessThan(10_000)
+    await client.callTool({ name: 'comments', arguments: { resolve: [{ id: c.id, note: 'ok' }] } })
   })
 
   it('"go" typed in the terminal hands over a batch the Stop hook missed', async () => {

@@ -131,8 +131,10 @@
       const link = [...document.querySelectorAll('link[rel~="stylesheet"]')].find(
         (l) => rel(l.href) === file,
       )
-      if (link) link.replaceWith(style)
-      else document.head.appendChild(style)
+      // A stylesheet this page doesn't link (one used by a nested frame, say picker/styles.css)
+      // must not land here, where its rules would hit this page's elements: reload instead.
+      if (!link) return send({ type: 'css-unlinked', file })
+      link.replaceWith(style)
     }
     style.textContent = text
     send({ type: 'css-applied', file })

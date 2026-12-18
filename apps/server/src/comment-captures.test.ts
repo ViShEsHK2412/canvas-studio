@@ -1,6 +1,6 @@
 // Comment pictures (docs/planning/12-comment-captures.md) without a browser: live pictures the app
 // uploads are kept and labelled; missing ones are re-rendered by a stub shooter; Send waits for them;
-// get_comments returns them in order; capture { comment } returns before and after.
+// the comments tool returns them in order; capture { comment } returns before and after.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -170,7 +170,7 @@ describe('comment captures', () => {
     expect(srv.comments.get(c.id).captures ?? []).toHaveLength(1)
   })
 
-  it('get_comments labels every picture; capture { comment } gives before and after', async () => {
+  it('comments labels every picture; capture { comment } gives before and after', async () => {
     const c = await api('/api/comments', 'POST', {
       target: element,
       text: 'Round it',
@@ -181,7 +181,7 @@ describe('comment captures', () => {
       missing: [],
     })
     await api('/api/comments/send', 'POST')
-    const r = await client.callTool({ name: 'get_comments', arguments: {} })
+    const r = await client.callTool({ name: 'comments', arguments: {} })
     const content = r.content as { type: string; text?: string }[]
     const meta = content.find((x) => x.text?.startsWith(`${c.id} pictures`))?.text ?? ''
     expect(meta).toContain('the element alone with a margin, as the user saw it')
@@ -237,7 +237,7 @@ describe('comment captures', () => {
 
     // Claude reads the user's screenshots first; before/after still compares the canvas's own picture.
     await api('/api/comments/send', 'POST')
-    const r = await client.callTool({ name: 'get_comments', arguments: {} })
+    const r = await client.callTool({ name: 'comments', arguments: {} })
     const meta =
       (r.content as { text?: string }[]).find((x) => x.text?.startsWith(`${c.id} pictures`))
         ?.text ?? ''

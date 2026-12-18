@@ -133,7 +133,8 @@ describe('a turn that follows the flow', () => {
   it('refuses "ran" for a skill that was never invoked, then accepts it once it was', async () => {
     const no = await call('report_skill', { step: 's1', status: 'ran', reason: 'checked type' })
     expect(no.isError).toBe(true)
-    expect(no.body).toMatch(/wasn't invoked this turn/)
+    expect(no.body.message).toMatch(/wasn't invoked this turn/)
+    expect(no.body.fix).toBeTruthy()
     await hook('skill', { tool_name: 'Skill', tool_input: { skill: 'emil-typography' } })
     const yes = await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
     expect(yes.isError).toBe(false)
@@ -261,7 +262,7 @@ describe('prompt steps', () => {
     )
     const r = await call('report_skill', { step: 'p1', status: 'skipped', reason: 'n/a' })
     expect(r.isError).toBe(true)
-    expect(String(r.body)).toMatch(/is a prompt/)
+    expect(r.body.message).toMatch(/is a prompt/)
     const held = (await fetch(`${base}/api/flow/hold?phase=build`).then((x) => x.json())) as {
       reason: string
     }

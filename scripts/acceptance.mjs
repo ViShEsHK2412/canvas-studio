@@ -324,10 +324,16 @@ try {
   }
   const got = await tool('get_object', { id })
   const rev = got.json?.revision
-  const upd = await tool('update_object', {
-    id,
-    base_revision: rev,
-    edits: [{ file: 'index.html', old_text: 'Acceptance</h1>', new_text: 'Changed by agent</h1>' }],
+  const upd = await tool('update_objects', {
+    updates: [
+      {
+        id,
+        base_revision: rev,
+        edits: [
+          { file: 'index.html', old_text: 'Acceptance</h1>', new_text: 'Changed by agent</h1>' },
+        ],
+      },
+    ],
   })
   const agentText = await until(async () =>
     frameOf(id)
@@ -346,10 +352,14 @@ try {
   )
 
   // Deal-breaker B: no path ends in a silent overwrite --------------------------------------
-  const stale = await tool('update_object', {
-    id,
-    base_revision: rev,
-    edits: [{ file: 'styles.css', old_text: 'padding: 24px', new_text: 'padding: 0' }],
+  const stale = await tool('update_objects', {
+    updates: [
+      {
+        id,
+        base_revision: rev,
+        edits: [{ file: 'styles.css', old_text: 'padding: 24px', new_text: 'padding: 0' }],
+      },
+    ],
   })
   check(
     'B1 a stale agent edit is a conflict',

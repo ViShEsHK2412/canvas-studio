@@ -13,6 +13,8 @@ type Reply = {
   errors?: string[]
   error?: string
   result?: unknown
+  width?: number
+  height?: number
 }
 export type ShellMessage =
   | { t: 'ready'; origin: string }
@@ -75,7 +77,12 @@ export function electronShell(): Shell | null {
       async shoot(req) {
         const r = await ask({ op: 'shoot', ...req }, 20_000)
         if (!r.ok || !r.data) throw new Error(r.error ?? 'capture failed')
-        return { data: Buffer.from(r.data, 'base64'), errors: r.errors ?? [], result: r.result }
+        return {
+          data: Buffer.from(r.data, 'base64'),
+          errors: r.errors ?? [],
+          result: r.result,
+          ...(r.width ? { width: r.width, height: r.height } : {}),
+        }
       },
       async idle() {
         send({ t: 'idle' } satisfies ShellMessage)

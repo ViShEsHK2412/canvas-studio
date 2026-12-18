@@ -58,18 +58,68 @@ export function isJunkFile(name: string): boolean {
   )
 }
 
+export interface Edit {
+  file: string
+  oldText: string
+  newText: string
+}
+
 export interface NewObject {
   name: string
-  files: Record<string, string>
+  /** Whole files. With `from`, they replace or add to the copied ones (null drops a copied file). */
+  files?: Record<string, string | null> | undefined
+  /** Copy every file of this object (assets included) on the server, then apply edits and files. */
+  from?: string | undefined
+  edits?: Edit[] | undefined
   viewport?: Partial<Viewport> | undefined
 }
 
 export interface UpdateInput {
   baseRevision: number
   files?: Record<string, string | null> | undefined
-  edits?: { file: string; oldText: string; newText: string }[] | undefined
+  edits?: Edit[] | undefined
   name?: string | undefined
   viewport?: Partial<Viewport> | undefined
+}
+
+/** Applies exact-text edits on top of `current` (+ pending `next`); throws on a missing or repeated old_text. */
+function applyEdits(
+  current: Record<string, string>,
+  next: Record<string, string | null>,
+  edits: Edit[],
+) {
+  for (const e of edits) {
+    checkObjectPath(e.file)
+    const text = next[e.file] ?? current[e.file]
+    if (typeof text !== 'string') throw new StoreError('edit_not_found', `No text file ${e.file}`)
+    const count = e.oldText === '' ? 0 : text.split(e.oldText).length - 1
+    if (count === 0)
+      throw new StoreError('edit_not_found', `old_text not found in ${e.file}`, {
+        file: e.file,
+        count,
+      })
+    if (count > 1)
+      throw new StoreError('edit_ambiguous', `old_text occurs ${count} times in ${e.file}`, {
+        file: e.file,
+        count,
+      })
+    next[e.file] = text.replace(e.oldText, () => e.newText)
+  }
+}
+
+/** The same error with a prefix saying which item of a batch it came from. */
+function within(prefix: string, e: unknown): unknown {
+  if (!(e instanceof StoreError) || e.message.startsWith(prefix)) return e
+  return new StoreError(e.code, `${prefix}: ${e.message}`, e.detail)
+}
+
+interface UpdatePlan {
+  id: string
+  m: Manifest
+  next: Record<string, string | null>
+  changed: string[]
+  name?: string
+  viewport?: Partial<Viewport>
 }
 
 export type StoreEvent =
@@ -552,6 +602,47 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       throw new StoreError('invalid', 'Every object needs index.html')
   }
 
+  /** One new object's files: written out, or copied from `from` with edits and overrides on top. */
+  private buildNew(o: NewObject): {
+    files: Record<string, string | Uint8Array>
+    viewport?: Viewport
+  } {
+    if (typeof o.name !== 'string' || !o.name.trim())
+      throw new StoreError('invalid', 'Every object needs a name')
+    if (!o.from) {
+      if (o.edits?.length) throw new StoreError('invalid', 'edits need from: <object id> to copy')
+      const files = Object.fromEntries(
+        Object.entries(o.files ?? {}).filter(([, t]) => t !== null),
+      ) as Record<string, string>
+      this.validateFiles(files, true)
+      return { files }
+    }
+    this.catchUp(o.from)
+    const source = this.manifest(o.from)
+    const text = this.readObject(o.from).files
+    const next: Record<string, string | null> = {}
+    applyEdits(text, next, o.edits ?? [])
+    for (const [p, t] of Object.entries(o.files ?? {})) {
+      checkObjectPath(p)
+      next[p] = t
+    }
+    const files: Record<string, string | Uint8Array> = { ...this.readAll(o.from) }
+    for (const [p, t] of Object.entries(next)) {
+      if (t === null) delete files[p]
+      else files[p] = t
+    }
+    const texts = Object.fromEntries(Object.entries(next).filter(([, t]) => t !== null)) as Record<
+      string,
+      string
+    >
+    this.validateFiles(texts, false)
+    if (!(files['index.html'] !== undefined))
+      throw new StoreError('invalid', 'Every object needs index.html')
+    if (Object.keys(files).length > LIMITS.files)
+      throw new StoreError('invalid', `Too many files (max ${LIMITS.files})`)
+    return { files, viewport: source.viewport }
+  }
+
   /** Create one or more objects, all or nothing (planning/04 create_objects). */
   createObjects(
     input: {
@@ -563,11 +654,14 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     if (!Array.isArray(input.objects) || input.objects.length === 0)
       throw new StoreError('invalid', 'objects must be a non-empty array')
     if (input.objects.length > 50) throw new StoreError('invalid', 'At most 50 objects per call')
-    for (const o of input.objects) {
-      if (typeof o.name !== 'string' || !o.name.trim())
-        throw new StoreError('invalid', 'Every object needs a name')
-      this.validateFiles(o.files ?? {}, true)
-    }
+    // Each object's full content (text and binary), built and checked before anything is written.
+    const contents = input.objects.map((o, i) => {
+      try {
+        return this.buildNew(o)
+      } catch (e) {
+        throw within(`objects[${i}]`, e)
+      }
+    })
     let round: Round
     if ('id' in input.round) {
       const found = this.ws.rounds.find((r) => r.id === (input.round as { id: string }).id)
@@ -584,12 +678,12 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     const ids: string[] = []
     const t = now()
     try {
-      for (const o of input.objects) {
+      for (const [i, o] of input.objects.entries()) {
         const id = `object-${String(this.ws.nextObject++).padStart(3, '0')}`
         ids.push(id)
         const dir = join(staging, id)
-        for (const [p, text] of Object.entries(o.files))
-          writeFileAtomic(join(dir, ...p.split('/')), text)
+        for (const [p, data] of Object.entries(contents[i]?.files ?? {}))
+          writeFileAtomic(join(dir, ...p.split('/')), data)
         const manifest: Manifest = {
           schema: 1,
           id,
@@ -597,7 +691,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
           round: round.id,
           revision: 1,
           contentHash: '',
-          viewport: clampViewport(o.viewport, DEFAULT_VIEWPORT),
+          viewport: clampViewport(o.viewport, contents[i]?.viewport ?? DEFAULT_VIEWPORT),
           entry: 'index.html',
           createdAt: t,
           updatedAt: t,
@@ -633,6 +727,32 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
 
   /** Revision-checked update (planning/04 §3). Edits are exact replacements; all apply or none. */
   updateObject(id: string, input: UpdateInput, by: Author) {
+    return this.commitUpdate(this.prepareUpdate(id, input), by)
+  }
+
+  /**
+   * Up to 25 objects in one change, all or nothing: every object is checked (revision, edits,
+   * limits) before any file is written.
+   */
+  updateObjects(items: (UpdateInput & { id: string })[], by: Author) {
+    if (!Array.isArray(items) || items.length === 0)
+      throw new StoreError('invalid', 'updates must be a non-empty array')
+    if (items.length > 25) throw new StoreError('invalid', 'At most 25 objects per call')
+    const ids = items.map((u) => u.id)
+    const twice = ids.find((id, i) => ids.indexOf(id) !== i)
+    if (twice)
+      throw new StoreError('invalid', `${twice} appears twice; merge its changes into one item`)
+    const plans = items.map((u) => {
+      try {
+        return this.prepareUpdate(u.id, u)
+      } catch (e) {
+        throw within(u.id, e)
+      }
+    })
+    return plans.map((p) => ({ id: p.id, ...this.commitUpdate(p, by) }))
+  }
+
+  private prepareUpdate(id: string, input: UpdateInput): UpdatePlan {
     this.catchUp(id)
     const m = this.manifest(id)
     if (input.baseRevision !== m.revision) {
@@ -644,23 +764,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     }
     const current = this.readObject(id).files
     const next: Record<string, string | null> = {}
-    for (const e of input.edits ?? []) {
-      checkObjectPath(e.file)
-      const text = next[e.file] ?? current[e.file]
-      if (typeof text !== 'string') throw new StoreError('edit_not_found', `No text file ${e.file}`)
-      const count = e.oldText === '' ? 0 : text.split(e.oldText).length - 1
-      if (count === 0)
-        throw new StoreError('edit_not_found', `old_text not found in ${e.file}`, {
-          file: e.file,
-          count,
-        })
-      if (count > 1)
-        throw new StoreError('edit_ambiguous', `old_text occurs ${count} times in ${e.file}`, {
-          file: e.file,
-          count,
-        })
-      next[e.file] = text.replace(e.oldText, () => e.newText)
-    }
+    applyEdits(current, next, input.edits ?? [])
     for (const [p, text] of Object.entries(input.files ?? {})) {
       checkObjectPath(p)
       if (text === null && p === 'index.html')
@@ -673,13 +777,20 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     >
     this.validateFiles(writes, false)
     const changed = Object.keys(next).filter((p) => next[p] !== (current[p] ?? null))
+    const plan: UpdatePlan = { id, m, next, changed }
+    if (typeof input.name === 'string') plan.name = input.name
+    if (input.viewport) plan.viewport = input.viewport
+    return plan
+  }
+
+  private commitUpdate({ id, m, next, changed, name, viewport }: UpdatePlan, by: Author) {
     let renamed = false
-    if (typeof input.name === 'string' && input.name.trim() && input.name.trim() !== m.name) {
-      m.name = input.name.trim().slice(0, LIMITS.nameLength)
+    if (typeof name === 'string' && name.trim() && name.trim() !== m.name) {
+      m.name = name.trim().slice(0, LIMITS.nameLength)
       renamed = true
     }
-    if (input.viewport) {
-      m.viewport = clampViewport(input.viewport, m.viewport)
+    if (viewport) {
+      m.viewport = clampViewport(viewport, m.viewport)
       const l = this.ws.objects[id]
       if (l) {
         l.width = m.viewport.width
@@ -701,10 +812,10 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       this.hist.event({ by, type: 'update', id, revision: m.revision })
     }
     this.writeManifest(m)
-    if (input.viewport) this.saveWorkspace()
+    if (viewport) this.saveWorkspace()
     if (changed.length)
       this.emit('change', { type: 'object.changed', id, revision: m.revision, files: changed, by })
-    else if (renamed || input.viewport) this.emit('change', { type: 'object.renamed', id })
+    else if (renamed || viewport) this.emit('change', { type: 'object.renamed', id })
     return { revision: m.revision, changed }
   }
 

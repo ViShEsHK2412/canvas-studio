@@ -250,8 +250,9 @@ async function shoot(r) {
   try {
     return await Promise.race([shootIn(r, slot), limit])
   } catch (e) {
-    const stuck = shotWins.get(slot)
-    shotWins.delete(slot)
+    const key = `${slot}:${r.dpr === 2 ? 2 : 1}`
+    const stuck = shotWins.get(key)
+    shotWins.delete(key)
     if (stuck && !stuck.isDestroyed()) {
       stuck.webContents.forcefullyCrashRenderer()
       stuck.destroy()
@@ -262,35 +263,72 @@ async function shoot(r) {
   }
 }
 
+/** CSS states forced on the first match over the DevTools protocol (mirrors forceState, thumbs.ts). */
+async function forceState(dbg, force) {
+  await dbg.sendCommand('DOM.enable')
+  await dbg.sendCommand('CSS.enable')
+  const doc = await dbg.sendCommand('DOM.getDocument', { depth: 0 })
+  const found = await dbg.sendCommand('DOM.querySelector', {
+    nodeId: doc.root.nodeId,
+    selector: force.selector,
+  })
+  if (!found.nodeId) throw new Error(`No element matches ${force.selector}`)
+  await dbg.sendCommand('CSS.forcePseudoState', {
+    nodeId: found.nodeId,
+    forcedPseudoClasses: force.states,
+  })
+}
+
 async function shootIn(r, slot) {
-  let shotWin = shotWins.get(slot)
+  const dpr = r.dpr === 2 ? 2 : 1
+  // A window's pixel ratio is fixed when it is made, so each ratio gets its own window.
+  const key = `${slot}:${dpr}`
+  let shotWin = shotWins.get(key)
   if (!shotWin || shotWin.isDestroyed()) {
     shotWin = new BrowserWindow({
       show: false,
       width: r.width,
       height: r.height,
       useContentSize: true,
-      webPreferences: { offscreen: { deviceScaleFactor: 1 }, backgroundThrottling: false },
+      webPreferences: { offscreen: { deviceScaleFactor: dpr }, backgroundThrottling: false },
     })
     shotWin.webContents.setAudioMuted(true)
-    shotWins.set(slot, shotWin)
+    shotWins.set(key, shotWin)
   }
   const wc = shotWin.webContents
   shotWin.setContentSize(r.width, r.height)
+  const dbg = wc.debugger
+  const needDbg = !!(r.colorScheme || r.force)
+  if (needDbg && !dbg.isAttached()) dbg.attach('1.3')
   const errors = []
   const onConsole = (e) => {
     if (e.level === 'error') errors.push(String(e.message).slice(0, 300))
   }
   wc.on('console-message', onConsole)
   try {
+    if (dbg.isAttached())
+      await dbg
+        .sendCommand('Emulation.setEmulatedMedia', {
+          features: r.colorScheme ? [{ name: 'prefers-color-scheme', value: r.colorScheme }] : [],
+        })
+        .catch(() => {})
     await Promise.race([wc.loadURL(r.url).catch(() => {}), wait(8000)])
     await wait(r.waitMs)
+    if (r.force) await forceState(dbg, r.force)
     const result = r.script ? await wc.executeJavaScript(r.script) : undefined
+    const clip = r.clipFromScript && result?.clip ? result.clip : r.clip
     const rect = {
-      x: Math.round(r.clip.x),
-      y: Math.round(r.clip.y),
-      width: Math.round(r.clip.width),
-      height: Math.round(r.clip.height),
+      x: Math.round(clip.x),
+      y: Math.round(clip.y),
+      width: Math.round(clip.width),
+      height: Math.round(clip.height),
+    }
+    // Past the bottom of the window (a full-page picture): grow the window to the content.
+    if (rect.y + rect.height > r.height) {
+      shotWin.setContentSize(r.width, Math.min(8000, rect.y + rect.height))
+      await wait(200)
+      wc.invalidate()
+      await wait(100)
     }
     let img
     try {
@@ -301,14 +339,19 @@ async function shootIn(r, slot) {
       await wait(150)
       img = await wc.capturePage(rect)
     }
-    if (r.scale < 1)
-      img = img.resize({
-        width: Math.max(1, Math.round(rect.width * r.scale)),
-        height: Math.max(1, Math.round(rect.height * r.scale)),
-        quality: 'best',
-      })
+    const scale =
+      r.clipFromScript && r.maxEdge
+        ? Math.min(1, r.maxEdge / (Math.max(rect.width, rect.height) * dpr))
+        : r.scale
+    const want = {
+      width: Math.max(1, Math.round(rect.width * dpr * scale)),
+      height: Math.max(1, Math.round(rect.height * dpr * scale)),
+    }
+    const got = img.getSize()
+    if (got.width !== want.width || got.height !== want.height)
+      img = img.resize({ ...want, quality: 'best' })
     const data = r.format === 'png' ? img.toPNG() : img.toJPEG(r.quality)
-    return { data: data.toString('base64'), errors, result }
+    return { data: data.toString('base64'), errors, result, ...img.getSize() }
   } finally {
     wc.off('console-message', onConsole)
     await wc.loadURL('about:blank').catch(() => {})

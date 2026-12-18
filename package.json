@@ -26,7 +26,9 @@
     "ds:theme": "node scripts/ds-theme.ts",
     "ds:check": "node scripts/ds-theme.ts --check",
     "ds:validate": "node scripts/ds-validate.ts",
-    "ds:baseline": "node scripts/ds-validate.ts --baseline"
+    "ds:baseline": "node scripts/ds-validate.ts --baseline",
+    "mcp:bench": "node scripts/mcp-bench.ts",
+    "mcp:log": "node scripts/mcp-log-report.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

@@ -361,6 +361,11 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
     return { batch, count: drafts.length }
   }
 
+  /** The last comments Claude finished, oldest first: what the user asked for (guide taste). */
+  recentDone(n: number): Comment[] {
+    return this.data.comments.filter((c) => c.status === 'done' && !c.couldNotDo).slice(-n)
+  }
+
   /** Sent comments not done yet, in batch order. */
   pending(): Comment[] {
     return this.list().filter((c) => c.status === 'sent' || c.status === 'working')

@@ -1519,6 +1519,13 @@ export class CanvasEngine {
       case 'css-applied':
         this.on.object?.(o.view.id, d)
         break
+      case 'css-unlinked':
+        // The page doesn't link that stylesheet (a nested frame does): only a reload picks it up.
+        this.post(o, { type: 'reload' })
+        o.readyAt = 0
+        o.pongAt = 0
+        o.touchedAt = performance.now()
+        break
       case 'layers':
         if (!this.layerData.has(o.view.id)) break
         this.layerData.set(o.view.id, { xray: d.xray, lint: d.lint })

@@ -9,6 +9,50 @@ import type { Browser, Page } from 'playwright-core'
 import { writeFileAtomic } from '../store/atomic.ts'
 
 const SETTLE_MS = 900
+
+/** What the settle script reports about the page it pictured. */
+export interface PageFacts {
+  viewport?: [number, number]
+  /** Content size, CSS px: larger than the viewport means part of it was not pictured. */
+  content?: [number, number]
+  /** Elements matching the selector (the first is pictured). */
+  matches?: number
+  missing?: boolean
+  clip?: { x: number; y: number; width: number; height: number }
+}
+
+/**
+ * Runs in the page before a capture: wait for fonts and images, finish finite animations and
+ * transitions, hide the caret, then report the content size and the box to picture.
+ */
+export function settleScript(o: { selector?: string | undefined; fullPage?: boolean | undefined }) {
+  return `(async () => {
+  const sel = ${JSON.stringify(o.selector ?? null)}, full = ${!!o.fullPage}
+  try { await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 2000))]) } catch {}
+  await Promise.all([...document.images].map((i) => (i.complete ? 0 : i.decode().catch(() => 0))))
+  for (const a of document.getAnimations()) {
+    try { if (a.effect && a.effect.getComputedTiming().endTime !== Infinity) a.finish() } catch {}
+  }
+  const st = document.createElement('style')
+  st.textContent = '*{caret-color:transparent!important}'
+  document.head.appendChild(st)
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  const de = document.documentElement
+  const cw = Math.max(de.scrollWidth, document.body ? document.body.scrollWidth : 0)
+  const ch = Math.min(8000, Math.max(de.scrollHeight, document.body ? document.body.scrollHeight : 0))
+  const out = { content: [cw, ch] }
+  if (sel) {
+    let els
+    try { els = [...document.querySelectorAll(sel)] } catch { return { missing: true } }
+    if (!els.length) return { missing: true }
+    const r = els[0].getBoundingClientRect(), pad = 8
+    const x = Math.max(0, Math.floor(r.left + scrollX - pad)), y = Math.max(0, Math.floor(r.top + scrollY - pad))
+    out.matches = els.length
+    out.clip = { x, y, width: Math.max(1, Math.ceil(r.width + pad * 2)), height: Math.max(1, Math.ceil(r.height + pad * 2)) }
+  } else if (full) out.clip = { x: 0, y: 0, width: innerWidth, height: Math.max(innerHeight, ch) }
+  return out
+})()`
+}
 const LOAD_TIMEOUT_MS = 8000
 
 /** `.canvas/thumbs/<id>/<contentHash>-<time>.jpg`, one file per object. */
@@ -55,10 +99,44 @@ export interface ShotRequest {
   slot?: number
   /** A script evaluated in the page after the wait; its (JSON) value comes back as `result`. */
   script?: string
+  /** Device pixel ratio (default 1). 2 gives sharp small text in a crop. */
+  dpr?: number
+  /** Emulated prefers-color-scheme. */
+  colorScheme?: 'light' | 'dark'
+  /** CSS states (hover, focus, focus-visible, active) forced on the first match, before `script`. */
+  force?: { selector: string; states: string[] }
+  /** Take the clip from the script's result (`result.clip`, CSS px, may go past the viewport). */
+  clipFromScript?: boolean
+  /** With clipFromScript: scale so the picture's long edge is at most this many pixels. */
+  maxEdge?: number
+}
+
+/** The box and scale a shot ends up with, once a script may have chosen the clip. */
+export function resolveShot(r: ShotRequest, result: unknown) {
+  const c = (result as { clip?: ShotRequest['clip'] } | undefined)?.clip
+  const clip = r.clipFromScript && c ? c : r.clip
+  const dpr = r.dpr ?? 1
+  const scale =
+    r.clipFromScript && r.maxEdge
+      ? Math.min(1, r.maxEdge / (Math.max(clip.width, clip.height) * dpr))
+      : r.scale
+  return {
+    clip,
+    scale,
+    width: Math.max(1, Math.round(clip.width * dpr * scale)),
+    height: Math.max(1, Math.round(clip.height * dpr * scale)),
+  }
 }
 
 export interface Shooter {
-  shoot(req: ShotRequest): Promise<{ data: Buffer; errors: string[]; result?: unknown }>
+  shoot(req: ShotRequest): Promise<{
+    data: Buffer
+    errors: string[]
+    result?: unknown
+    /** The picture's size, when the shooter knows it. */
+    width?: number
+    height?: number
+  }>
   /** Free what it holds when idle; the next shoot opens it again. */
   idle(): Promise<void>
   /** How many pages it can render at once (default 1). */
@@ -68,25 +146,30 @@ export interface Shooter {
 /** Headless Chrome through playwright-core (needs Chrome installed). */
 export function chromeShooter(): Shooter {
   let browser: Browser | null = null
-  let page: Page | null = null
-  const open = async () => {
-    if (page) return page
+  // One page per device pixel ratio: a context's ratio is fixed when it is made.
+  const pages = new Map<number, Page>()
+  const open = async (dpr: number) => {
+    const have = pages.get(dpr)
+    if (have) return have
     const { chromium } = await import('playwright-core')
-    browser = await chromium.launch({
+    browser ??= await chromium.launch({
       channel: 'chrome',
       headless: true,
       args: ['--disable-extensions', '--mute-audio'],
     })
+    // The ratio only takes effect with an explicit viewport (checked: without one it stays 1).
     const context = await browser.newContext({
-      deviceScaleFactor: 1,
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: dpr,
       reducedMotion: 'no-preference',
     })
-    page = await context.newPage()
+    const page = await context.newPage()
+    pages.set(dpr, page)
     return page
   }
   return {
     async shoot(r) {
-      const p = await open()
+      const p = await open(r.dpr ?? 1)
       const errors: string[] = []
       const onError = (e: Error) => errors.push(e.message.split('\n')[0] as string)
       const onConsole = (m: { type(): string; text(): string }) => {
@@ -94,21 +177,44 @@ export function chromeShooter(): Shooter {
       }
       p.on('pageerror', onError)
       p.on('console', onConsole)
+      let cdp: Awaited<ReturnType<ReturnType<Page['context']>['newCDPSession']>> | null = null
       try {
         await p.setViewportSize({ width: r.width, height: r.height })
+        // null keeps the last scheme (checked), so reset to light explicitly.
+        await p.emulateMedia({ colorScheme: r.colorScheme ?? 'light' })
         await p.goto(r.url, { waitUntil: 'load', timeout: LOAD_TIMEOUT_MS }).catch(() => {})
         await p.waitForTimeout(r.waitMs)
+        // Opened after navigation: a session from before a cross-site load pictures at 1x.
+        const session = await p.context().newCDPSession(p)
+        cdp = session
+        if (r.force) await forceState((m, a) => session.send(m as never, a as never), r.force)
         const result = r.script ? await p.evaluate(r.script) : undefined
+        const shot = resolveShot(r, result)
+        // Raw screenshots ignore the context's ratio (checked): set it on this session; it ends
+        // when the session detaches.
+        if ((r.dpr ?? 1) !== 1)
+          await session.send('Emulation.setDeviceMetricsOverride', {
+            width: r.width,
+            height: r.height,
+            deviceScaleFactor: r.dpr ?? 1,
+            mobile: false,
+          })
         // CDP's clip scale downsizes in the browser, so no image library is needed.
-        const cdp = await p.context().newCDPSession(p)
-        const shot = (await cdp.send('Page.captureScreenshot', {
+        const out = (await session.send('Page.captureScreenshot', {
           format: r.format,
           ...(r.format === 'jpeg' ? { quality: r.quality } : {}),
-          clip: { ...r.clip, scale: r.scale },
+          clip: { ...shot.clip, scale: shot.scale },
+          captureBeyondViewport: shot.clip.y + shot.clip.height > r.height + 1,
         })) as { data: string }
-        await cdp.detach().catch(() => {})
-        return { data: Buffer.from(shot.data, 'base64'), errors, result }
+        return {
+          data: Buffer.from(out.data, 'base64'),
+          errors,
+          result,
+          width: shot.width,
+          height: shot.height,
+        }
       } finally {
+        await cdp?.detach().catch(() => {})
         p.off('pageerror', onError)
         p.off('console', onConsole)
         await p.goto('about:blank').catch(() => {})
@@ -117,10 +223,26 @@ export function chromeShooter(): Shooter {
     async idle() {
       const b = browser
       browser = null
-      page = null
+      pages.clear()
       await b?.close().catch(() => {})
     },
   }
+}
+
+/** Force CSS states on the first element matching a selector, over the DevTools protocol. */
+export async function forceState(
+  send: (method: string, params?: object) => Promise<unknown>,
+  force: { selector: string; states: string[] },
+) {
+  await send('DOM.enable')
+  await send('CSS.enable')
+  const doc = (await send('DOM.getDocument', { depth: 0 })) as { root: { nodeId: number } }
+  const found = (await send('DOM.querySelector', {
+    nodeId: doc.root.nodeId,
+    selector: force.selector,
+  })) as { nodeId: number }
+  if (!found.nodeId) throw new Error(`No element matches ${force.selector}`)
+  await send('CSS.forcePseudoState', { nodeId: found.nodeId, forcedPseudoClasses: force.states })
 }
 
 export class ThumbRenderer {
@@ -182,8 +304,11 @@ export class ThumbRenderer {
   }
 
   /**
-   * Render one object now (the agent's `capture`), at its viewport, and return the image plus any
-   * page errors seen while it loaded. `maxEdge` scales the long edge down (never up).
+   * Render one object now (the agent's `capture`) and return the image plus any page errors seen
+   * while it loaded. Before the picture the page settles: fonts and images loaded, finite
+   * animations and transitions finished, the caret hidden. `maxEdge` scales the long edge down
+   * (never up). `selector` crops to an element, `fullPage` takes the whole content height,
+   * `width` renders at another viewport width.
    */
   render(
     id: string,
@@ -193,13 +318,27 @@ export class ThumbRenderer {
       format?: 'png' | 'jpeg' | undefined
       /** Only this box of the page (CSS px), e.g. one element for a comment capture. */
       clip?: { x: number; y: number; width: number; height: number } | undefined
+      selector?: string | undefined
+      fullPage?: boolean | undefined
+      width?: number | undefined
+      dpr?: number | undefined
+      colorScheme?: 'light' | 'dark' | undefined
+      state?: 'hover' | 'focus' | 'focus-visible' | 'active' | undefined
     } = {},
-  ): Promise<{ data: Buffer; width: number; height: number; errors: string[] }> {
+  ): Promise<{
+    data: Buffer
+    width: number
+    height: number
+    errors: string[]
+    page: PageFacts
+  }> {
     return this.exclusive(0, async () => {
       if (this.closed) throw new Error('Renderer closed')
       if (this.idleTimer) clearTimeout(this.idleTimer)
       const t = this.opts.target(id)
       if (!t) throw new Error(`No object ${id}`)
+      const vw = opts.width ?? t.width
+      const vh = t.height
       try {
         const box = opts.clip
           ? (() => {
@@ -208,31 +347,62 @@ export class ThumbRenderer {
               return {
                 x,
                 y,
-                width: Math.max(1, Math.min(t.width - x, Math.ceil(opts.clip.width))),
-                height: Math.max(1, Math.min(t.height - y, Math.ceil(opts.clip.height))),
+                width: Math.max(1, Math.min(vw - x, Math.ceil(opts.clip.width))),
+                height: Math.max(1, Math.min(vh - y, Math.ceil(opts.clip.height))),
               }
             })()
-          : { x: 0, y: 0, width: t.width, height: t.height }
-        const scale = Math.min(1, (opts.maxEdge ?? 1280) / Math.max(box.width, box.height))
+          : { x: 0, y: 0, width: vw, height: vh }
+        const dpr = opts.dpr ?? 1
+        const maxEdge = opts.maxEdge ?? 1280
+        const scale = Math.min(1, maxEdge / (Math.max(box.width, box.height) * dpr))
         const format = opts.format ?? 'jpeg'
-        const { data, errors } = await this.shooter.shoot({
+        const { data, errors, result, ...size } = await this.shooter.shoot({
           url: this.url(id),
-          width: t.width,
-          height: t.height,
+          width: vw,
+          height: vh,
           waitMs: Math.min(10_000, Math.max(0, opts.waitMs ?? SETTLE_MS)),
           format,
           quality: 85,
           clip: box,
           scale,
+          dpr,
+          ...(opts.colorScheme ? { colorScheme: opts.colorScheme } : {}),
+          ...(opts.state && opts.selector
+            ? { force: { selector: opts.selector, states: [opts.state] } }
+            : {}),
+          script: settleScript({ selector: opts.selector, fullPage: opts.fullPage }),
+          clipFromScript: !opts.clip && !!(opts.selector || opts.fullPage),
+          maxEdge,
         })
-        // A full-size JPEG is also a fresh snapshot for the canvas.
-        if (!opts.clip && this.opts.target(id)?.hash === t.hash && format === 'jpeg' && scale === 1)
+        const page = (result ?? {}) as PageFacts
+        if (page.missing) throw new Error(`No element matches ${opts.selector}`)
+        const plain = !opts.clip && !opts.selector && !opts.fullPage && !opts.width
+        const usual = dpr === 1 && !opts.colorScheme && !opts.state
+        // A full-size plain JPEG is also a fresh snapshot for the canvas.
+        if (
+          plain &&
+          usual &&
+          this.opts.target(id)?.hash === t.hash &&
+          format === 'jpeg' &&
+          scale === 1
+        )
           this.opts.save(id, t.hash, data)
+        const used = resolveShot(
+          {
+            clip: box,
+            scale,
+            dpr,
+            clipFromScript: !opts.clip && !!(opts.selector || opts.fullPage),
+            maxEdge,
+          } as ShotRequest,
+          result,
+        )
         return {
           data,
-          width: Math.round(box.width * scale),
-          height: Math.round(box.height * scale),
+          width: size.width ?? used.width,
+          height: size.height ?? used.height,
           errors,
+          page: { ...page, viewport: [vw, vh] },
         }
       } finally {
         this.rest()
@@ -240,7 +410,7 @@ export class ThumbRenderer {
     })
   }
 
-  /** Load an object at its viewport and evaluate `script` in it (the agent's check_spacing). */
+  /** Load an object at its viewport and evaluate `script` in it (the agent's inspect). */
   evaluate(
     id: string,
     script: string,

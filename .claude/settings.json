@@ -55,7 +55,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__canvas__(create_objects|update_object)",
+        "matcher": "mcp__canvas__(create_objects|update_objects?|set_style)",
         "hooks": [
           {
             "type": "command",

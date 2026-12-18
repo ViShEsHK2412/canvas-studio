@@ -37,7 +37,7 @@ From any folder, ask Claude Code things like "5 variants of a pricing card" (a n
 
 This repo's `.claude/settings.json` adds the hooks: canvas comments wake an idle session (`scripts/comments-hook.mjs`) and the skill flow is enforced per turn (`scripts/flow-hook.mjs`), which also hands Claude the flow's prompt blocks with every message and again after compaction. Copy the `hooks` block into another project's settings to get them there too.
 
-Tools: `get_workspace` (rounds, objects, your selection, what's on screen, the skill flow), `get_object`, `create_objects`, `update_object` (revision-checked exact edits), `arrange`, `delete_objects` (to the trash), `capture` (pictures, max 8 per call), `get_comments` / `resolve_comment`, `report_skill`, `check_spacing`.
+Tools: `get_workspace` (rounds, objects, your selection in detail, what's on screen, what you did since its last look, the element you picked with its CSS cascade, the skill flow), `get_object` (files, line ranges or an outline), `create_objects` (from scratch or from an object plus edits), `update_objects` and `set_style` (revision-checked edits; each answers with what changed on the page and the rule that did it), `find`, `inspect` (layout tree and problems), `capture` (pictures: crops, full page, widths, dark, hover; max 8 per call), `check_spacing`, `arrange`, `delete_objects` (to the trash), `comments` (your sent comments; resolve and wait in the same tool), `report_skill`.
 
 An object stuck in a loop is stopped after 5 s without an answer and marked "not responding"; the others keep running. It runs again when its code changes or when you double-click it.
 
