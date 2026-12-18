@@ -710,3 +710,77 @@ describe('step 9: fewer tools, undo, retry hints, a stable tool list', () => {
     expect(stale.retry).toBe('after re-reading the object')
   })
 })
+
+describe('planning 20: design lint on every write', () => {
+  it('reports lint on create, then only what each edit added or fixed', async () => {
+    const made = await call('create_objects', {
+      round: { name: 'Lint' },
+      objects: [
+        {
+          name: 'L',
+          files: {
+            'index.html':
+              '<!doctype html><link rel="stylesheet" href="styles.css"><div class="c">x</div>',
+            'styles.css':
+              ':root { --color-ink: #111; --space-4: 16px; }\n.c { color: #111; padding: 16px; }\n',
+          },
+        },
+      ],
+    })
+    const o = made.objects[0]
+    expect(o.lint.count).toBe(1)
+    expect(o.lint.first[0].fix).toContain('var(--color-ink)')
+    const fixed = await update({
+      id: o.id,
+      base_revision: 1,
+      edits: [
+        {
+          file: 'styles.css',
+          old_text: 'color: #111;',
+          new_text: 'color: var(--color-ink); margin: 13px;',
+        },
+      ],
+    })
+    expect(fixed.lint.fixed).toBe(1)
+    expect(fixed.lint.new.map((f: { rule: string }) => f.rule)).toEqual(['no-off-scale'])
+    expect(fixed.lint.remaining).toBe(1)
+    const styled = await call('set_style', {
+      id: o.id,
+      selector: '.c',
+      set: { transition: 'all 200ms' },
+    })
+    expect(styled.lint.new.map((f: { rule: string }) => f.rule).sort()).toEqual([
+      'reduced-motion',
+      'transition-all',
+    ])
+    // A variant repeats none of its source's findings, only what its edits added.
+    const variants = await call('create_objects', {
+      round: { name: 'Lint variants' },
+      objects: [
+        { name: 'Same', from: o.id },
+        {
+          name: 'Worse',
+          from: o.id,
+          edits: [
+            {
+              file: 'styles.css',
+              old_text: 'padding: 16px;',
+              new_text: 'padding: 16px; color: #abcdef;',
+            },
+          ],
+        },
+      ],
+    })
+    expect(variants.objects[0].lint).toBeUndefined()
+    expect(variants.objects[1].lint.new.map((f: { rule: string }) => f.rule)).toEqual([
+      'no-raw-colors',
+    ])
+    // An edit that changes nothing lint sees says nothing about lint.
+    const quiet = await update({
+      id: o.id,
+      base_revision: styled.revision,
+      edits: [{ file: 'index.html', old_text: '>x<', new_text: '>y<' }],
+    })
+    expect(quiet.lint).toBeUndefined()
+  })
+})

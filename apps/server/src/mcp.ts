@@ -13,6 +13,13 @@ import { guide, TOPICS } from './guides.ts'
 import { type CallRecord, logged } from './mcp-log.ts'
 import { checkScripts } from './objects/check.ts'
 import { diffSnaps, type Snap, snapshotScript, styleEffect } from './objects/diff.ts'
+import {
+  type Finding,
+  type LintOptions,
+  lintDelta,
+  lintObject,
+  lintReport,
+} from './objects/lint.ts'
 import { cascadeView, cssOutline, inspectScript } from './objects/outline.ts'
 import { applyStyle } from './objects/style.ts'
 import type { Store } from './store/store.ts'
@@ -207,6 +214,8 @@ export interface McpDeps {
   activity?: Activity
   /** What the user kept and deleted (planning 18b step 8), for guide taste. */
   taste?: Taste
+  /** The user's lint policy (planning 20): rules switched off, a project system's tokens. */
+  lintOptions?: () => LintOptions
 }
 
 /** Page snapshots kept for the next edit's "before". */
@@ -226,6 +235,12 @@ interface LintBand {
   suggestion?: number
   token?: string
   selector?: string
+}
+
+/** A new object's lint, short: counts per rule and the first few fixes (inspect { lint } has all). */
+function lintSummary(found: Finding[]) {
+  const r = lintReport(found)
+  return { count: r.count, by_rule: r.by_rule, first: r.findings.slice(0, 3) }
 }
 
 /** What the agent needs from a lint result: the fixes, one per selector and spacing, not the geometry. */
@@ -312,6 +327,21 @@ export function createMcp(deps: McpDeps) {
     } catch (e) {
       return { diff: { unavailable: (e as Error).message } }
     }
+  }
+
+  // --- design lint (planning 20 step 1): static, so it runs on every write ------------------------
+  const lintOf = (id: string): Finding[] => {
+    try {
+      return lintObject(store.readObject(id).files, deps.lintOptions?.())
+    } catch {
+      return []
+    }
+  }
+  /** Lint before a write, per object, to report only what the write added. */
+  const lintBefore = (ids: string[]) => new Map(ids.map((id) => [id, lintOf(id)]))
+  const lintAfter = (id: string, was: Map<string, Finding[]>) => {
+    const d = lintDelta(was.get(id) ?? [], lintOf(id))
+    return d ? { lint: d } : {}
   }
 
   const captureMany = async (
@@ -715,7 +745,7 @@ export function createMcp(deps: McpDeps) {
         _meta: ALWAYS_LOAD,
         title: 'Update objects',
         annotations: { destructiveHint: false },
-        description: `Change 1–25 existing objects in one call (new objects: create_objects; one CSS rule: set_style). Each needs base_revision from get_object. All or nothing: a conflict or bad edit writes nothing and the error names the object. Returns each new revision, changed files and diff: what changed on the page (styles and text with the rule that set them at file:line, what moved, layout issues added or fixed; says when nothing visible changed). Diffs cover the first ${MAX_DIFFED} objects.`,
+        description: `Change 1–25 existing objects in one call (new objects: create_objects; one CSS rule: set_style). Each needs base_revision from get_object. All or nothing: a conflict or bad edit writes nothing and names the object. Returns each new revision, changed files, diff: what changed on the page (styles and text with the rule at file:line, what moved, layout issues added or fixed; says when nothing visible changed) and lint: design-lint findings added or fixed. Diffs cover the first ${MAX_DIFFED} objects.`,
         inputSchema: z.object({
           updates: z.array(z.object(updateItem)).min(1).max(25).describe('1–25 objects, each once'),
           capture: CAPTURE,
@@ -742,6 +772,7 @@ export function createMcp(deps: McpDeps) {
             )
           const was = new Map<string, Snap | string>()
           for (const id of diffed) if (store.has(id)) was.set(id, await before(id))
+          const linted = lintBefore(updates.map((u) => u.id).filter((id) => store.has(id)))
           const res = undo
             ? [
                 {
@@ -761,7 +792,11 @@ export function createMcp(deps: McpDeps) {
           const results = []
           for (const r of res) {
             const w = was.get(r.id)
-            results.push({ ...updated(r), ...(w ? await pageDiff(r.id, r.revision, w) : {}) })
+            results.push({
+              ...updated(r),
+              ...(w ? await pageDiff(r.id, r.revision, w) : {}),
+              ...lintAfter(r.id, linted),
+            })
           }
           const out = text({ results })
           deps.flow?.built()
@@ -786,7 +821,7 @@ export function createMcp(deps: McpDeps) {
         title: 'Set style',
         annotations: { destructiveHint: false, idempotentHint: true },
         description:
-          "Change one CSS rule in an object's styles.css by its selector: set or remove properties. Edits the last rule with that selector (inside media when given) or adds the rule at the end; the rest of the file is kept as written. No old_text needed. Returns the new revision, the rule's file:line, diff (as in update_objects) and effect: how many elements the selector matches, plus any property the page ignores and why (dropped as invalid, or a stronger rule wins, at its file:line).",
+          "Change one CSS rule in an object's styles.css by its selector: set or remove properties. Edits the last rule with that selector (inside media when given) or adds the rule at the end; the rest of the file is kept as written. No old_text needed. Returns the new revision, the rule's file:line, diff and lint (as in update_objects) and effect: how many elements the selector matches, plus any property the page ignores and why (dropped as invalid, or a stronger rule wins, at its file:line).",
         inputSchema: z.object({
           id: z.string().describe(ID),
           selector: z.string().describe('As written in the file, e.g. ".card .title"'),
@@ -834,6 +869,7 @@ export function createMcp(deps: McpDeps) {
               `${id} is at revision ${o.manifest.revision}, not ${base_revision}`,
             )
           const was = report ? await before(id) : undefined
+          const linted = lintBefore([id])
           const res = store.updateObject(
             id,
             { baseRevision: base_revision ?? o.manifest.revision, files: { 'styles.css': r.css } },
@@ -853,6 +889,7 @@ export function createMcp(deps: McpDeps) {
                   props.length ? { selector, props, ...(media ? { media } : {}) } : undefined,
                 )
               : {}),
+            ...lintAfter(id, linted),
           })
           deps.flow?.built()
           if (capture) out.content.push(...(await captureMany([id], {})))
@@ -870,7 +907,7 @@ export function createMcp(deps: McpDeps) {
         title: 'Create objects',
         annotations: { destructiveHint: false },
         description:
-          'Make new objects, 1–50 per call, all or nothing; placement is automatic. For a variant, pass from: <id> with edits (or files): the server copies the rest, assets included, so nothing is re-sent. Otherwise files must include index.html (link styles.css). Start a new round per request; add to an existing round only when the user asks. Returns each id, revision 1 and url.',
+          'Make new objects, 1–50 per call, all or nothing; placement is automatic. For a variant, pass from: <id> with edits (or files): the server copies the rest, assets included, so nothing is re-sent. Otherwise files must include index.html (link styles.css). Start a new round per request; add to an existing round only when the user asks. Returns each id, revision 1, url and lint: design-lint findings, if any.',
         inputSchema: z.object({
           round: z
             .union([
@@ -904,6 +941,9 @@ export function createMcp(deps: McpDeps) {
       },
       async ({ round, objects, capture }) => {
         try {
+          const fromLint = lintBefore([
+            ...new Set(objects.flatMap((o) => (o.from && store.has(o.from) ? [o.from] : []))),
+          ])
           const res = store.createObjects(
             { round, objects: objects.map((o) => ({ ...o, edits: toEdits(o.edits) })) },
             'agent',
@@ -919,12 +959,23 @@ export function createMcp(deps: McpDeps) {
           })
           const summary = text({
             round: res.round,
-            objects: res.ids.map((id) => ({
-              id,
-              name: store.manifest(id).name,
-              revision: 1,
-              url: `http://${id}.obj.localhost:${deps.port}/`,
-            })),
+            objects: res.ids.map((id, i) => {
+              // A variant reports only what it changed against its source, not the findings it copied.
+              const from = objects[i]?.from
+              const found = lintOf(id)
+              const lint = from
+                ? lintDelta(fromLint.get(from) ?? [], found)
+                : found.length
+                  ? lintSummary(found)
+                  : undefined
+              return {
+                id,
+                name: store.manifest(id).name,
+                revision: 1,
+                url: `http://${id}.obj.localhost:${deps.port}/`,
+                ...(lint ? { lint } : {}),
+              }
+            }),
             ...(warnings.length ? { warnings } : {}),
           })
           deps.flow?.built()
@@ -1084,7 +1135,7 @@ export function createMcp(deps: McpDeps) {
       {
         title: 'Inspect',
         description:
-          "An object's rendered layout as a compact tree: selector, box [x, y, w, h], the styles that differ from the default or the parent, a text excerpt, and flags (overflows, content-clipped, clipped-by-parent, overlaps-sibling, offscreen, zero-size, text-truncated). issues lists every flagged element first. Cheaper than capture for layout questions. spacing adds paddings and gaps off the page's spacing scale. Over 24 KB it lowers depth, or names selectors to narrow to.",
+          "An object's rendered layout as a compact tree: selector, box [x, y, w, h], the styles that differ from the default or the parent, a text excerpt, and flags (overflows, content-clipped, clipped-by-parent, overlaps-sibling, offscreen, zero-size, text-truncated). issues lists every flagged element first. Cheaper than capture for layout questions. spacing adds paddings and gaps off the spacing scale; lint adds the design lint. Over 24 KB it lowers depth, or names selectors to narrow to.",
         inputSchema: z.object({
           id: z.string().describe(ID),
           selectors: z
@@ -1106,11 +1157,17 @@ export function createMcp(deps: McpDeps) {
             .describe(
               "Also list paddings and gaps off the spacing scale (its --space-* tokens, else multiples of 4), as the user's S check",
             ),
+          lint: z
+            .boolean()
+            .optional()
+            .describe(
+              'Also run the design lint over its CSS and HTML: raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion',
+            ),
           wait_ms: WAIT,
         }),
         annotations: { readOnlyHint: true },
       },
-      async ({ id, selectors, depth, spacing, wait_ms }) => {
+      async ({ id, selectors, depth, spacing, lint: wantLint, wait_ms }) => {
         try {
           store.manifest(id)
           const tree = inspectScript({ selectors, depth, maxBytes: 24_000 })
@@ -1130,6 +1187,16 @@ export function createMcp(deps: McpDeps) {
             id,
             ...r,
             ...(report ? { spacing: report } : {}),
+            ...(wantLint
+              ? {
+                  lint: {
+                    rules_from:
+                      deps.lintOptions?.().design?.source ??
+                      "the object's own tokens (no DESIGN.md)",
+                    ...lintReport(lintOf(id)),
+                  },
+                }
+              : {}),
             ...(errors.length ? { errors } : {}),
           })
         } catch (e) {

@@ -23,6 +23,7 @@ import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
+import { designMdReader } from './objects/design-system.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
 import { Store } from './store/store.ts'
@@ -326,6 +327,12 @@ export async function startServer({
     canRender: thumbsEnabled,
     activity,
     taste,
+    // The project's DESIGN.md is the lint's rules (planning 20); until plan 17 links a project, it
+    // is the one in the workspace folder. Never the app's own DESIGN.md.
+    lintOptions: (() => {
+      const read = designMdReader(join(workspaceDir, 'DESIGN.md'), 'DESIGN.md (workspace)')
+      return () => ({ design: read() })
+    })(),
   })
 
   // --- vite (dev) ----------------------------------------------------------------------------
