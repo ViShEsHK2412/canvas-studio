@@ -1003,7 +1003,13 @@ export class CanvasEngine {
       // Selected objects also show a ring and a handle; everyone else only needs the name.
       put(this.selection.has(v.id) ? o.el : o.label)
     }
-    for (const r of this.rounds.values()) put(r.el)
+    // Round labels too, by where their line starts: they sit just above it and run right, under 800 px.
+    for (const { round, el } of this.rounds.values()) {
+      const x = round.origin.x * zoom + cx
+      const y = (round.origin.y + LABEL_SPACE) * zoom + cy
+      if (x > s.width || x < -800 || y < 0 || y > s.height + LABEL_SPACE) continue
+      put(el)
+    }
   }
 
   private applyScaleVars() {
