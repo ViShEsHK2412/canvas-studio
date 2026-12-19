@@ -488,7 +488,7 @@ describe('step 4: find your way without reading everything', () => {
 
     expect((await call('get_workspace', { since: 'yesterday' })).error).toBe('invalid')
     expect((await call('get_workspace', { round: 'round-999' })).error).toBe('not_found')
-  })
+  }, 20_000) // 70 objects, each written to disk for real
 
   it('get_object outline lists files and CSS rules without contents', async () => {
     const r = await call('create_objects', {
@@ -740,7 +740,8 @@ describe('planning 20: design lint on every write', () => {
             'index.html':
               '<!doctype html><link rel="stylesheet" href="styles.css"><div class="c">x</div>',
             'styles.css':
-              ':root { --color-ink: #111; --space-4: 16px; }\n.c { color: #111; padding: 16px; }\n',
+              // Two roles share the colour, so which one is the agent's choice: not autofixed.
+              ':root { --color-line: #111; --color-ink: #111; --space-4: 16px; }\n.c { color: #111; padding: 16px; }\n',
           },
         },
       ],
@@ -800,5 +801,33 @@ describe('planning 20: design lint on every write', () => {
       edits: [{ file: 'index.html', old_text: '>x<', new_text: '>y<' }],
     })
     expect(quiet.lint).toBeUndefined()
+  })
+
+  it('fixes mechanical findings itself, as a version of their own, but never in an undo', async () => {
+    const made = await call('create_objects', {
+      round: { name: 'Autofix' },
+      objects: [
+        {
+          name: 'A',
+          files: {
+            'index.html':
+              '<!doctype html><link rel="stylesheet" href="styles.css"><p class="c">x</p>',
+            'styles.css': ':root { --ink: #222; }\n.c { color: #222; }\n',
+          },
+        },
+      ],
+    })
+    const o = made.objects[0]
+    expect(o).toMatchObject({
+      revision: 2,
+      autofixed: [{ at: 'styles.css:2', from: 'color: #222', to: 'var(--ink)' }],
+    })
+    expect(o.lint).toBeUndefined()
+    const css = async () => (await call('get_object', { id: o.id })).files['styles.css']
+    expect(await css()).toContain('.c { color: var(--ink); }')
+    // The revision in the answer is the one to send next.
+    const back = await update({ id: o.id, base_revision: o.revision, restore_version: 1 })
+    expect(back.autofixed).toBeUndefined()
+    expect(await css()).toContain('.c { color: #222; }')
   })
 })

@@ -12,6 +12,7 @@ import type { PageFacts, ThumbRenderer } from './frames/thumbs.ts'
 import { guide, TOPICS } from './guides.ts'
 import { kindsOfCall } from './kinds.ts'
 import { type CallRecord, logged } from './mcp-log.ts'
+import { autofix, type Fix } from './objects/autofix.ts'
 import { checkScripts } from './objects/check.ts'
 import { diffSnaps, type Snap, snapshotScript, styleEffect } from './objects/diff.ts'
 import {
@@ -25,11 +26,13 @@ import {
 import { cascadeView, cssOutline, inspectScript } from './objects/outline.ts'
 import { applyStyle } from './objects/style.ts'
 import { BRIEF_LIMITS, briefMissing, briefScript, parseBrief, type Seen } from './quality/brief.ts'
+import { qualityDelta } from './quality/delta.ts'
 import {
   atWidths,
   type Facts,
   isGate,
   judge,
+  judgeEach,
   measureScript,
   type QualityFinding,
   qualityReport,
@@ -233,6 +236,9 @@ export interface McpDeps {
 
 /** Page snapshots kept for the next edit's "before". */
 const MAX_SNAPS = 40
+/** A page snapshot with what the design measurements found on it. */
+type Look = Snap & { quality: QualityFinding[] }
+const MAX_WORSE = 5
 /** Objects per update_objects call that get a page diff (each costs two renders at most). */
 const MAX_DIFFED = 5
 /** New objects checked against their brief per call: each one is a render. */
@@ -300,18 +306,24 @@ export function createMcp(deps: McpDeps) {
 
   // --- what an edit changed on the page (planning 18b step 5) ---------------------------------
   /** The last page snapshot per object, at the revision it was taken: the next edit's "before". */
-  const snaps = new Map<string, { revision: number; snap: Snap }>()
-  const remember = (id: string, revision: number, snap: Snap) => {
+  const snaps = new Map<string, { revision: number; snap: Look }>()
+  const remember = (id: string, revision: number, snap: Look) => {
     snaps.delete(id)
     snaps.set(id, { revision, snap })
     if (snaps.size > MAX_SNAPS) snaps.delete(snaps.keys().next().value as string)
   }
   const snapshot = async (id: string, probe?: Parameters<typeof snapshotScript>[0]) => {
-    const { result } = await thumbs.evaluate(id, snapshotScript(probe))
-    return result as Snap
+    const design = deps.lintOptions?.().design
+    // Measuring finishes animations, so it goes last.
+    const { result } = await thumbs.evaluate(
+      id,
+      `(() => { const snap = ${snapshotScript(probe)}; return { snap, facts: ${measureScript(design)} } })()`,
+    )
+    const r = result as { snap: Snap; facts: Facts }
+    return { ...r.snap, quality: judgeEach(r.facts, design) }
   }
   /** The page now, before a write: from the cache when it holds this revision. */
-  const before = async (id: string): Promise<Snap | string> => {
+  const before = async (id: string): Promise<Look | string> => {
     try {
       const rev = store.manifest(id).revision
       const hit = snaps.get(id)
@@ -327,7 +339,8 @@ export function createMcp(deps: McpDeps) {
   const pageDiff = async (
     id: string,
     revision: number,
-    was: Snap | string,
+    was: Look | string,
+    undo: number,
     probe?: Parameters<typeof snapshotScript>[0],
   ) => {
     if (typeof was === 'string') return { diff: { unavailable: was } }
@@ -335,7 +348,24 @@ export function createMcp(deps: McpDeps) {
       const now = await snapshot(id, probe)
       remember(id, revision, now)
       const files = store.readObject(id).files
+      const quality = qualityDelta(was.quality, now.quality)
       return {
+        ...(quality
+          ? {
+              quality: {
+                ...(quality.worse.length
+                  ? {
+                      worse: quality.worse.slice(0, MAX_WORSE),
+                      ...(quality.worse.length > MAX_WORSE
+                        ? { more_worse: quality.worse.length - MAX_WORSE }
+                        : {}),
+                      fix: `Fix these, or undo: restore_version ${undo}.`,
+                    }
+                  : {}),
+                ...(quality.better ? { better: quality.better } : {}),
+              },
+            }
+          : {}),
         diff: diffSnaps(was, now, files),
         ...(probe ? { effect: styleEffect(now, files, probe) } : {}),
       }
@@ -357,6 +387,22 @@ export function createMcp(deps: McpDeps) {
   const lintAfter = (id: string, was: Map<string, Finding[]>) => {
     const d = lintDelta(was.get(id) ?? [], lintOf(id))
     return d ? { lint: d } : {}
+  }
+
+  /** Mechanical fixes to what a write just added (planning 19 step 7), as a version of their own. */
+  const fixAfter = (id: string, revision: number, was: Finding[], isNew: boolean) => {
+    let fixes: Fix[] = []
+    try {
+      const r = autofix(store.readObject(id).files, deps.lintOptions?.(), was, isNew)
+      if (!r.fixes.length) return { revision }
+      const res = store.updateObject(id, { baseRevision: revision, files: r.files }, 'agent')
+      fixes = r.fixes
+      return { revision: res.revision, autofixed: fixes }
+    } catch (e) {
+      // The write itself stands; the lint still lists what was not fixed.
+      deps.log(`autofix: ${(e as Error).message}`)
+      return { revision }
+    }
   }
 
   // --- passes or is waived before the turn ends (planning 22 L5) -----------------------------------
@@ -860,7 +906,7 @@ export function createMcp(deps: McpDeps) {
         _meta: ALWAYS_LOAD,
         title: 'Update objects',
         annotations: { destructiveHint: false },
-        description: `Change 1–25 existing objects in one call (new objects: create_objects; one CSS rule: set_style). Each needs base_revision from get_object. All or nothing: a conflict or bad edit writes nothing and names the object. Returns each new revision, changed files, diff: what changed on the page (styles and text with the rule at file:line, what moved, layout issues added or fixed; says when nothing visible changed) and lint: design-lint findings added or fixed. Diffs cover the first ${MAX_DIFFED} objects.`,
+        description: `Change 1–25 existing objects in one call (new objects: create_objects; one CSS rule: set_style). Each needs base_revision from get_object. All or nothing: a conflict or bad edit writes nothing and names the object. Returns each new revision, changed files, diff: what changed on the page (styles and text with the rule at file:line, what moved, layout issues added or fixed; says when nothing visible changed) quality (worse: fix or undo) and lint added or fixed. Diffs cover the first ${MAX_DIFFED} objects.`,
         inputSchema: z.object({
           updates: z.array(z.object(updateItem)).min(1).max(25).describe('1–25 objects, each once'),
           capture: CAPTURE,
@@ -885,9 +931,10 @@ export function createMcp(deps: McpDeps) {
               'restore_version goes alone: one object, no other changes in the call',
               'Send the restore in its own update_objects call, then make further changes.',
             )
-          const was = new Map<string, Snap | string>()
+          const was = new Map<string, Look | string>()
           for (const id of diffed) if (store.has(id)) was.set(id, await before(id))
           const linted = lintBefore(updates.map((u) => u.id).filter((id) => store.has(id)))
+          const versions = new Map(diffed.map((id) => [id, store.history.latest(id)]))
           const res = undo
             ? [
                 {
@@ -907,9 +954,12 @@ export function createMcp(deps: McpDeps) {
           const results = []
           for (const r of res) {
             const w = was.get(r.id)
+            const f = undo
+              ? { revision: r.revision }
+              : fixAfter(r.id, r.revision, linted.get(r.id) ?? [], false)
             results.push({
-              ...updated(r),
-              ...(w ? await pageDiff(r.id, r.revision, w) : {}),
+              ...updated({ ...r, ...f }),
+              ...(w ? await pageDiff(r.id, f.revision, w, versions.get(r.id) ?? 0) : {}),
               ...lintAfter(r.id, linted),
             })
           }
@@ -989,22 +1039,25 @@ export function createMcp(deps: McpDeps) {
             )
           const was = report ? await before(id) : undefined
           const linted = lintBefore([id])
+          const version = store.history.latest(id)
           const res = store.updateObject(
             id,
             { baseRevision: base_revision ?? o.manifest.revision, files: { 'styles.css': r.css } },
             'agent',
           )
           const props = Object.keys(set ?? {})
+          const f = fixAfter(id, res.revision, linted.get(id) ?? [], false)
           const out = text({
             id,
-            revision: res.revision,
+            ...f,
             rule,
             ...(r.created ? { created: true } : {}),
             ...(was
               ? await pageDiff(
                   id,
-                  res.revision,
+                  f.revision,
                   was,
+                  version,
                   props.length ? { selector, props, ...(media ? { media } : {}) } : undefined,
                 )
               : {}),
@@ -1027,7 +1080,7 @@ export function createMcp(deps: McpDeps) {
         title: 'Create objects',
         annotations: { destructiveHint: false },
         description:
-          'Make new objects, 1–50 per call, all or nothing; placement is automatic. For a variant, pass from: <id> with edits (or files): the server copies the rest, assets included, so nothing is re-sent. Otherwise files must include index.html (link styles.css). Start a new round per request; add to an existing round only when the user asks. Returns each id, revision 1, url, lint findings and the must items of the brief missing from the page.',
+          'Make new objects, 1–50 per call, all or nothing; placement is automatic. For a variant, pass from: <id> with edits (or files): the server copies the rest, assets included, so nothing is re-sent. Otherwise files must include index.html (link styles.css). Start a new round per request; add to an existing round only when the user asks. Returns each id, revision, url, autofixed, lint findings and the must items of the brief missing from the page.',
         inputSchema: z.object({
           round: z
             .union([
@@ -1093,6 +1146,7 @@ export function createMcp(deps: McpDeps) {
             objects: res.ids.map((id, i) => {
               // A variant reports only what it changed against its source, not the findings it copied.
               const from = objects[i]?.from
+              const f = fixAfter(id, 1, from ? (fromLint.get(from) ?? []) : [], true)
               const found = lintOf(id)
               const lint = from
                 ? lintDelta(fromLint.get(from) ?? [], found)
@@ -1102,7 +1156,7 @@ export function createMcp(deps: McpDeps) {
               return {
                 id,
                 name: store.manifest(id).name,
-                revision: 1,
+                ...f,
                 url: `http://${id}.obj.localhost:${deps.port}/`,
                 ...(lint ? { lint } : {}),
               }

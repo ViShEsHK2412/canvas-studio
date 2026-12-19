@@ -103,6 +103,23 @@ it.skipIf(!process.env.SLOW_TESTS)(
       // p.desc inherits the new color: listed for its text, not for the color it inherited.
       expect(d.changed.find((c: { s: string }) => c.s === 'p.desc').color).toBeUndefined()
 
+      // The measurements say when an edit made the page worse, how to undo it, and when it is better.
+      const faint = await call('set_style', {
+        id,
+        selector: '.desc',
+        set: { color: 'rgb(200, 200, 200)' },
+      })
+      expect(faint.quality.worse).toMatchObject([{ metric: 'contrast', selector: 'p.desc' }])
+      const undo = Number(/restore_version (\d+)/.exec(faint.quality.fix)?.[1])
+      const undone = await call('update_objects', {
+        updates: [{ id, base_revision: faint.revision, restore_version: undo }],
+      })
+      expect(undone.results[0].quality).toEqual({ better: 1 })
+      const css = (await call('get_object', { id, files: ['styles.css'] })).files['styles.css']
+      expect(css).not.toContain('rgb(200')
+      const still = await call('set_style', { id, selector: '.desc', set: { margin: '20px 0' } })
+      expect(still.quality).toBeUndefined()
+
       // diff: false skips it.
       const o2 = await call('get_object', { id, files: ['styles.css'] })
       const quiet = await call('update_objects', {

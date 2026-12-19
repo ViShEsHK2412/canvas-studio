@@ -49,7 +49,7 @@ const HEX = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b/gi
 const SPACING_PROP =
   /^(?:(?:margin|padding)(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?|gap|row-gap|column-gap)$/
 const RADIUS_PROP = /^border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius$/
-const KINDS = {
+export const KINDS = {
   spacing: { prop: SPACING_PROP, token: /^--(?:space|spacing|gap)(?:-|$)/, base: 4 },
   radius: { prop: RADIUS_PROP, token: /^--(?:radius|rounded|corner)(?:-|$)/, base: 0 },
   'font-size': { prop: /^font-size$/, token: /^--(?:text|font-size|fs|type)-/, base: 0 },
@@ -104,7 +104,7 @@ function decls(root: postcss.Root) {
 }
 
 /** A length in px, or undefined when it isn't a plain px/rem length. */
-function px(v: string): number | undefined {
+export function px(v: string): number | undefined {
   const m = /^(-?\d*\.?\d+)(px|rem)?$/.exec(v.trim())
   if (!m) return undefined
   const n = Number(m[1])
@@ -375,7 +375,7 @@ export function lintObject(files: Record<string, string>, opts: LintOptions = {}
 }
 
 /** sRGB hex or rgb() → OKLab, for "closest token" (ΔE as in design-evals). Others: undefined. */
-function oklab(c: string): [number, number, number] | undefined {
+export function oklab(c: string): [number, number, number] | undefined {
   let r: number
   let g: number
   let b: number

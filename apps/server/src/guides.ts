@@ -19,7 +19,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Spacing from one scale: tight inside a group, at least double between groups.
 - Motion only where it explains a change; on a page, at most one entrance. Respect reduced motion.
 - Real content at its worst: long names, big numbers, an empty list. Plain, specific words.
-5. Check lint and brief in the answer, then inspect { quality: true } (it checks the brief again and measures the page: fix every gate, weigh the hints), then capture. Fix what they name. Refine at most twice, and undo an edit that made it worse (restore_version).
+5. Check lint and brief in the answer, then inspect { quality: true } (it checks the brief again and measures the page: fix every gate, weigh the hints), then capture. Fix what they name. Refine at most twice, stop when an edit's quality has no better, and undo one that made it worse (restore_version).
 6. Then guide review, in a separate agent.`,
 
   build: `Building objects
@@ -35,6 +35,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Read only what you need: get_object with files: ["styles.css"], a line range ("index.html:20-60"), or outline: true for file sizes and every CSS rule at file:line. find searches every object.
 - One CSS rule: set_style { id, selector, set, remove, media }, no read needed. Anything else: update_objects with base_revision and exact edits (old_text must occur once).
 - Every edit answers with diff: changed (styles and text, each with the rule that set it at file:line), inherited (children that only took a parent's value), moved (what shifted as a result), added/removed elements, new_issues/fixed_issues (overflow, clipping, overlap), or no_change when nothing visible happened. set_style also returns effect: matches (elements the selector hits) and no_effect for a property the page ignores, with why (dropped as invalid, a stronger rule wins at file:line, @media does not match).
+- quality says what the edit did to the measurements: fix what is under worse, or undo with the restore_version it names. autofixed lists what the server already corrected (an exact token colour, transition: all): the revision includes it.
 - Read the diff before moving on: no_change or no_effect means the edit did not do what you meant; moved lists what else you shifted.
 - Edits and new objects also report lint: design-lint findings (raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion, inline styles), each with its fix. Its rules come from the project's DESIGN.md when there is one (else the object's own tokens): use its tokens, copy the ones an object needs into its :root with DESIGN.md's values, never mint new ones. Fix the new findings you caused; inspect { lint: true } lists all of them and says where the rules came from.
 - When get_workspace has picked, change only that element's rules: lines marked [overloaded] lose to another rule, so edit the one that wins.

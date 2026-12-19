@@ -476,10 +476,14 @@ function merge(list: QualityFinding[]): QualityFinding[] {
   return [...by.values()]
 }
 
-export const judge = (f: Facts, design?: DesignSystem): QualityFinding[] =>
+/** Every finding on its own, for comparing two states of a page. */
+export const judgeEach = (f: Facts, design?: DesignSystem): QualityFinding[] =>
   METRICS.filter((m) => !design?.off.includes(m)).flatMap((metric) =>
-    merge(JUDGES[metric](f, design).map((x) => ({ metric, ...x }))),
+    JUDGES[metric](f, design).map((x) => ({ metric, ...x })),
   )
+
+export const judge = (f: Facts, design?: DesignSystem): QualityFinding[] =>
+  merge(judgeEach(f, design))
 
 /** Layout problems that other viewport widths add to the ones already found at the object's own. */
 export function atWidths(base: QualityFinding[], others: [number, QualityFinding[]][]) {
