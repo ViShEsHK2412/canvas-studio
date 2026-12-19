@@ -238,6 +238,19 @@ second family. Numbers that change use `font-variant-numeric: tabular-nums` (`.n
 ## Shape and space
 
 - **radius**: `rounded.none` (0). Nothing in the editor chrome is rounded. Canvas objects keep their own.
+  That covers swatches, slider thumbs, checkboxes, chart handles and markers: all square. Icon strokes use
+  square caps wherever an icon is drawn for a square surface.
+  <!-- 2026-12-17: "im choosing halftones , squares make the next designs based on the design taste" -->
+- **Texture and data marks are halftone: 2px dots on a 4px grid**
+  (`radial-gradient(circle, currentColor 0 1px, transparent 1.2px)` at `background-size: 4px 4px`).
+  Use it for chart areas and bands, slider tracks and research ranges, and any "fixed / not editable" mark
+  (a 12×12 halftone square). Never draw these as solid fills, gradients or hatching.
+  Why: the user chose the dot language of the Dot bands chart (object-206) as the Studio's texture.
+  <!-- 2026-12-17: "im choosing halftones , squares" -->
+- **Swatches in a palette strip sit 4px apart, each its own square. Never joined into one bar,
+  never split by 1px seams.**
+  Why: joined strips gave uneven 1px seams at fractional display scales, and the user dropped the idea.
+  <!-- 2026-12-17: "drop the join idea of joining the palette strip revert back to the gaps" -->
 - **space-***: Scootch's scale. Gaps between controls 4, inside sections 12, section padding 12.
 - **size-control-s / -m / control**: 24 (small icon buttons), 28 (rows, icon buttons), 32 (inputs, buttons).
   Hit areas reach 40px on desktop and 44px on touch through a `::before`, never by growing the control.
@@ -283,7 +296,26 @@ second family. Numbers that change use `font-variant-numeric: tabular-nums` (`.n
 - **Controls that sit side by side in one row share one height and one surface.** An icon button next
   to the 28px segmented control is 28×28 with the same `fill-control`.
   Why: mismatched neighbours make a row look misaligned even when it is centred.
+  A close button only takes `fill-control` when filled controls sit beside it; a close standing alone in
+  a panel header is a bare icon (see Components).
   <!-- 2026-12-14: "why not same size" (close button beside Edit / Last build) -->
+- **Paired actions (Back/Next, Previous/Next, Cancel/Confirm) always get the same treatment, never one
+  ghost beside one filled.** In a wizard footer both are ghost: transparent, `content-secondary`, and
+  `fill-hover` with `content-primary` on hover. A dialog may still give its one primary action the fill.
+  Why: the pair has equal standing, so different weights suggest a hierarchy that isn't there.
+  <!-- 2026-12-16: "the back being ghose and next not being ghost is werid both are equal" (c44); 2026-12-17: "make back and next ghost buttons" (c46) -->
+- **A panel's header, body and footer share one inset (16px each side), and the last glyph on each edge
+  sits on it optically.** Pull a trailing icon (the close ✕, a Next chevron) with a negative margin equal
+  to the empty space inside the icon, so the visible strokes line up. Never align the button boxes instead.
+  Why: the eye sees strokes, not boxes, so aligned boxes still look ragged.
+  <!-- 2026-12-16: "alignment issues are still there" with guides showing the ✕ and the Next chevron off one edge (c44) -->
+- **Nothing in a panel moves or resizes when its content changes** (stepping a wizard, switching tabs, a
+  different number of findings). Reserve the tallest state's height so the footer stays put. Buttons keep
+  one size in every state, and only colour changes. Paired buttons share a `min-width` (64px for
+  Back/Next), never a fixed `width`, so a longer translated label can grow instead of clipping.
+  `/alignment` checks include stepping through every state.
+  Why: a control that moves between clicks gets misclicked and looks unfinished.
+  <!-- 2026-12-17: "why are they changing heights based on the contetnts due to this the back and next are changing size are not consistent" (c46) -->
 - **A hierarchy is shown by one device only: indentation or gap size, never both.** When indentation
   shows nesting, every vertical gap is the same: sibling to sibling, parent to first child, last child
   to the next item (12px in the Skill flow).
@@ -303,6 +335,15 @@ Separators inside a surface use `border`. No glass, no blur.
   the way into the element they join, with no stubs, gaps or overshoot.
   Why: lines that stop short or sit heavy look cheap and unfinished.
   <!-- 2026-12-14: "the lines look shit and feel so cheap improve their quality" -->
+- **"Floating" means a gap, not a box.** A floating element (a picker, a popover's content) sits close
+  to what it belongs to, separated only by space. No backing card behind it, and no white or light
+  background on its elements.
+  Why: an added box reads as a container and breaks the float the user asked for.
+  <!-- 2026-12-16: "what part of make it floating u dident get why u added a box behind it?"; "flaoting means gap bw the picker and other elements dude"; "remove the white background my guy on elements and even if its floating keep it closer" -->
+- **Controls inside a strip are sized to the strip and sit inside it.** A slider thumb is the strip's
+  height and never overflows it. No dark ring or shadow border around thumbs.
+  Why (inferred): an overflowing, ringed thumb looks pasted on top of the strip instead of part of it.
+  <!-- 2026-12-16: "instead of these slider overflowing out make them the same size as their strips so they fit perfectly inside"; "this black shadow border around them remove it" -->
 
 ## Motion
 
@@ -318,11 +359,28 @@ durations are 0.
 The system is `packages/ui/src/components` (exported from `@canvas/ui`). Each component has a
 `*.meta.ts` next to it saying when not to use it and its limits.
 
+- **A colour swatch copies its value when clicked, with no copy button. In a strip that opens on
+  select, only a click on the swatch that is already open copies; the first click just opens it.
+  "Copied" never shows on the swatch itself.**
+  Why (inferred): a separate copy button is extra chrome, and copying on the opening click copies by accident.
+  <!-- 2026-12-16: "remove copy instead of it when we click palette color it copies"; "dont show copied there place it somewhere else"; "even if i click the close strip its copying it must only copy when i press a open strip" -->
+
 - **Editable text never gets a fill on hover or focus.** This covers inline fields, conditions, notes
   and code lines. At rest it is `content-secondary`; on hover it goes to `content-primary`; while editing
   it stays `content-primary` with the caret. Placeholders are `content-tertiary`.
   Why: a fill turns quiet text into a box and makes the panel busy. Lighter text is enough to say "editable".
   <!-- 2026-12-14: "instead of highlighting full only make the text lighter and greyed out before" -->
+
+- **Each status or count appears once in a view.** When a panel header shows the error and warning
+  totals, no badge, body line or footer repeats them; the entry button's badge hides while its panel is
+  open; each finding carries its own icon instead of a separate "2 errors" line.
+  Why: repetition is noise and makes people wonder whether the numbers differ.
+  <!-- 2026-12-16: "even the errors are shown multipe times besides the design system and below as well why need of repition" (c43) -->
+- **A close (✕) standing alone in a panel header is a bare 14px icon in `content-tertiary` that turns
+  `content-primary` on hover.** No fill, no box; the 28px button and its `::before` keep the 40px hit area
+  and the focus ring.
+  Why (inferred, not yet confirmed): a filled box makes a small dismiss control heavier than the title beside it.
+  <!-- 2026-12-16: "instead of x being a full ghost button make it grey and just lighten it when hovered" (c44) -->
 
 Product code (`apps/canvas`) builds
 from these and the roles above; it does not restyle them.
