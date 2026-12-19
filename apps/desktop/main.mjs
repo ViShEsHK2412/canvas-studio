@@ -371,7 +371,8 @@ function openWindow(url) {
     show: false,
     title: 'Canvas Studio',
     backgroundColor: '#0a0a0a',
-    webPreferences: { backgroundThrottling: false },
+    // Keep a script's compiled code from its first run: variants of a round load the same libraries.
+    webPreferences: { backgroundThrottling: false, v8CacheOptions: 'bypassHeatCheck' },
   })
   const wc = win.webContents
   win.once('ready-to-show', () => win?.show())

@@ -2,6 +2,13 @@
 // Talks to the canvas app only over a MessagePort it receives from the app's origin.
 // Protocol types: ./index.ts. Keep it small and dependency-free.
 ;(() => {
+  // A page can start before the browser has told its process how big it is, and its scripts would
+  // lay out for a window 0 wide. Stop here, and start again once the size is known.
+  if (window.innerWidth === 0) {
+    stop()
+    const again = () => (window.innerWidth === 0 ? setTimeout(again, 4) : location.reload())
+    return again()
+  }
   const cfg = window.__canvasConfig || {}
   const APP = cfg.appOrigin
   let port = null

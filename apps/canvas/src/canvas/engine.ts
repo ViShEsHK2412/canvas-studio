@@ -73,6 +73,8 @@ export const PAUSED_CAP = 4
 export const LIVE_ENTER_PX = 160
 export const LIVE_STAY_PX = 130
 const SETTLE_MS = 150
+/** A pool starts at most one page in this long: under SETTLE_MS, so one on every check. */
+const MOUNT_MS = 100
 /** Hang guard: every live page is pinged this often, and one silent for HANG_MS has stopped. */
 const PING_MS = 1000
 const HANG_MS = 5000
@@ -251,9 +253,12 @@ export class CanvasEngine {
    * Electron keeps rendering hidden windows (captures need it), so nothing else would stop them. */
   private hidden = false
   private settleTimer = 0
-  private gate = createMountGate()
-  /** One for each pool: a renderer that can't keep up slows its own pages. */
-  private paces = Array.from({ length: POOLS }, (_, i) => ({ pool: i + 1, pace: createPace() }))
+  /** One for each pool: a renderer that can't keep up slows its own pages, and starts one at a time. */
+  private paces = Array.from({ length: POOLS }, (_, i) => ({
+    pool: i + 1,
+    pace: createPace(),
+    gate: createMountGate(MOUNT_MS),
+  }))
   /** The object under the pointer, and the one nearest the middle of the window. */
   private over: string | null = null
   private nearest: string | null = null
@@ -1761,7 +1766,7 @@ export class CanvasEngine {
     }
     for (const { o } of want.slice(0, LIVE_CAP)) {
       if (o.state !== 'unloaded' || this.isHung(o) || this.onTrial.includes(o)) continue
-      if (!this.gate(now)) break
+      if (!this.paces[poolOf(o.view.id) - 1]?.gate(now)) continue
       this.mount(o)
     }
     this.applyPace()

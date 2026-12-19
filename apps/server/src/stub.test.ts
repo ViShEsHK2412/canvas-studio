@@ -6,7 +6,7 @@ import { expect, test } from 'vitest'
 type Cb = (t: number) => void
 
 /** The stub in a bare window whose animation frames are fired by hand. */
-function page() {
+function page(more: Record<string, unknown> = {}) {
   let native: Cb[] = []
   let clock = 0
   const timers: ({ cb: () => void; at: number } | null)[] = []
@@ -25,6 +25,7 @@ function page() {
     reportError: (e: unknown) => errors.push(e),
     document: { getAnimations: () => [], querySelectorAll: () => [] },
     console: { log() {}, info() {}, warn() {}, error() {} },
+    ...more,
   }
   win.window = win
   vm.runInNewContext(
@@ -32,6 +33,7 @@ function page() {
     win,
   )
   return {
+    win,
     raf: win.requestAnimationFrame as (cb: Cb) => number,
     cancel: win.cancelAnimationFrame as (id: number) => void,
     stub: win.__canvasStub as { pause(): void; resume(): void; pace(hz: number): void },
@@ -50,6 +52,23 @@ function page() {
     },
   }
 }
+
+test('a page that starts before it has a size stops, and starts again once it has one', () => {
+  const did: string[] = []
+  const p = page({
+    innerWidth: 0,
+    stop: () => did.push('stop'),
+    location: { reload: () => did.push('reload') },
+  })
+  p.fire(10)
+  p.fire(20)
+  expect(did).toEqual(['stop'])
+  expect(p.stub).toBeUndefined()
+  p.win.innerWidth = 1440
+  p.fire(30)
+  p.fire(40)
+  expect(did).toEqual(['stop', 'reload'])
+})
 
 test('a loop runs once for each frame time, however often the browser calls back', () => {
   const p = page()
