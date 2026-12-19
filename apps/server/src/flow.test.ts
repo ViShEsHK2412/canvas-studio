@@ -54,7 +54,8 @@ const ranSkill = (name: string, file?: string) =>
     },
     file,
   )
-const hookInput = (over: object = {}) => ({
+const sessions = new Set([SESSION])
+const hookInput = (over: { session_id?: string } = {}) => ({
   session_id: SESSION,
   prompt_id: `prompt-${prompt}`,
   transcript_path: transcript(),
@@ -68,7 +69,9 @@ const hook = (mode: string, over: object = {}, env: object = {}) => {
     })
     let out = ''
     p.stdout.on('data', (d) => (out += d))
-    p.stdin.end(JSON.stringify(hookInput(over)))
+    const input = hookInput(over)
+    sessions.add(input.session_id)
+    p.stdin.end(JSON.stringify(input))
     p.on('close', () => ok(out))
   })
 }
@@ -106,8 +109,21 @@ const skill = (name: string, front: string) => {
   mkdirSync(join(skillsDir, name), { recursive: true })
   writeFileSync(join(skillsDir, name, 'SKILL.md'), `---\n${front}\n---\n\n# ${name}\n`)
 }
+/** The user changes a file between turns: Claude is stopped first, or the change is put back. */
+const byHand = async (change: () => void) => {
+  for (const session_id of sessions)
+    await fetch(`${base}/api/flow/hook`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ hook_event_name: 'Interrupt', session_id }),
+    })
+  change()
+  await fetch(`${base}/api/flow`)
+}
 const writeFlow = (steps: unknown[]) =>
-  writeFileSync(join(dir, '.canvas', 'flow.json'), JSON.stringify({ version: 1, steps }))
+  byHand(() =>
+    writeFileSync(join(dir, '.canvas', 'flow.json'), JSON.stringify({ version: 1, steps })),
+  )
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'canvas-flow-'))
@@ -137,7 +153,7 @@ afterAll(async () => {
   rmSync(transcripts, { recursive: true, force: true })
 })
 beforeEach(async () => {
-  writeFlow([
+  await writeFlow([
     { id: 's1', skill: 'emil-typography', phase: 'build', when: 'the build touches text styles' },
     { id: 's2', skill: 'emil-color', phase: 'build', when: 'the build sets colors' },
     { id: 's3', skill: 'break-ui', phase: 'after', note: 'then fix what it reports', next: ['s4'] },
@@ -254,15 +270,15 @@ describe('a turn that follows the flow', () => {
   })
 
   it('a user-only skill is reported as user_only, never as ran', async () => {
-    writeFlow([{ id: 'p1', skill: 'emil-product-thinking', phase: 'after' }])
+    await writeFlow([{ id: 'p1', skill: 'emil-product-thinking', phase: 'after' }])
     expect((await call('get_workspace')).body.flow.problems[0]).toMatch(/can only be run by you/)
     expect((await report('p1', 'user_only', 'asked the user')).isError).toBe(false)
-    writeFlow([{ id: 'b1', skill: 'break-ui', phase: 'after' }])
+    await writeFlow([{ id: 'b1', skill: 'break-ui', phase: 'after' }])
     expect((await report('b1', 'user_only', 'x')).isError).toBe(true)
   })
 
   it('no flow file: nothing in get_workspace and the hooks stay out of the way', async () => {
-    rmSync(join(dir, '.canvas', 'flow.json'))
+    await byHand(() => rmSync(join(dir, '.canvas', 'flow.json')))
     expect((await call('get_workspace')).body.flow).toBeUndefined()
     expect((await make()).isError).toBe(false)
     expect(await hook('stop')).toBe('')
@@ -418,7 +434,7 @@ describe('prompt steps', () => {
     ])
 
   it('the agent gets them with every prompt, and again after compaction', async () => {
-    withPrompts()
+    await withPrompts()
     const out = JSON.parse(await hook('prompt'))
     expect(out.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit')
     const ctx: string = out.hookSpecificOutput.additionalContext
@@ -433,7 +449,7 @@ describe('prompt steps', () => {
   })
 
   it('a prompt under a step says it applies when that step ran', async () => {
-    writeFlow([
+    await writeFlow([
       { id: 's1', skill: 'break-ui', phase: 'after', next: ['p1'] },
       { id: 'p1', kind: 'prompt', phase: 'after', text: 'Fix every Broken row first.' },
     ])
@@ -449,7 +465,7 @@ describe('prompt steps', () => {
   })
 
   it('are listed for the agent but never held for or reported', async () => {
-    withPrompts()
+    await withPrompts()
     await hook('prompt')
     const ws = await call('get_workspace')
     expect(ws.body.flow.follow_always[0]).toBe(
@@ -544,7 +560,7 @@ describe('the flow in the app', () => {
 
   it('a file broken by hand reads as broken, and a save never overwrites it', async () => {
     const file = join(dir, '.canvas', 'flow.json')
-    writeFileSync(file, '{"steps": [ }')
+    await byHand(() => writeFileSync(file, '{"steps": [ }'))
     const got = (await api('/api/flow')).body
     expect(got.broken).toMatch(/JSON/)
     expect(got.steps).toEqual([])

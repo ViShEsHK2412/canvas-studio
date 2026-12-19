@@ -18,7 +18,9 @@ for (const name of ['color', 'type', 'motion', 'copy', 'review']) {
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 let flow: Flow
+/** As the app saves it: a change on disk during a turn is put back. */
 const write = (steps: unknown[]) => {
+  if (flow) return void flow.save({ steps })
   mkdirSync(join(dir, '.canvas'), { recursive: true })
   writeFileSync(join(dir, '.canvas', 'flow.json'), JSON.stringify({ version: 1, steps }))
 }

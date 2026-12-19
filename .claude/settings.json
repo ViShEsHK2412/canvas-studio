@@ -143,6 +143,22 @@
         ]
       }
     ],
+    "ConfigChange": [
+      {
+        "matcher": "project_settings|local_settings",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/scripts/flow-hook.mjs",
+              "config"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "Interrupt": [
       {
         "hooks": [
@@ -152,6 +168,15 @@
             "args": [
               "${CLAUDE_PROJECT_DIR}/scripts/comments-hook.mjs",
               "stopped"
+            ],
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/scripts/flow-hook.mjs",
+              "interrupted"
             ],
             "timeout": 10
           }

@@ -417,6 +417,7 @@ export function createMcp(deps: McpDeps) {
       .filter(isGate)
       .map((f) => ({
         key: `${f.metric}|${f.selector}`,
+        rule: f.metric,
         text: `${f.selector}${f.text ? ` "${f.text}"` : ''}: ${f.value}. ${f.fix}`,
       }))
   }
@@ -441,6 +442,7 @@ export function createMcp(deps: McpDeps) {
           Promise.resolve(
             (lintDelta(before, lintOf(id))?.new ?? []).map((f) => ({
               key: findingKey(f),
+              rule: f.rule,
               text: `${f.file}:${f.line} ${f.rule} ${f.text}. ${f.fix}`,
             })),
           ),

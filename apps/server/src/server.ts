@@ -357,6 +357,10 @@ export async function startServer({
   }
 
   // --- skill-flow hooks (scripts/flow-hook.mjs) ------------------------------------------------
+  const isCodeEdit = (e: unknown): e is { path: string; before: string; after: string } =>
+    ['path', 'before', 'after'].every(
+      (k) => typeof (e as Record<string, unknown>)?.[k] === 'string',
+    )
   /** Claude Code's hook input, as sent by the hook. Nothing here is taken as proof of a skill. */
   // biome-ignore lint/suspicious/noExplicitAny: checked field by field
   const flowHook = async (b: any) => {
@@ -375,8 +379,18 @@ export async function startServer({
     if (event === 'SessionStart')
       return context(prompt ? `${session}:${prompt}` : (flow.latest(session) ?? `${session}:`))
     const main = `${session}:${prompt}`
+    if (event === 'ConfigChange') {
+      flow.hooksOff(session)
+      return {}
+    }
+    if (event === 'Interrupt') {
+      flow.interrupt(prompt ? main : (flow.latest(session) ?? ''))
+      return {}
+    }
+    if (event === 'CodeStart') return { start: flow.within(main, () => flow.codeAtStart()) }
     if (event === 'UserPromptSubmit') {
       flow.next(main, typeof b.prompt === 'string' ? b.prompt : '')
+      if (b.code) flow.within(main, () => flow.startCode(b.code))
       return context(main)
     }
     // A subagent has its own record: what its parent invoked isn't in its context (T11).
@@ -387,12 +401,18 @@ export async function startServer({
     }
     if (event === 'Stop' || event === 'SubagentStop') {
       const reason = await flow.within(turn, async () => {
+        if (Array.isArray(b.changed)) flow.codeChanged(b.changed.filter(isCodeEdit))
         await flow.settled(4000)
         return flow.hold((id) => store.has(id))
       })
       return reason ? { reason } : {}
     }
     if (event !== 'PreToolUse') return {}
+    if (isCodeEdit(b.edit)) {
+      const { path, before, after } = b.edit
+      const reason = flow.within(turn, () => flow.gateCode(path, before, after))
+      return reason ? { reason } : {}
+    }
     delivery.used(session, !!agent)
     const tool = str(b.tool_name).replace(/^mcp__canvas__/, '')
     const hash = str(b.call_hash)

@@ -12,13 +12,16 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { CODE_PATHS, isCodePath, kindsOfCode } from './code-gate.ts'
 import { guessKinds, isKind, type TaskKind } from './kinds.ts'
 import type { Finding } from './objects/lint.ts'
 import { compileRules, type Rule } from './rules.ts'
+import { score, TurnLog, type TurnRecord } from './turn-log.ts'
 
 export interface SkillInfo {
   name: string
@@ -61,6 +64,10 @@ export interface FlowRun {
   at: string
   live: boolean
   reports: Record<string, { status: StepStatus; reason: string }>
+  /** Set when the turn ended with work open: the steps and findings that were not done. */
+  incomplete?: string[]
+  /** What was done to the flow itself in this turn. */
+  tampered?: string[]
 }
 
 /** The fields of a SKILL.md frontmatter we use. A small YAML subset: `key: value`, quotes, `>`/`|` blocks. */
@@ -124,6 +131,8 @@ export interface FlowFile {
   steps: FlowStep[]
   problems: string[]
   broken?: string
+  /** Which app files the flow holds for; absent = CODE_PATHS, empty = none. */
+  codePaths?: string[]
 }
 
 export function checkFlow(steps: readonly FlowStep[], skills: readonly SkillInfo[]): string[] {
@@ -242,6 +251,8 @@ export function stepKinds(s: FlowStep): TaskKind[] | null {
 export interface Found {
   /** Same finding, same key, also after a partial fix. */
   key: string
+  /** The check that found it, e.g. `contrast`. */
+  rule?: string
   text: string
 }
 /** Findings named at once, and how often they alone may hold a turn. */
@@ -279,6 +290,23 @@ interface Turn {
   names: Map<string, string>
   waived: Map<string, string>
   foundBlocks: number
+  /** Builds let through, builds refused, and the steps still open at the first one let through. */
+  builds: number
+  refused: number
+  late: Set<string>
+  /** Rules whose finding was there after one build and gone after a later one. */
+  fixed: string[]
+  /** App files edited through the gate, and the ones that changed without passing it. */
+  code: Set<string>
+  scripted: Set<string>
+  /** The app code when the turn began, as the hook read it; given back to it at the end. */
+  start?: unknown
+  tampered: Set<string>
+  /** What the turn before this one left open. */
+  carried: string[]
+  /** Claude ended it, or the user stopped it. */
+  ended: boolean
+  interrupted: boolean
   /** What the app shows for this turn, once it built something. */
   run?: FlowRun
 }
@@ -304,6 +332,16 @@ const freshTurn = (key: string, hooked: boolean): Turn => ({
   names: new Map(),
   waived: new Map(),
   foundBlocks: 0,
+  builds: 0,
+  refused: 0,
+  late: new Set(),
+  fixed: [],
+  code: new Set(),
+  scripted: new Set(),
+  tampered: new Set(),
+  carried: [],
+  ended: false,
+  interrupted: false,
 })
 
 /** A skip the agent asked for; the user answers it in the Skill flow panel. */
@@ -329,6 +367,12 @@ export class Flow {
   private lastTurn: Turn | null = null
   private readonly compiled = new Map<string, { at: number; rules: Rule[] }>()
   private readonly designFile: string
+  readonly log: TurnLog
+  /** flow.json as the user last left it: what it goes back to when a turn changes it. */
+  private trusted: string | null
+  private notice: string | null = null
+  /** The log of past turns, read again only after a turn was added. */
+  private past: ReturnType<TurnLog['read']> | null = null
   /** Called whenever what the app shows changes: the file was saved, a build started, a step was reported. */
   onChange: () => void = () => {}
 
@@ -336,6 +380,55 @@ export class Flow {
     this.skillDirs = skillDirs
     this.designFile = join(workspaceDir, 'DESIGN.md')
     this.file = join(workspaceDir, '.canvas', 'flow.json')
+    this.log = new TurnLog(join(workspaceDir, '.canvas', 'flow-log'))
+    this.trusted = this.onDisk()
+  }
+
+  // --- the flow itself (planning 22 L4) ----------------------------------------------------------
+  private onDisk() {
+    return existsSync(this.file) ? readFileSync(this.file, 'utf8') : null
+  }
+  /**
+   * The flow file is the user's: they edit it here or by hand. While an agent's turn is running, a
+   * change that didn't come from the app is put back, and kept beside the file in case it was the
+   * user after all.
+   */
+  private guarded(): string | null {
+    const now = this.onDisk()
+    if (now === this.trusted) return now
+    const running = [...this.turns.values()].filter(
+      (t) => t.hooked && !t.ended && Date.now() - t.at < IDLE_MS,
+    )
+    if (!running.length) {
+      this.trusted = now
+      return now
+    }
+    const kept = `flow.changed-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+    if (now !== null) writeFileSync(join(dirname(this.file), kept), now)
+    if (this.trusted === null) rmSync(this.file, { force: true })
+    else this.write(this.trusted)
+    this.notice = `flow.json was changed outside the app while Claude was working, so it was put back.${now === null ? '' : ` The changed file is .canvas/${kept}.`}`
+    for (const t of running) this.tamper(t, 'the flow file was changed during the turn')
+    this.onChange()
+    return this.trusted
+  }
+  private write(text: string) {
+    mkdirSync(dirname(this.file), { recursive: true })
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, text)
+    renameSync(tmp, this.file)
+    this.trusted = text
+  }
+  private tamper(turn: Turn, what: string) {
+    turn.tampered.add(what)
+    if (turn.run) turn.run.tampered = [...turn.tampered]
+  }
+  /** A session's flow hooks were taken out of its settings. */
+  hooksOff(session: string) {
+    for (const t of this.turns.values())
+      if (t.key.startsWith(`${session}:`) && !t.ended)
+        this.tamper(t, 'the flow hooks were turned off during the turn')
+    this.onChange()
   }
 
   /** The app saves the whole flow. Written to a temp file first, so a crash never leaves half a file. */
@@ -347,10 +440,10 @@ export class Flow {
     const steps = parseSteps(raw)
     if (new Set(steps.map((s) => s.id)).size !== steps.length)
       throw new Error('Two steps share an id')
-    mkdirSync(dirname(this.file), { recursive: true })
-    const tmp = `${this.file}.tmp`
-    writeFileSync(tmp, `${JSON.stringify({ version: 1, steps: forFile(steps) }, null, 2)}\n`)
-    renameSync(tmp, this.file)
+    const { codePaths } = now
+    const file = { version: 1, ...(codePaths ? { codePaths } : {}), steps: forFile(steps) }
+    this.write(`${JSON.stringify(file, null, 2)}\n`)
+    this.notice = null
     this.onChange()
     return this.load()
   }
@@ -374,7 +467,16 @@ export class Flow {
     const runsOn = Object.fromEntries(
       flow.steps.filter((s) => !isPrompt(s)).map((s) => [s.id, stepKinds(s)]),
     )
-    return { ...flow, run: this.run(), asks: this.asks(), runsOn }
+    this.past ??= this.log.read()
+    const { turns, broken } = this.past
+    return {
+      ...flow,
+      problems: [...(this.notice ? [this.notice] : []), ...flow.problems],
+      run: this.run(),
+      asks: this.asks(),
+      runsOn,
+      score: { ...score(turns), ...(broken.length ? { edited: broken } : {}) },
+    }
   }
 
   /** Read again after two seconds: one request asks several times, and there can be hundreds. */
@@ -389,10 +491,18 @@ export class Flow {
 
   /** The flow as it is on disk now (read each time: the user or the app may have just changed it). */
   load(): FlowFile {
-    if (!existsSync(this.file)) return { steps: [], problems: [] }
+    const text = this.guarded()
+    if (text === null) return { steps: [], problems: [] }
     try {
-      const steps = parseSteps(JSON.parse(readFileSync(this.file, 'utf8')))
-      return { steps, problems: checkFlow(steps, this.skills()) }
+      const raw = JSON.parse(text)
+      const steps = parseSteps(raw)
+      return {
+        steps,
+        problems: checkFlow(steps, this.skills()),
+        ...(Array.isArray(raw.codePaths)
+          ? { codePaths: raw.codePaths.filter((p: unknown) => typeof p === 'string') }
+          : {}),
+      }
     } catch (e) {
       const broken = (e as Error).message
       return { steps: [], problems: [`.canvas/flow.json can't be read: ${broken}`], broken }
@@ -410,6 +520,8 @@ export class Flow {
       known.at = Date.now()
       return known
     }
+    // A client without hooks never says it is done: its next turn closes the last one.
+    if (known) this.finish(known)
     const turn = freshTurn(key, hooked)
     this.turns.delete(key)
     this.turns.set(key, turn)
@@ -431,6 +543,10 @@ export class Flow {
     const before = last && last !== key ? this.turns.get(last) : undefined
     const turn = this.open(key, true)
     turn.guess = guessKinds(prompt)
+    if (before) {
+      this.finish(before)
+      turn.carried = before.run?.incomplete ?? []
+    }
     // Claude may have stopped to wait for the user's answer about a skip, so an answer also holds
     // for the message after it, and no longer.
     if (before && !before.built) {
@@ -479,7 +595,12 @@ export class Flow {
   }
 
   built() {
-    if (this.turn.built) return
+    const { turn } = this
+    turn.ended = false
+    turn.builds++
+    if (turn.builds === 1) for (const s of this.pending('build')) turn.late.add(s.id)
+    if (turn.run) delete turn.run.incomplete
+    if (turn.built) return
     this.turn.built = true
     // Steps reported before the first build tool (the "while building" ones) belong to this run too.
     this.turn.run = {
@@ -683,14 +804,20 @@ export class Flow {
   /** A check running in the background; only an object's newest one counts. */
   check(object: string, work: Promise<Found[]>) {
     const { turn } = this
-    const check = (turn.found.get(object)?.check ?? 0) + 1
+    const last = turn.found.get(object)
+    const check = (last?.check ?? 0) + 1
+    const seen = last?.list ?? []
     turn.found.set(object, { check, list: [] })
     // A page that can't be checked (deleted, no renderer) says nothing.
     const done = work
       .catch((): Found[] => [])
       .then((list) => {
         turn.checking.delete(done)
-        if (turn.found.get(object)?.check === check) turn.found.set(object, { check, list })
+        if (turn.found.get(object)?.check !== check) return
+        turn.found.set(object, { check, list })
+        // Fixed = seen after one build, gone after a later one, whatever the agent says it did.
+        const left = new Set(list.map((f) => f.key))
+        for (const f of seen) if (f.rule && !left.has(f.key)) turn.fixed.push(f.rule)
       })
     turn.checking.add(done)
   }
@@ -754,7 +881,7 @@ export class Flow {
   }
 
   /** The gate every build tool passes, from any client: null to go on, else why not and what to do. */
-  gate(kinds: ReadonlySet<TaskKind | 'unknown'>): string | null {
+  gate(kinds: ReadonlySet<TaskKind | 'unknown'>, what = 'Nothing was built'): string | null {
     const { turn } = this
     for (const k of kinds) turn.kinds.add(k)
     const left = this.pending('build')
@@ -763,20 +890,161 @@ export class Flow {
       return null
     }
     turn.refusals++
-    const why = `Nothing was built: the skill flow has ${left.length} step${left.length > 1 ? 's' : ''} to do first.`
+    turn.refused++
+    const why = `${what}: the skill flow has ${left.length} step${left.length > 1 ? 's' : ''} to do first.`
     return turn.refusals > MAX_REFUSALS
       ? `${why} This build was refused ${turn.refusals} times. Stop, and tell the user which step you can't do: ${left[0]?.id} ${left[0]?.skill}.`
       : `${why} ${this.nextCall(left)}`
   }
 
+  // --- app code (planning 22 L12) ----------------------------------------------------------------
+  private codeKinds(path: string, before: string, after: string) {
+    const { steps, codePaths } = this.load()
+    return steps.length && isCodePath(path, codePaths ?? CODE_PATHS)
+      ? kindsOfCode(path, before, after)
+      : null
+  }
+  /** Before an agent edits an app file: null to go on, else what has to happen first. */
+  gateCode(path: string, before: string, after: string): string | null {
+    const kinds = this.codeKinds(path, before, after)
+    if (!kinds) return null
+    const refused = this.gate(kinds, `${path} was not changed`)
+    if (refused) return refused
+    this.turn.code.add(path)
+    this.built()
+    return null
+  }
+  /** The app code as the turn found it. The hook reads it: only it knows the project's folder. */
+  startCode(start: unknown) {
+    this.turn.start = start
+  }
+  codeAtStart() {
+    return this.turn.start ?? null
+  }
+  /** App files that differ from the start of the turn without having passed the gate (T25). */
+  codeChanged(files: { path: string; before: string; after: string }[]) {
+    const { turn } = this
+    const gated = new Set(
+      [...this.turns.values()]
+        .filter((t) => t === turn || t.key.startsWith(`${turn.key}:`))
+        .flatMap((t) => [...t.code]),
+    )
+    turn.scripted.clear()
+    for (const { path, before, after } of files) {
+      const kinds = gated.has(path) ? null : this.codeKinds(path, before, after)
+      if (!kinds) continue
+      for (const k of kinds) turn.kinds.add(k)
+      turn.scripted.add(path)
+    }
+    if (turn.scripted.size && !turn.built) this.built()
+  }
+
+  // --- the end of a turn (planning 22 L7, L9) ------------------------------------------------------
   /** For the Stop hook: the reason to hold Claude back, or null to let it go. */
   hold(exists: (object: string) => boolean = () => true): string | null {
     const { turn } = this
-    if (!turn.built || turn.stopBlocks >= MAX_STOP_BLOCKS) return null
-    const why = [this.holdSteps(), this.holdFound(exists)].filter((w) => w !== null)
-    if (!why.length) return null
-    turn.stopBlocks++
-    return why.join('\n\n')
+    if (turn.built && turn.stopBlocks < MAX_STOP_BLOCKS) {
+      const why = [this.holdSteps(), this.holdFound(exists)].filter((w) => w !== null)
+      if (why.length) {
+        turn.stopBlocks++
+        return why.join('\n\n')
+      }
+    }
+    this.finish(turn, exists)
+    return null
+  }
+
+  /** Steps a turn still owes. App code changed by a script never waited for its build steps. */
+  private dueSteps() {
+    return [...(this.turn.scripted.size ? this.pending('build') : []), ...this.pending('after')]
+  }
+
+  /** A turn is over, by whatever way: what it left open is said, and the turn goes in the log. */
+  private finish(turn: Turn, exists: (object: string) => boolean = () => true) {
+    if (turn.ended) return
+    turn.ended = true
+    this.scope.run(turn, () => {
+      const owed = turn.built
+        ? [
+            // A skip the user hasn't answered is not the agent's to finish.
+            ...this.dueSteps()
+              .filter((s) => !turn.asks.has(s.id) || turn.asks.get(s.id)?.no)
+              .map((s) => `${s.id} ${s.skill}`),
+            ...(this.load().steps.length ? this.findings(exists) : []),
+          ]
+        : []
+      if (turn.run && owed.length) turn.run.incomplete = owed
+      // A turn that only read or talked has nothing to show.
+      if (!turn.built && !turn.refused && !turn.tampered.size) return
+      try {
+        this.log.append(this.record(owed.length > 0, exists))
+        this.past = null
+      } catch {
+        // The log is for looking back; a full disk must not hold a turn.
+      }
+      this.onChange()
+    })
+  }
+  /** The user stopped Claude: the turn is over, whatever it still had to do. */
+  interrupt(key: string) {
+    for (const turn of this.turns.values()) {
+      if (turn.ended || (turn.key !== key && !turn.key.startsWith(`${key}:`))) continue
+      turn.interrupted = true
+      this.finish(turn)
+    }
+  }
+
+  private record(incomplete: boolean, exists: (object: string) => boolean): TurnRecord {
+    const { turn } = this
+    const found = [...turn.found].flatMap(([object, { list }]) =>
+      list.map((f) => ({ key: `${object}|${f.key}`, object, rule: f.rule ?? f.key })),
+    )
+    const ruleOf = new Map(found.map((f) => [f.key, f.rule]))
+    const { steps } = this.load()
+    const parent = parentsOf(steps)
+    return {
+      at: new Date().toISOString(),
+      turn: turn.key,
+      kinds: [...turn.kinds],
+      steps: steps
+        .filter((s) => {
+          // A step under one that didn't run was never due.
+          const p = parent.get(s.id)
+          return (
+            !isPrompt(s) &&
+            this.matches(s, turn.kinds) &&
+            (!p || turn.reported.get(p.id)?.status === 'ran')
+          )
+        })
+        .map((s) => {
+          const status = turn.reported.get(s.id)?.status ?? ('open' as const)
+          return {
+            id: s.id,
+            skill: s.skill,
+            phase: s.phase,
+            status,
+            ...(turn.invoked.has(s.skill) ? { invoked: true } : {}),
+            ...(turn.late.has(s.id) ? { late: true } : {}),
+            ...(status === 'skipped' && (turn.allowed.has(s.id) || !this.skill(s.skill))
+              ? { allowed: true }
+              : {}),
+          }
+        }),
+      builds: turn.builds,
+      refused: turn.refused,
+      objects: [...turn.made],
+      code: [...turn.code],
+      scripted: [...turn.scripted],
+      open: found.filter((f) => !turn.waived.has(f.key) && exists(f.object)).map((f) => f.rule),
+      fixed: turn.fixed,
+      waived: [...turn.waived].map(([key, reason]) => {
+        const [object = '', rule = ''] = key.split('|')
+        return { rule: ruleOf.get(key) ?? rule, object, reason }
+      }),
+      tampered: [...turn.tampered],
+      incomplete,
+      ...(turn.interrupted ? { interrupted: true } : {}),
+    }
   }
   private holdFound(exists: (object: string) => boolean): string | null {
     const { turn } = this
@@ -793,11 +1061,14 @@ export class Flow {
   }
   private holdSteps(): string | null {
     const { turn } = this
-    const left = this.pending('after')
+    const left = this.dueSteps()
+    const around = turn.scripted.size
+      ? `These app files were changed without passing the flow, so do the steps now and fix what they find: ${[...turn.scripted].slice(0, 5).join(', ')}. `
+      : ''
     // A skip the user still has to answer is theirs: holding Claude here would only loop.
     if (!left.length || left.every((s) => turn.asks.has(s.id) && !turn.asks.get(s.id)?.no))
       return null
-    return `Skill flow: you built something, and ${left.length} step${left.length > 1 ? 's' : ''} after building ${left.length > 1 ? 'are' : 'is'} not done. ${this.nextCall(left)} Fix what each one finds.`
+    return `Skill flow: ${around}you built something, and ${left.length} step${left.length > 1 ? 's' : ''}${around ? '' : ' after building'} ${left.length > 1 ? 'are' : 'is'} not done. ${this.nextCall(left)} Fix what each one finds.`
   }
 
   /** A step in one line, the user's note first. */
@@ -845,6 +1116,13 @@ export class Flow {
   context(): string | null {
     const { turn } = this
     const parts = [this.prompts()]
+    if (turn.carried.length)
+      parts.push(
+        [
+          'Your last turn ended with these not done. If this message goes on with that work, do them first; if not, tell the user they are open:',
+          ...turn.carried.slice(0, MAX_FOUND),
+        ].join('\n- '),
+      )
     if (turn.guess.length || turn.kinds.size) {
       // What not to do is worth knowing before the first line; the rest comes with the build.
       const never = this.designRules().filter((r) => r.kind === 'never' && !r.check)
