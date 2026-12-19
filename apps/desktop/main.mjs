@@ -34,6 +34,9 @@ const log = (m) => console.error(`[desktop] ${m}`)
 // A covered window must keep painting, or captures stall (Phase 6 must-handle 3).
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
+// Objects share one renderer, where Chromium keeps 16 WebGL contexts and drops the oldest beyond that.
+// The canvas keeps up to 28 pages in memory (LIVE_CAP + PAUSED_CAP in engine.ts).
+app.commandLine.appendSwitch('max-active-webgl-contexts', '32')
 // One profile per workspace, like the Chrome window had (.canvas/chrome-profile).
 mkdirSync(join(workspaceDir, '.canvas'), { recursive: true })
 app.setPath('userData', join(workspaceDir, '.canvas/electron'))

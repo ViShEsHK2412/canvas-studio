@@ -136,6 +136,8 @@ export async function openAppWindow(opts: {
       // A covered window must keep painting, or captures stall (CDP spike).
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
+      // As in apps/desktop/main.mjs: more live WebGL pages than Chromium's 16.
+      '--max-active-webgl-contexts=32',
       '--window-size=1600,1000',
     ],
     { stdio: 'ignore', detached: false },
