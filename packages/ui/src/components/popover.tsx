@@ -92,7 +92,20 @@ export function Popover({ open, onClose, anchor, label, children }: PopoverProps
   }, [open, anchor])
 
   return (
-    <div ref={ref} className={s.popover} popover="manual" role="dialog" aria-label={label}>
+    <div
+      ref={ref}
+      className={s.popover}
+      popover="manual"
+      role="dialog"
+      aria-label={label}
+      // Here too, not only on the document: a panel around it handles Escape before the document
+      // does, and would close along with it.
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented) return
+        e.preventDefault()
+        onClose()
+      }}
+    >
       {open ? children : null}
     </div>
   )
