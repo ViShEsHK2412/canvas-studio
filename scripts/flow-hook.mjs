@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 // Claude Code hooks for skill flows (planning 14, 22). The canvas server keeps a record per prompt;
 // this script relays Claude Code's own hook input to it. Modes:
-//   prompt  — UserPromptSubmit: a new turn, nothing reported yet; hands Claude the prompt steps.
-//   session — SessionStart (after compaction or /clear): hands Claude the prompt steps again.
-//   pre     — PreToolUse on every canvas tool: says which turn the call belongs to, and denies a
-//             build until the "while building" steps are reported. Denies too when it can't ask:
-//             no answer is not a yes.
-//   stop    — Stop: blocks stopping while an "after building" step of a turn that built is unreported.
+//   prompt   — UserPromptSubmit: a new turn, nothing reported yet; hands Claude the prompt steps, and
+//              the matched steps when the message asks for design work.
+//   session  — SessionStart (after compaction or /clear): hands Claude what is still to do.
+//   subagent — SubagentStart: the same for a subagent, which starts with a record of its own.
+//   pre      — PreToolUse on every canvas tool: says which turn the call belongs to. The server's own
+//              gate decides whether it may build. Denies when it can't ask: no answer is not a yes.
+//   stop     — Stop and SubagentStop: blocks stopping while an "after building" step of a turn that
+//              built is not done.
 //   guard   — PreToolUse on file and shell tools: keeps canvas files and the canvas server behind the
 //             canvas tools. Decided here, so it works with the canvas closed and never blocks other work.
 // Only `pre` blocks when the server is off: the canvas tools need it anyway.
+import { createHash } from 'node:crypto'
+
 const mode = process.argv[2]
 const port = process.env.CANVAS_PORT ?? 4317
 const base = process.env.CANVAS_URL ?? `http://127.0.0.1:${port}`
@@ -25,10 +29,27 @@ const readStdin = () =>
     process.stdin.on('error', () => done(data))
   })
 
+/** The call's fingerprint, so the server knows the MCP call it belongs to: callHash in flow.ts. */
+const sorted = (v) =>
+  Array.isArray(v)
+    ? v.map(sorted)
+    : v && typeof v === 'object'
+      ? Object.fromEntries(
+          Object.entries(v)
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([k, x]) => [k, sorted(x)]),
+        )
+      : v
+const callHash = (tool, args) =>
+  createHash('sha256')
+    .update(`${tool}\n${JSON.stringify(sorted(args ?? {}))}`)
+    .digest('hex')
+
 /** Sends the hook's input, without file contents; the server's answer, or a throw. */
 const ask = async (hook_event_name, input) => {
   const { session_id, prompt_id, agent_id, transcript_path, tool_name, tool_input } = input
   const { step, status } = tool_input ?? {}
+  const tool = tool_name?.replace(/^mcp__canvas__/, '')
   const r = await fetch(`${base}/api/flow/hook`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -40,6 +61,8 @@ const ask = async (hook_event_name, input) => {
       transcript_path,
       tool_name,
       tool_input: { step, status },
+      ...(tool ? { call_hash: callHash(tool, tool_input) } : {}),
+      ...(input.prompt ? { prompt: String(input.prompt).slice(0, 4000) } : {}),
     }),
     signal: AbortSignal.timeout(6000),
   })
@@ -60,7 +83,7 @@ const deny = (permissionDecisionReason) =>
       permissionDecisionReason,
     },
   })
-/** The flow's prompt steps ride along as added context: every turn, and again after compaction. */
+/** What the flow has to say rides along as added context: every turn, and again after compaction. */
 const give = (hookEventName, additionalContext) =>
   additionalContext && print({ hookSpecificOutput: { hookEventName, additionalContext } })
 
@@ -115,12 +138,13 @@ function guard({ tool_name, tool_input: t = {} }) {
 
 try {
   const input = JSON.parse((await readStdin()) || '{}')
-  if (mode === 'prompt') give('UserPromptSubmit', (await ask('UserPromptSubmit', input)).prompts)
-  else if (mode === 'session') give('SessionStart', (await ask('SessionStart', input)).prompts)
+  const starts = { prompt: 'UserPromptSubmit', session: 'SessionStart', subagent: 'SubagentStart' }
+  if (starts[mode]) give(starts[mode], (await ask(starts[mode], input)).context)
   else if (mode === 'stop') {
-    const { reason } = await ask('Stop', input)
+    const { reason } = await ask(input.agent_id ? 'SubagentStop' : 'Stop', input)
     if (reason) print({ decision: 'block', reason })
   } else if (mode === 'pre') {
+    // An app from before the server's own gate still answers with a reason.
     const { reason } = await ask('PreToolUse', input)
     if (reason) deny(reason)
   } else if (mode === 'guard') {

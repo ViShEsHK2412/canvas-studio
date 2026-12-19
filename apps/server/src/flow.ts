@@ -1,8 +1,11 @@
 // Skill flows (planning 14): the skills the user wants run every time an agent builds. The flow is
 // `.canvas/flow.json` in the workspace; this module reads it, checks it against the skills on disk,
-// and keeps one record per Claude turn of what was built, which skills were invoked and which steps
-// were reported, so the hooks (scripts/flow-hook.mjs) can hold Claude to it.
+// and keeps one record per turn of what was built, which skills were invoked and which steps were
+// reported. It picks the steps from what a call does (kinds.ts), and no client builds before they
+// are done (planning 22): the MCP server asks `gate`, Claude Code's hooks ask `hold`.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -13,6 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { guessKinds, isKind, type TaskKind } from './kinds.ts'
 
 export interface SkillInfo {
   name: string
@@ -30,8 +34,10 @@ export interface FlowStep {
   skill: string
   /** A prompt's instructions, given to the agent as written. */
   text?: string
-  /** Plain-language condition, checked on every build; none = always. */
+  /** The user's words for when it runs; `stepKinds` reads them unless `triggers` is set. */
   when?: string
+  /** The kinds of work it runs on (kinds.ts); absent = from `when`, else every build. */
+  triggers?: TaskKind[]
   phase: 'build' | 'after'
   note?: string
   /** Child steps: they run only when this one ran. */
@@ -178,6 +184,9 @@ export function parseSteps(raw: unknown): FlowStep[] {
       skill: o.skill,
       phase: o.phase === 'build' ? 'build' : 'after',
       ...(typeof o.when === 'string' && o.when.trim() ? { when: o.when.trim() } : {}),
+      ...(Array.isArray(o.triggers) && o.triggers.some(isKind)
+        ? { triggers: o.triggers.filter(isKind) }
+        : {}),
       ...(typeof o.note === 'string' && o.note.trim() ? { note: o.note.trim() } : {}),
       ...(Array.isArray(o.next)
         ? { next: o.next.filter((n): n is string => typeof n === 'string') }
@@ -190,33 +199,98 @@ export function parseSteps(raw: unknown): FlowStep[] {
 /** At most this many Stop-hook blocks per turn (Claude Code itself caps continuations at 8). */
 export const MAX_STOP_BLOCKS = 4
 
-/** Turns kept at once: one per open session, with room for the ones just finished. */
+/** Turns kept at once: one per open session and subagent, with room for the ones just finished. */
 const MAX_TURNS = 50
+/** A client without hooks doesn't say when a turn ends: this long without a call starts a new one. */
+const IDLE_MS = 30 * 60_000
+/** The same refused build this many times: the agent is told to stop and ask. */
+const MAX_REFUSALS = 3
+
+/** The one rule of the flow, word for word wherever an agent reads about it. */
+export const FLOW_RULE =
+  'Every step in `matched` must be invoked and reported before the first build (while building) or before you finish (after building). Only the user can skip a matched step.'
+const noteRule = (note: string) =>
+  `Your rule for this step: ${note.replace(/[.\s]+$/, '')}. It overrides the skill where they conflict.`
+
+const START: TaskKind[] = ['new-design', 'variants']
+const WHEN: [TaskKind, RegExp][] = [
+  ['motion', /\b(?:animat|motion|transition|interaction)/i],
+  [
+    'edit-style',
+    /\b(?:colou?r|type\b|typograph|font|text style|surface|border|shadow|theme|styl)/i,
+  ],
+  ['layout', /\b(?:layout|align|spacing|responsive|grid)/i],
+  ['edit-copy', /\b(?:writing|wording|copy\b|label|text\b)/i],
+]
+/**
+ * The kinds of work a step runs on: the ones the user picked, else what their "when" says in words
+ * this can read. Null = every build. A new design sets everything, so it always counts.
+ */
+export function stepKinds(s: FlowStep): TaskKind[] | null {
+  if (s.triggers?.length) return s.triggers
+  if (!s.when || /\balways\b/i.test(s.when)) return null
+  const found = WHEN.filter(([, re]) => re.test(s.when as string)).map(([k]) => k)
+  if (found.length) return [...START, ...found]
+  return /\b(?:start\w*|prototyp\w*|variants?|new designs?)\b/i.test(s.when) ? START : null
+}
 
 interface Turn {
+  key: string
+  /** The call came through Claude Code's hooks, so its transcript says what was invoked. */
+  hooked: boolean
+  at: number
   built: boolean
+  /** What this turn has done so far (planning 20 C2). Only grows. */
+  kinds: Set<TaskKind | 'unknown'>
+  /** From the user's words, to show the checklist early. Never opens a gate. */
+  guess: TaskKind[]
   invoked: Set<string>
   reported: Map<string, { status: StepStatus; reason: string }>
+  /** Skips the agent asked for, waiting for the user; `no` once they said to run it. */
+  asks: Map<string, { reason: string; no?: boolean }>
+  /** Skips the user allowed in this turn. */
+  allowed: Map<string, string>
+  refusals: number
   stopBlocks: number
   /** What the app shows for this turn, once it built something. */
   run?: FlowRun
 }
-const freshTurn = (): Turn => ({
+const freshTurn = (key: string, hooked: boolean): Turn => ({
+  key,
+  hooked,
+  at: Date.now(),
   built: false,
+  kinds: new Set(),
+  guess: [],
   invoked: new Set(),
   reported: new Map(),
+  asks: new Map(),
+  allowed: new Map(),
+  refusals: 0,
   stopBlocks: 0,
 })
 
+/** A skip the agent asked for; the user answers it in the Skill flow panel. */
+export interface SkipAsk {
+  turn: string
+  step: string
+  reason: string
+}
+
 export class Flow {
   readonly file: string
-  /** One record per prompt of each session, so nobody can clear another turn's by starting one. */
+  /** One record per prompt of each session, and per subagent: nobody can clear or use another's. */
   private readonly turns = new Map<string, Turn>()
-  /** The turn the next tool call belongs to: the hook before each canvas tool names it. */
-  private turn = freshTurn()
+  /** The turn the running request belongs to. Requests overlap, so it can't be a field. */
+  private readonly scope = new AsyncLocalStorage<Turn>()
+  private readonly outside = freshTurn('', false)
+  /** Canvas calls Claude Code's hook announced, until the call itself arrives. */
+  private readonly tickets: { key: string; tool: string; hash: string }[] = []
 
   readonly skillDirs: readonly string[]
+  private skillList: { at: number; list: SkillInfo[] } | null = null
   private lastRun: FlowRun | null = null
+  private lastTurn: Turn | null = null
   /** Called whenever what the app shows changes: the file was saved, a build started, a step was reported. */
   onChange: () => void = () => {}
 
@@ -243,13 +317,35 @@ export class Flow {
   }
 
   /** What the last build reported, or null when nothing was built since the server started. */
-  run(): FlowRun | null {
-    if (!this.lastRun) return null
-    return { ...this.lastRun, reports: { ...this.lastRun.reports } }
+  run(): (FlowRun & { matched: string[] }) | null {
+    const { lastRun, lastTurn } = this
+    if (!lastRun || !lastTurn) return null
+    return {
+      ...lastRun,
+      reports: { ...lastRun.reports },
+      matched: this.load()
+        .steps.filter((s) => !isPrompt(s) && this.matches(s, lastTurn.kinds))
+        .map((s) => s.id),
+    }
   }
 
+  /** Everything the Skill flow panel shows. `runsOn`: a step's kinds of work, null = every build. */
+  view() {
+    const flow = this.load()
+    const runsOn = Object.fromEntries(
+      flow.steps.filter((s) => !isPrompt(s)).map((s) => [s.id, stepKinds(s)]),
+    )
+    return { ...flow, run: this.run(), asks: this.asks(), runsOn }
+  }
+
+  /** Read again after two seconds: one request asks several times, and there can be hundreds. */
   skills(): SkillInfo[] {
-    return listSkills(this.skillDirs)
+    if (!this.skillList || Date.now() - this.skillList.at > 2000)
+      this.skillList = { at: Date.now(), list: listSkills(this.skillDirs) }
+    return this.skillList.list
+  }
+  private skill(name: string) {
+    return this.skills().find((s) => s.name === name)
   }
 
   /** The flow as it is on disk now (read each time: the user or the app may have just changed it). */
@@ -264,24 +360,85 @@ export class Flow {
     }
   }
 
-  /** Work on this turn from here on. A key not seen before is a new turn: nothing reported yet. */
-  use(key: string) {
+  // --- turns (planning 22 L1, L3) --------------------------------------------------------------
+  private get turn(): Turn {
+    return this.scope.getStore() ?? this.outside
+  }
+
+  private open(key: string, hooked: boolean): Turn {
     const known = this.turns.get(key)
-    if (known) {
-      this.turn = known
-      return
+    if (known && (hooked || Date.now() - known.at < IDLE_MS)) {
+      known.at = Date.now()
+      return known
     }
-    this.turn = freshTurn()
-    this.turns.set(key, this.turn)
+    const turn = freshTurn(key, hooked)
+    this.turns.delete(key)
+    this.turns.set(key, turn)
     for (const old of this.turns.keys()) {
       if (this.turns.size <= MAX_TURNS) break
       this.turns.delete(old)
+    }
+    return turn
+  }
+
+  /** Runs `fn` on a Claude Code turn: `session:prompt`, or `session:prompt:agent` in a subagent. */
+  within<T>(key: string, fn: () => T): T {
+    return this.scope.run(this.open(key, true), fn)
+  }
+
+  /** The user's next message: whatever this session last built is no longer live. */
+  next(key: string, prompt = '') {
+    const last = this.latest(key.split(':')[0] as string)
+    const before = last && last !== key ? this.turns.get(last) : undefined
+    const turn = this.open(key, true)
+    turn.guess = guessKinds(prompt)
+    // Claude may have stopped to wait for the user's answer about a skip, so an answer also holds
+    // for the message after it, and no longer.
+    if (before && !before.built) {
+      for (const [id, ask] of before.asks) turn.asks.set(id, ask)
+      for (const [id, reason] of before.allowed)
+        turn.reported.set(id, { status: 'skipped', reason })
+      before.asks.clear()
     }
     if (this.lastRun?.live) {
       this.lastRun.live = false
       this.onChange()
     }
   }
+
+  /** A subagent starts with its own empty record, and its parent's guess at the work. */
+  startAgent(parent: string, key: string) {
+    const from = this.turns.get(parent)
+    const turn = this.open(key, true)
+    if (from) turn.guess = [...new Set([...from.guess, ...known(from.kinds)])]
+  }
+
+  /** The last turn of a session itself (not a subagent's), for hooks that don't name a prompt. */
+  latest(session: string): string | null {
+    const own = (k: string) => k.startsWith(`${session}:`) && k.split(':').length === 2
+    return [...this.turns.keys()].filter(own).at(-1) ?? null
+  }
+
+  /** The hook before a canvas tool says which turn the call it lets through belongs to. */
+  ticket(key: string, tool: string, hash: string) {
+    this.tickets.push({ key, tool, hash })
+    if (this.tickets.length > 200) this.tickets.shift()
+  }
+
+  /**
+   * Runs an MCP call on the turn it belongs to. A call the hooks announced (same tool and arguments)
+   * is that turn's; any other comes from a client without hooks and gets a record of its own, so it
+   * never counts what a Claude Code turn did.
+   */
+  receive<T>(tool: string, hash: string, client: string, fn: () => T): T {
+    let i = this.tickets.findIndex((t) => t.tool === tool && t.hash === hash)
+    // The client may have changed the arguments after the hook; with one such call open it is clear.
+    if (i < 0 && this.tickets.filter((t) => t.tool === tool).length === 1)
+      i = this.tickets.findIndex((t) => t.tool === tool)
+    const [hit] = i < 0 ? [] : this.tickets.splice(i, 1)
+    return this.scope.run(hit ? this.open(hit.key, true) : this.open(`client:${client}`, false), fn)
+  }
+
   built() {
     if (this.turn.built) return
     this.turn.built = true
@@ -292,6 +449,7 @@ export class Flow {
       reports: Object.fromEntries(this.turn.reported),
     }
     this.lastRun = this.turn.run
+    this.lastTurn = this.turn
     this.onChange()
   }
   invoked(skill: string) {
@@ -305,106 +463,260 @@ export class Flow {
     return status === 'ran' && skill && !this.turn.invoked.has(skill) ? skill : null
   }
 
-  /** Steps of `phase` still waiting for a report: a child waits only once its parent ran. */
-  pending(phase: 'build' | 'after'): FlowStep[] {
+  /** A step's skill, for a client without the Skill tool. Reading it here is its proof (T7). */
+  read(stepId: string): string {
+    const step = this.step(stepId)
+    const skill = this.skill(step.skill)
+    if (!skill) throw new Error(`${step.skill} isn't in the skills folders. Tell the user.`)
+    if (skill.userOnly) throw new Error(`Only the user can run ${step.skill}: report it user_only.`)
+    if (!this.turn.hooked) this.invoked(step.skill)
+    const text = readFileSync(skill.path, 'utf8')
+    return step.note ? `${noteRule(step.note)}\n\n${text}` : text
+  }
+
+  private step(id: string): FlowStep {
     const { steps } = this.load()
-    const parent = new Map<string, string>()
-    for (const s of steps) for (const n of s.next ?? []) parent.set(n, s.id)
+    const step = steps.find((s) => s.id === id)
+    if (!step)
+      throw new Error(`No step ${id} in the flow (steps: ${steps.map((s) => s.id).join(', ')})`)
+    if (isPrompt(step)) throw new Error(`${id} is a prompt: follow it, there is nothing to report.`)
+    return step
+  }
+
+  /** Whether a step runs on this work. No kind yet (nothing done) matches every step. */
+  private matches(s: FlowStep, kinds: ReadonlySet<TaskKind | 'unknown'>): boolean {
+    const on = stepKinds(s)
+    return !on || !kinds.size || kinds.has('unknown') || on.some((k) => kinds.has(k))
+  }
+
+  /** Matched steps of `phase` still waiting for a report: a child waits only once its parent ran. */
+  pending(phase: 'build' | 'after', kinds: ReadonlySet<TaskKind | 'unknown'> = this.turn.kinds) {
+    const { steps } = this.load()
+    const parent = parentsOf(steps)
     return steps.filter((s) => {
       if (isPrompt(s) || s.phase !== phase || this.turn.reported.has(s.id)) return false
+      if (!this.matches(s, kinds)) return false
       const p = parent.get(s.id)
-      return !p || this.turn.reported.get(p)?.status === 'ran'
+      return !p || this.turn.reported.get(p.id)?.status === 'ran'
     })
   }
 
   /** Claude reports a step. `ran` only counts once the skill was really invoked this turn. */
   report(stepId: string, status: StepStatus, reason: string) {
-    const { steps } = this.load()
-    const step = steps.find((s) => s.id === stepId)
-    if (!step)
-      throw new Error(`No step ${stepId} in the flow (steps: ${steps.map((s) => s.id).join(', ')})`)
-    if (isPrompt(step))
-      throw new Error(`${stepId} is a prompt: follow it, there is nothing to report.`)
-    if (status === 'ran' && !this.turn.invoked.has(step.skill))
+    const step = this.step(stepId)
+    const { turn } = this
+    const skill = this.skill(step.skill)
+    if (status === 'ran' && !turn.invoked.has(step.skill))
       throw new Error(
-        `${step.skill} wasn't invoked this turn: invoke it with the Skill tool, then report it.`,
+        `${step.skill} wasn't invoked this turn: ${this.howTo(step)}, then report it again.`,
       )
-    if (status === 'user_only' && !this.skills().find((s) => s.name === step.skill)?.userOnly)
-      throw new Error(
-        `${step.skill} isn't user-only: invoke it, or report it skipped with the reason.`,
-      )
-    if (status === 'skipped' && !reason.trim())
-      throw new Error('Say in one line why the step does not apply.')
-    this.turn.reported.set(stepId, { status, reason: reason.trim() })
-    if (this.turn.run) {
-      this.turn.run.reports[stepId] = { status, reason: reason.trim() }
-      this.onChange()
+    if (status === 'user_only' && !skill?.userOnly)
+      throw new Error(`${step.skill} isn't user-only: ${this.howTo(step)}, then report it ran.`)
+    if (status === 'skipped') {
+      if (!reason.trim()) throw new Error('Say in one line why the step does not fit this work.')
+      if (turn.kinds.size && !this.matches(step, turn.kinds))
+        return { step: stepId, status: 'not_matched', left: this.left() }
+      // A skill that isn't there can't run; the panel already shows the user that it is missing.
+      if (skill) this.ask(step, reason.trim())
     }
+    turn.reported.set(stepId, { status, reason: reason.trim() })
+    turn.asks.delete(stepId)
+    if (turn.run) turn.run.reports[stepId] = { status, reason: reason.trim() }
+    this.onChange()
+    return { step: stepId, status, left: this.left() }
+  }
+  private left() {
+    return [...this.pending('build'), ...this.pending('after')].map((s) => `${s.id} ${s.skill}`)
+  }
+
+  /** Only the user skips a matched step: the request waits in the panel (planning 22 L5). */
+  private ask(step: FlowStep, reason: string): never {
+    const had = this.turn.asks.get(step.id)
+    if (had?.no)
+      throw new Error(`The user wants ${step.id} ${step.skill} to run: ${this.howTo(step)}.`)
+    this.turn.asks.set(step.id, { reason })
+    this.onChange()
+    throw new Error(
+      `${step.id} ${step.skill} is matched, so only the user can skip it. They were asked in the Skill flow panel. ${cap(this.howTo(step))}, or end your turn and tell the user which skips you are waiting for.`,
+    )
+  }
+  asks(): SkipAsk[] {
+    return [...this.turns.values()].flatMap((t) =>
+      [...t.asks]
+        .filter(([, a]) => !a.no)
+        .map(([step, { reason }]) => ({ turn: t.key, step, reason })),
+    )
+  }
+  private allow(turn: Turn, stepId: string, reason: string) {
+    turn.asks.delete(stepId)
+    turn.allowed.set(stepId, reason)
+    turn.reported.set(stepId, { status: 'skipped', reason })
+    if (turn.run) turn.run.reports[stepId] = { status: 'skipped', reason }
+  }
+  /** The user's answer, from the panel. */
+  answer(key: unknown, stepId: unknown, allow: unknown) {
+    const turn = this.turns.get(String(key))
+    const ask = turn?.asks.get(String(stepId))
+    if (!turn || !ask) throw new Error('That request is no longer open')
+    if (allow === true) this.allow(turn, String(stepId), ask.reason)
+    else ask.no = true
+    this.onChange()
+  }
+
+  // --- what the agent is told ------------------------------------------------------------------
+  /** The exact call that does a step, for this client. */
+  private howTo(s: FlowStep) {
+    return this.turn.hooked
+      ? `call the Skill tool with skill "${s.skill}"`
+      : `call guide { topic: "flow", step: "${s.id}" } and follow what it returns`
+  }
+
+  /** The first step to do and the exact calls for it, then the names of the rest. */
+  private nextCall(left: readonly FlowStep[]) {
+    const [first, ...rest] = left as [FlowStep, ...FlowStep[]]
+    const only = this.skill(first.skill)?.userOnly
+    return [
+      only
+        ? `Next: only the user can run ${first.skill}; call report_skill { step: "${first.id}", status: "user_only", reason } and tell them.`
+        : `Next: ${this.howTo(first)}, then report_skill { step: "${first.id}", status: "ran", reason }.`,
+      ...(first.note ? [noteRule(first.note)] : []),
+      ...(rest.length
+        ? [`Then the same for: ${rest.map((s) => `${s.id} ${s.skill}`).join(', ')}.`]
+        : []),
+    ].join(' ')
+  }
+
+  /** The gate every build tool passes, from any client: null to go on, else why not and what to do. */
+  gate(kinds: ReadonlySet<TaskKind | 'unknown'>): string | null {
+    const { turn } = this
+    for (const k of kinds) turn.kinds.add(k)
+    const left = this.pending('build')
+    if (!left.length) {
+      turn.refusals = 0
+      return null
+    }
+    turn.refusals++
+    const why = `Nothing was built: the skill flow has ${left.length} step${left.length > 1 ? 's' : ''} to do first.`
+    return turn.refusals > MAX_REFUSALS
+      ? `${why} This build was refused ${turn.refusals} times. Stop, and tell the user which step you can't do: ${left[0]?.id} ${left[0]?.skill}.`
+      : `${why} ${this.nextCall(left)}`
+  }
+
+  /** For the Stop hook: the reason to hold Claude back, or null to let it go. */
+  hold(): string | null {
+    const { turn } = this
+    if (!turn.built || turn.stopBlocks >= MAX_STOP_BLOCKS) return null
+    const left = this.pending('after')
+    // A skip the user still has to answer is theirs: holding Claude here would only loop.
+    if (!left.length || left.every((s) => turn.asks.has(s.id) && !turn.asks.get(s.id)?.no))
+      return null
+    turn.stopBlocks++
+    return `Skill flow: you built something, and ${left.length} step${left.length > 1 ? 's' : ''} after building ${left.length > 1 ? 'are' : 'is'} not done. ${this.nextCall(left)} Fix what each one finds.`
+  }
+
+  /** A step in one line, the user's note first. */
+  private line = (s: FlowStep) => {
+    const on = stepKinds(s)
+    return (
+      `${s.id} [${stage(s)}] ${s.note ? `${noteRule(s.note)} Skill: ` : ''}${s.skill}` +
+      `${s.when ? ` — when: ${s.when}` : ''}${on ? ` — on: ${on.join(', ')}` : ''}` +
+      `${s.next?.length ? ` — then: ${s.next.join(', ')}` : ''}`
+    )
+  }
+
+  /** The steps this turn needs, from what it did and what the user asked. */
+  private expected() {
+    const { turn } = this
+    const kinds = new Set<TaskKind | 'unknown'>([...turn.kinds, ...turn.guess])
+    const steps = this.load().steps.filter((s) => !isPrompt(s))
     return {
-      step: stepId,
-      status,
-      left: [...this.pending('build'), ...this.pending('after')].map((s) => `${s.id} ${s.skill}`),
+      matched: steps.filter((s) => this.matches(s, kinds)),
+      rest: steps.filter((s) => !this.matches(s, kinds)),
     }
   }
 
-  /** What get_workspace shows Claude: the steps in order, exact skill names. */
+  /** What get_workspace shows the agent. */
   forAgent() {
     const { steps, problems } = this.load()
     if (!steps.length) return null
-    const line = (s: FlowStep) =>
-      isPrompt(s)
-        ? `${s.id} [${s.phase === 'build' ? 'while building' : 'after building'}] prompt — follow it, nothing to report: ${s.text?.trim() ?? ''}`
-        : `${s.id} [${s.phase === 'build' ? 'while building' : 'after building'}] ${s.skill}` +
-          `${s.when ? ` — when: ${s.when}` : ' — always'}${s.note ? ` — note: ${s.note}` : ''}` +
-          `${s.next?.length ? ` — then: ${s.next.join(', ')}` : ''}` +
-          `${s.beside ? ` — beside: ${s.beside}` : ''}`
+    const { matched, rest } = this.expected()
+    const prompts = steps.filter((s) => isPrompt(s) && s.text?.trim())
     return {
-      steps: steps.map(line),
-      rule: 'Prompt steps are the user\'s standing instructions: follow them on every turn, never report them. Check every skill step on every build. Before the first create_objects/update_object of a turn, invoke each "while building" step that applies (Skill tool, exact name); after building, each "after building" step that applies, in order, fixing what it reports. A "then" step is checked only if its parent ran; "beside" steps sit at the same level, in either order. Report every step with report_skill.',
+      rule: FLOW_RULE,
+      matched: matched.map(this.line),
+      ...(rest.length ? { not_matched: rest.map((s) => `${s.id} ${s.skill}`) } : {}),
+      ...(prompts.length
+        ? { follow_always: prompts.map((s) => `${s.id} [${stage(s)}] ${s.text?.trim()}`) }
+        : {}),
       ...(problems.length ? { problems } : {}),
     }
   }
 
-  /** The prompt steps as one block of context for every turn (the UserPromptSubmit and SessionStart
-   * hooks), or null when the flow has none. */
+  /**
+   * The context a hook adds: the user's prompts on every turn, and the steps still to do when the
+   * work looks like design (from their words, or because it already started).
+   */
+  context(): string | null {
+    const { turn } = this
+    const parts = [this.prompts()]
+    if (turn.guess.length || turn.kinds.size) {
+      const left = this.expected().matched.filter((s) => !turn.reported.has(s.id))
+      if (left.length)
+        parts.push(
+          [`Skill flow, \`matched\` for this work. ${FLOW_RULE}`, ...left.map(this.line)].join(
+            '\n- ',
+          ),
+        )
+    }
+    // Past 10,000 characters Claude Code shows only a preview; the gate names the steps anyway.
+    const text = parts.filter(Boolean).join('\n\n')
+    return text.length > 9900 ? parts[0] || null : text || null
+  }
+
+  /** The prompt steps as one block of context, or null when the flow has none. */
   prompts(): string | null {
     const { steps } = this.load()
     const list = steps.filter((s) => isPrompt(s) && s.text?.trim())
     if (!list.length) return null
     // A prompt under a step applies only when that step ran.
-    const parent = new Map<string, FlowStep>()
-    for (const s of steps)
-      for (const n of s.next ?? []) {
-        parent.set(n, s)
-      }
+    const parent = parentsOf(steps)
     const at = (s: FlowStep) => {
       const p = parent.get(s.id)
       if (p) return `[when ${isPrompt(p) ? 'the prompt above applies' : `/${p.skill} ran`}] `
-      return list.length > 1
-        ? `[${s.phase === 'build' ? 'while building' : 'after building'}] `
-        : ''
+      return list.length > 1 ? `[${stage(s)}] ` : ''
     }
     return [
       `Skill flow prompts (the user's standing instructions for this project; follow them on every turn${list.some((s) => s.phase === 'build') && list.some((s) => s.phase === 'after') ? ', each at its stage' : ''}):`,
       ...list.map((s) => `- ${at(s)}${(s.text ?? '').trim().replace(/\n/g, '\n  ')}`),
     ].join('\n')
   }
+}
 
-  /** For the hooks: the reason to hold Claude back, or null to let it go. */
-  hold(phase: 'build' | 'after'): string | null {
-    if (phase === 'after') {
-      if (!this.turn.built || this.turn.stopBlocks >= MAX_STOP_BLOCKS) return null
-    }
-    const left = this.pending(phase)
-    if (!left.length) return null
-    if (phase === 'after') this.turn.stopBlocks++
-    const list = left
-      .map((s) => `${s.id} ${s.skill}${s.when ? ` (when: ${s.when})` : ''}`)
-      .join('; ')
-    return phase === 'build'
-      ? `Skill flow: before building, check these steps: ${list}. Invoke the ones that apply with the Skill tool, then report_skill each (ran, skipped with the reason, or user_only).`
-      : `Skill flow: you built something this turn; these steps are not reported yet: ${list}. Invoke the ones that apply, fix what they report, and report_skill each.`
-  }
+const stage = (s: FlowStep) => (s.phase === 'build' ? 'while building' : 'after building')
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+const known = (kinds: ReadonlySet<TaskKind | 'unknown'>) =>
+  [...kinds].filter((k): k is TaskKind => k !== 'unknown')
+function parentsOf(steps: readonly FlowStep[]) {
+  const out = new Map<string, FlowStep>()
+  for (const s of steps) for (const n of s.next ?? []) out.set(n, s)
+  return out
+}
+
+/** One hash for the same tool call, whatever order its arguments come in (scripts/flow-hook.mjs). */
+export function callHash(tool: string, args: unknown): string {
+  const sorted = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(sorted)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v)
+              .sort(([a], [b]) => (a < b ? -1 : 1))
+              .map(([k, x]) => [k, sorted(x)]),
+          )
+        : v
+  return createHash('sha256')
+    .update(`${tool}\n${JSON.stringify(sorted(args ?? {}))}`)
+    .digest('hex')
 }
 
 /** A saved flow, reusable in any workspace. Kept in the user's folder, not the workspace. */

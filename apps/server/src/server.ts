@@ -19,7 +19,7 @@ import {
   targetObjects,
   type UploadedCaptures,
 } from './comments.ts'
-import { Flow, Templates } from './flow.ts'
+import { callHash, Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
@@ -81,8 +81,6 @@ const CAPTURE_EDGE = 1456
 const MAX_GROUP_CROPS = 4
 /** Send waits this long for comment pictures still rendering. */
 const SEND_WAIT_MS = 5000
-/** Tools that wait for the flow's "while building" steps. Deleting and arranging design nothing. */
-const BUILD_TOOLS = new Set(['create_objects', 'update_objects', 'set_style'])
 
 export async function startServer({
   workspaceDir,
@@ -368,39 +366,65 @@ export async function startServer({
     const event = str(b.hook_event_name)
     if (!session || !event)
       throw new StoreError('invalid', "Expected Claude Code's hook input (session_id, event)")
-    const withPrompts = () => {
-      const prompts = flow.prompts()
-      return prompts ? { prompts } : {}
+    const context = (key: string) => {
+      const text = flow.within(key, () => flow.context())
+      return text ? { context: text } : {}
     }
-    // After compaction or /clear: the prompts again, nothing reset.
-    if (event === 'SessionStart') return withPrompts()
-    const turn = `${session}:${prompt}`
-    flow.use(turn)
-    if (event === 'UserPromptSubmit') return withPrompts()
-    if (event === 'Stop') {
-      const reason = flow.hold('after')
+    const agent = str(b.agent_id)
+    // After compaction or /clear: what is still to do, nothing reset.
+    if (event === 'SessionStart')
+      return context(prompt ? `${session}:${prompt}` : (flow.latest(session) ?? `${session}:`))
+    const main = `${session}:${prompt}`
+    if (event === 'UserPromptSubmit') {
+      flow.next(main, typeof b.prompt === 'string' ? b.prompt : '')
+      return context(main)
+    }
+    // A subagent has its own record: what its parent invoked isn't in its context (T11).
+    const turn = agent ? `${main}:${agent}` : main
+    if (event === 'SubagentStart') {
+      flow.startAgent(main, turn)
+      return context(turn)
+    }
+    if (event === 'Stop' || event === 'SubagentStop') {
+      const reason = flow.within(turn, () => flow.hold())
       return reason ? { reason } : {}
     }
     if (event !== 'PreToolUse') return {}
     const tool = str(b.tool_name).replace(/^mcp__canvas__/, '')
-    if (BUILD_TOOLS.has(tool)) {
-      const reason = flow.hold('build')
-      return reason ? { reason } : {}
-    }
-    const skill =
-      tool === 'report_skill' && flow.needsProof(b.tool_input?.step, b.tool_input?.status)
-    const file =
-      skill && transcriptFile(transcriptsDir, session, b.transcript_path, str(b.agent_id))
-    // Claude Code writes the transcript a moment behind, so look a few times before giving up.
-    for (let i = 0; file && i < 8; i++) {
-      if (i) await new Promise((ok) => setTimeout(ok, 200))
-      const ran = await skillsInvoked(file, prompt)
-      // Another session's hook may have come in while this one read.
-      flow.use(turn)
-      for (const s of ran) flow.invoked(s)
-      if (!flow.needsProof(b.tool_input.step, b.tool_input.status)) break
-    }
+    const hash = str(b.call_hash)
+    await flow.within(turn, async () => {
+      const skill =
+        tool === 'report_skill' && flow.needsProof(b.tool_input?.step, b.tool_input?.status)
+      const file = skill && transcriptFile(transcriptsDir, session, b.transcript_path, agent)
+      // Claude Code writes the transcript a moment behind, so look a few times before giving up.
+      for (let i = 0; file && i < 8; i++) {
+        if (i) await new Promise((ok) => setTimeout(ok, 200))
+        for (const s of await skillsInvoked(file, prompt)) flow.invoked(s)
+        if (!flow.needsProof(b.tool_input.step, b.tool_input.status)) break
+      }
+    })
+    // Says whose call this is; whether it may build is the gate's to decide, in the tool itself.
+    flow.ticket(turn, tool, hash)
     return {}
+  }
+
+  /** An MCP request, run on the turn it belongs to (planning 22 L3). */
+  const mcpCall = async (req: IncomingMessage, res: ServerResponse) => {
+    const node = req as Parameters<typeof mcp.node>[0]
+    if (req.method !== 'POST') return mcp.node(node, res)
+    const body = await readBody(req)
+    const call = body?.method === 'tools/call' ? body.params : undefined
+    // MCP no longer has sessions: the client names itself on each request, or stays unnamed.
+    const client =
+      body?.params?._meta?.['io.modelcontextprotocol/clientInfo']?.name ??
+      req.headers['user-agent']?.split(/[\s/]/)[0] ??
+      'unknown'
+    return flow.receive(
+      String(call?.name ?? ''),
+      callHash(String(call?.name ?? ''), call?.arguments),
+      String(client).slice(0, 60),
+      () => mcp.node(node, res, body),
+    )
   }
 
   // --- routes --------------------------------------------------------------------------------
@@ -507,10 +531,11 @@ export async function startServer({
     }
     if (parts[1] === 'skills' && m === 'GET') return json(res, 200, { skills: flow.skills() })
     if (parts[1] === 'flow') {
-      if (!parts[2] && m === 'GET') return json(res, 200, { ...flow.load(), run: flow.run() })
+      if (!parts[2] && m === 'GET') return json(res, 200, flow.view())
       if (!parts[2] && m === 'PUT') {
         try {
-          return json(res, 200, { ...flow.save(await readBody(req)), run: flow.run() })
+          flow.save(await readBody(req))
+          return json(res, 200, flow.view())
         } catch (e) {
           return json(res, 400, { error: 'bad_flow', message: (e as Error).message })
         }
@@ -524,6 +549,16 @@ export async function startServer({
           if (name && m === 'DELETE') return json(res, 200, { templates: templates.remove(name) })
         } catch (e) {
           return json(res, 400, { error: 'bad_template', message: (e as Error).message })
+        }
+      }
+      // The user's answer to a skip the agent asked for. Behind the app's key, like every write.
+      if (parts[2] === 'skip' && m === 'POST') {
+        const b = await readBody(req)
+        try {
+          flow.answer(b.turn, b.step, b.allow)
+          return json(res, 200, flow.view())
+        } catch (e) {
+          return json(res, 409, { error: 'closed', message: (e as Error).message })
         }
       }
       if (parts[2] === 'hook' && m === 'POST')
@@ -772,7 +807,7 @@ export async function startServer({
     if (url.pathname === '/mcp') {
       if (!isAppOrigin(req.headers.origin, appOrigins))
         return json(res, 403, { error: 'forbidden_origin' })
-      return void mcp.node(req as Parameters<typeof mcp.node>[0], res).catch((e) => fail(res, e))
+      return void mcpCall(req, res).catch((e) => fail(res, e))
     }
     // One app origin (planning/08 §4): localhost / [::1] redirect to 127.0.0.1.
     if (!req.headers.host?.startsWith('127.0.0.1')) {

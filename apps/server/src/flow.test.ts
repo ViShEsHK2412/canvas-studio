@@ -74,10 +74,33 @@ const hook = (mode: string, over: object = {}, env: object = {}) => {
 }
 const pre = (tool: string, over: object = {}, env?: object) =>
   hook('pre', { tool_name: `mcp__canvas__${tool}`, ...over }, env)
-/** report_skill as Claude calls it: the PreToolUse hook first, then the tool. */
-const report = async (step: string, status: string, reason: string, over: object = {}) => {
-  await pre('report_skill', { tool_input: { step, status }, ...over })
-  return call('report_skill', { step, status, reason })
+/** A canvas tool as Claude Code calls it: the PreToolUse hook first, then the tool. */
+const claude = async (tool: string, args: Record<string, unknown> = {}, over: object = {}) => {
+  await pre(tool, { tool_input: args, ...over })
+  return call(tool, args)
+}
+const report = (step: string, status: string, reason: string, over: object = {}) =>
+  claude('report_skill', { step, status, reason }, over)
+const CARDS = {
+  round: { name: 'Cards' },
+  objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
+}
+const make = (over: object = {}) => claude('create_objects', CARDS, over)
+/** The user's answer in the Skill flow panel to the skip that is waiting. */
+const answer = async (step: string, allow: boolean) => {
+  const { asks } = await fetch(`${base}/api/flow`).then(
+    (r) => r.json() as Promise<{ asks: { turn: string; step: string }[] }>,
+  )
+  const ask = asks.find((a) => a.step === step)
+  return fetch(`${base}/api/flow/skip`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: cookie() },
+    body: JSON.stringify({ turn: ask?.turn, step, allow }),
+  }).then((r) => r.status)
+}
+const skip = async (step: string, reason: string) => {
+  await report(step, 'skipped', reason)
+  expect(await answer(step, true)).toBe(200)
 }
 const skill = (name: string, front: string) => {
   mkdirSync(join(skillsDir, name), { recursive: true })
@@ -158,21 +181,21 @@ describe('skills on disk', () => {
 
 describe('a turn that follows the flow', () => {
   it('get_workspace shows the flow with exact skill names', async () => {
-    const r = await call('get_workspace')
-    expect(r.body.flow.steps[0]).toBe(
-      's1 [while building] emil-typography — when: the build touches text styles',
+    const { flow } = (await claude('get_workspace')).body
+    expect(flow.matched[0]).toBe(
+      's1 [while building] emil-typography — when: the build touches text styles — on: new-design, variants, edit-style, edit-copy',
     )
-    expect(r.body.flow.steps[2]).toMatch(
-      /break-ui — always — note: then fix what it reports — then: s4/,
+    // The user's note comes before the skill it overrides.
+    expect(flow.matched[2]).toBe(
+      's3 [after building] Your rule for this step: then fix what it reports. It overrides the skill where they conflict. Skill: break-ui — then: s4',
     )
   })
 
-  it('denies building until the while-building steps are reported', async () => {
-    const out = await pre('create_objects')
-    const j = JSON.parse(out)
-    expect(j.hookSpecificOutput.permissionDecision).toBe('deny')
-    expect(j.hookSpecificOutput.permissionDecisionReason).toMatch(
-      /s1 emil-typography.*s2 emil-color/,
+  it('refuses to build until the while-building steps are reported, and names the next call', async () => {
+    const r = await make()
+    expect(r.isError).toBe(true)
+    expect(r.body.message).toContain(
+      'Next: call the Skill tool with skill "emil-typography", then report_skill { step: "s1", status: "ran", reason }. Then the same for: s2 emil-color.',
     )
   })
 
@@ -187,31 +210,31 @@ describe('a turn that follows the flow', () => {
     expect(yes.body.left).toEqual(['s2 emil-color', 's3 break-ui'])
   })
 
-  it('a skipped step needs a reason; then building is allowed', async () => {
+  it('a skip needs a reason and the user; then building is allowed', async () => {
     ranSkill('emil-typography')
     await report('s1', 'ran', 'scale ok')
     expect((await report('s2', 'skipped', ' ')).isError).toBe(true)
-    await report('s2', 'skipped', 'no colors in this change')
-    expect(await pre('create_objects')).toBe('')
+    const asked = await report('s2', 'skipped', 'no colors in this change')
+    expect(asked.isError).toBe(true)
+    expect(asked.body.message).toMatch(/only the user can skip it/)
+    expect((await make()).isError).toBe(true)
+    expect(await answer('s2', true)).toBe(200)
+    expect((await make()).isError).toBe(false)
   })
 
   it('stop is free when nothing was built; held once something was, until every step is reported', async () => {
     expect(await hook('stop', { stop_hook_active: false })).toBe('')
     ranSkill('emil-typography')
     await report('s1', 'ran', 'ok')
-    await report('s2', 'skipped', 'no colors')
-    const made = await call('create_objects', {
-      round: { name: 'Cards' },
-      objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
-    })
-    expect(made.isError).toBe(false)
+    await skip('s2', 'no colors')
+    expect((await make()).isError).toBe(false)
     const held = JSON.parse(await hook('stop'))
     expect(held.decision).toBe('block')
-    expect(held.reason).toMatch(/s3 break-ui/)
+    expect(held.reason).toMatch(/step: "s3"/)
     expect(held.reason).not.toMatch(/s4/) // a child waits for its parent
     ranSkill('break-ui')
     await report('s3', 'ran', 'fixed 2 overflows')
-    expect(JSON.parse(await hook('stop')).reason).toMatch(/s4 verify/)
+    expect(JSON.parse(await hook('stop')).reason).toMatch(/step: "s4"/)
     ranSkill('/verify')
     await report('s4', 'ran', 'checked in the app')
     expect(await hook('stop')).toBe('')
@@ -220,17 +243,14 @@ describe('a turn that follows the flow', () => {
   it('a skipped parent drops its children, and the stop hold gives up after a few tries', async () => {
     ranSkill('emil-typography')
     await report('s1', 'ran', 'ok')
-    await report('s2', 'skipped', 'no colors')
-    await call('create_objects', {
-      round: { name: 'Cards' },
-      objects: [{ name: 'Card 2', files: { 'index.html': '<h1>Hi</h1>' } }],
-    })
+    await skip('s2', 'no colors')
+    await make()
     const blocks = []
     for (let i = 0; i < 6; i++) blocks.push(await hook('stop'))
     expect(blocks.filter(Boolean)).toHaveLength(4)
-    await report('s3', 'skipped', 'nothing visual changed')
-    const r = await report('s3', 'skipped', 'again')
-    expect(r.body.left).toEqual([])
+    await skip('s3', 'nothing visual changed')
+    ranSkill('emil-typography')
+    expect((await report('s1', 'ran', 'again')).body.left).toEqual([])
   })
 
   it('a user-only skill is reported as user_only, never as ran', async () => {
@@ -244,7 +264,7 @@ describe('a turn that follows the flow', () => {
   it('no flow file: nothing in get_workspace and the hooks stay out of the way', async () => {
     rmSync(join(dir, '.canvas', 'flow.json'))
     expect((await call('get_workspace')).body.flow).toBeUndefined()
-    expect(await pre('create_objects')).toBe('')
+    expect((await make()).isError).toBe(false)
     expect(await hook('stop')).toBe('')
   })
 })
@@ -253,13 +273,8 @@ describe('what an agent cannot do around the flow', () => {
   const buildSteps = async () => {
     ranSkill('emil-typography')
     await report('s1', 'ran', 'ok')
-    await report('s2', 'skipped', 'no colors')
+    await skip('s2', 'no colors')
   }
-  const make = () =>
-    call('create_objects', {
-      round: { name: 'Cards' },
-      objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
-    })
   const post = (path: string, body: unknown = {}) =>
     fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.status)
 
@@ -296,13 +311,57 @@ describe('what an agent cannot do around the flow', () => {
 
   it("a second session neither clears the first one's turn nor borrows its reports", async () => {
     await buildSteps()
-    expect(await pre('create_objects')).toBe('')
-    await make()
+    expect((await make()).isError).toBe(false)
     const other = { session_id: 'session-b', prompt_id: 'other' }
     await hook('stop', other)
-    expect(await pre('create_objects', other)).toMatch(/s1 emil-typography/)
+    expect((await make(other)).body.message).toMatch(/step: "s1"/)
     expect(await hook('stop', other)).toBe('')
-    expect(JSON.parse(await hook('stop')).reason).toMatch(/s3 break-ui/)
+    expect(JSON.parse(await hook('stop')).reason).toMatch(/step: "s3"/)
+  })
+
+  it('a client without the hooks is refused with its next call, and can do the steps itself', async () => {
+    const raw = await call('create_objects', CARDS)
+    expect(raw.isError).toBe(true)
+    expect(raw.body.message).toContain('Next: call guide { topic: "flow", step: "s1" }')
+    for (const step of ['s1', 's2']) {
+      expect((await call('report_skill', { step, status: 'ran', reason: 'ok' })).isError).toBe(true)
+      expect((await call('guide', { topic: 'flow', step })).body).toMatch(/^---|# emil-/)
+      expect((await call('report_skill', { step, status: 'ran', reason: 'ok' })).isError).toBe(
+        false,
+      )
+    }
+    expect((await call('create_objects', CARDS)).isError).toBe(false)
+    // What it did counts for nobody else.
+    expect((await make()).isError).toBe(true)
+  })
+
+  it('a subagent gets the steps, does them itself, and is held like its parent', async () => {
+    const sub = { agent_id: 'a2' }
+    await hook('prompt', { prompt: 'change the colors of the card' })
+    await buildSteps()
+    const started = JSON.parse(await hook('subagent', sub)).hookSpecificOutput
+    expect(started.hookEventName).toBe('SubagentStart')
+    expect(started.additionalContext).toMatch(/s2 \[while building\] emil-color/)
+    expect((await make(sub)).isError).toBe(true)
+    const own = join(transcripts, 'repo', SESSION, 'subagents', 'agent-a2.jsonl')
+    said(`prompt-${prompt}`, own)
+    for (const [id, name] of [
+      ['s1', 'emil-typography'],
+      ['s2', 'emil-color'],
+    ] as const) {
+      ranSkill(name, own)
+      await report(id, 'ran', 'ok', sub)
+    }
+    expect((await make(sub)).isError).toBe(false)
+    expect(JSON.parse(await hook('stop', sub)).reason).toMatch(/step: "s3"/)
+    expect(await hook('stop')).toBe('') // the parent itself built nothing
+  })
+
+  it('only the app can answer a skip', async () => {
+    await report('s1', 'skipped', 'tiny change')
+    const turn = `${SESSION}:prompt-${prompt}`
+    expect(await post('/api/flow/skip', { turn, step: 's1', allow: true })).toBe(403)
+    expect((await make()).isError).toBe(true)
   })
 
   it('a build is refused when the canvas cannot be asked; the other hooks let Claude go', async () => {
@@ -393,14 +452,14 @@ describe('prompt steps', () => {
     withPrompts()
     await hook('prompt')
     const ws = await call('get_workspace')
-    expect(ws.body.flow.steps[0]).toBe(
-      'p1 [while building] prompt — follow it, nothing to report: Use our tokens only.\nNo new colours.',
+    expect(ws.body.flow.follow_always[0]).toBe(
+      'p1 [while building] Use our tokens only.\nNo new colours.',
     )
     const r = await report('p1', 'skipped', 'n/a')
     expect(r.isError).toBe(true)
     expect(r.body.message).toMatch(/is a prompt/)
-    const held = await pre('create_objects')
-    expect(held).toMatch(/s1 emil-typography/)
+    const held = (await make()).body.message
+    expect(held).toMatch(/step: "s1"/)
     expect(held).not.toMatch(/p1/)
   })
 
@@ -466,11 +525,8 @@ describe('the flow in the app', () => {
   it('remembers what the last build reported, live until the next prompt', async () => {
     ranSkill('emil-typography')
     await report('s1', 'ran', 'scale ok')
-    await report('s2', 'skipped', 'no colors')
-    await call('create_objects', {
-      round: { name: 'Run record' },
-      objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
-    })
+    await skip('s2', 'no colors')
+    await make()
     ranSkill('break-ui')
     await report('s3', 'ran', 'fixed 2 overflows')
     const run = (await api('/api/flow')).body.run
