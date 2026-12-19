@@ -94,6 +94,7 @@ const REAL: FlowStep[] = [
 const RUN: FlowRun = {
   at: AT,
   live: false,
+  matched: Array.from({ length: 12 }, (_, i) => `s${i + 1}`),
   reports: {
     s1: { status: 'ran', reason: 'Type scale fine; balanced 2 headings' },
     s2: { status: 'skipped', reason: 'No colors changed in this build' },
@@ -136,7 +137,7 @@ const ready = (
   skills = SKILLS,
 ): FlowData => ({
   state: 'ready',
-  flow: { steps, run, problems },
+  flow: { steps, run, problems, asks: [], runsOn: {} },
   skills,
 })
 const FIXTURES: Record<string, () => FlowData> = {
@@ -159,8 +160,30 @@ const FIXTURES: Record<string, () => FlowData> = {
     ready(REAL, {
       at: new Date(NOW - 30_000).toISOString(),
       live: true,
+      matched: RUN.matched,
       reports: pick('s1', 's2', 's3'),
     }),
+  'skip-asked': () => {
+    const d = ready(REAL, {
+      at: new Date(NOW - 30_000).toISOString(),
+      live: true,
+      matched: ['s1', 's2', 's4', 's5'],
+      reports: pick('s1'),
+    })
+    if (d.state !== 'ready') return d
+    d.flow.runsOn = { s2: ['new-design', 'variants', 'edit-style'], s3: ['motion'] }
+    d.flow.asks = [
+      {
+        turn: 'a:1',
+        step: 's2',
+        reason: W
+          ? 'The request only renames “Wiśniewska-Kowalczyk GmbH” to “Northwind Industries Holdings” in the header, the footer and the billing dialog, so no colour, surface or border changes anywhere'
+          : 'Only the heading text changes',
+      },
+      { turn: 'a:1', step: 's4', reason: 'One word changed' },
+    ]
+    return d
+  },
   'parent-skipped': () =>
     ready(REAL, {
       ...RUN,
@@ -186,6 +209,8 @@ const FIXTURES: Record<string, () => FlowData> = {
       flow: {
         steps: [],
         run: null,
+        asks: [],
+        runsOn: {},
         problems: [".canvas/flow.json can't be read: Unexpected token } in JSON at position 412"],
         broken: 'Unexpected token } in JSON at position 412',
       },
@@ -228,7 +253,7 @@ const TEMPLATES: FlowTemplate[] = [
 
 const GROUPS: Record<string, string[]> = {
   Data: ['loading', 'load-failed', 'no-flow', 'one-step', 'never-built', 'last-build', 'long'],
-  'Last build': ['building-now', 'parent-skipped', 'added-after-build'],
+  'Last build': ['building-now', 'skip-asked', 'parent-skipped', 'added-after-build'],
   Problems: ['unknown-skill', 'user-only-step', 'file-unreadable'],
   Editing: ['step-selected', 'picker-open', 'picker-no-skills'],
   Templates: ['templates', 'templates-none', 'templates-ask', 'templates-empty-flow'],
@@ -264,6 +289,14 @@ function Workbench() {
         onChange={(steps) =>
           setData((d) => (d.state === 'ready' ? { ...d, flow: { ...d.flow, steps } } : d))
         }
+        onSkip={(ask, allow) => {
+          setToast(`${allow ? 'Allowed' : 'Refused'} the skip of ${ask.step}`)
+          setData((d) =>
+            d.state === 'ready'
+              ? { ...d, flow: { ...d.flow, asks: d.flow.asks.filter((a) => a !== ask) } }
+              : d,
+          )
+        }}
         onRemoved={(m) => setToast(m)}
         templates={templates}
         onSaveTemplate={async (name, steps) => {

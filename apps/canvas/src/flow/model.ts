@@ -2,7 +2,7 @@
 // is a branch under it, every other step is a root of its phase. Every edit returns a new list, in an
 // order the file can keep: a step always comes after its parent.
 
-import type { FlowRun, FlowStep } from '../state/api.ts'
+import type { FlowRun, FlowStep, SkipAsk, TaskKind } from '../state/api.ts'
 
 export type Phase = FlowStep['phase']
 export const PHASES: { id: Phase; name: string }[] = [
@@ -204,7 +204,46 @@ export function setText(
   })
 }
 
-export type Status = 'ran' | 'skipped' | 'user_only' | 'waiting' | 'unreached' | 'none' | 'missing'
+export const KINDS: { id: TaskKind; name: string }[] = [
+  { id: 'new-design', name: 'New designs' },
+  { id: 'variants', name: 'Variants' },
+  { id: 'edit-style', name: 'Style changes' },
+  { id: 'edit-copy', name: 'Text changes' },
+  { id: 'layout', name: 'Layout changes' },
+  { id: 'motion', name: 'Motion' },
+  { id: 'fix-comments', name: 'Comment fixes' },
+]
+/** The kinds of work a step runs on; all of them when it runs on every build. */
+export const kindsOf = (step: FlowStep, inferred: TaskKind[] | null | undefined): TaskKind[] =>
+  step.triggers ?? inferred ?? KINDS.map((k) => k.id)
+export const kindsLabel = (kinds: readonly TaskKind[]) =>
+  kinds.length === KINDS.length
+    ? 'Every build'
+    : KINDS.filter((k) => kinds.includes(k.id))
+        .map((k, i) => (i ? k.name.toLowerCase() : k.name))
+        .join(', ')
+
+/** Turns one kind on or off. The last one stays: a step that never runs is a removed step. */
+export function toggleKind(
+  steps: readonly FlowStep[],
+  id: string,
+  kind: TaskKind,
+  from: readonly TaskKind[],
+) {
+  const triggers = KINDS.map((k) => k.id).filter((k) => from.includes(k) !== (k === kind))
+  return steps.map((s) => (s.id === id && triggers.length ? { ...s, triggers } : s))
+}
+
+export type Status =
+  | 'asked'
+  | 'ran'
+  | 'skipped'
+  | 'user_only'
+  | 'waiting'
+  | 'unmatched'
+  | 'unreached'
+  | 'none'
+  | 'missing'
 
 /** What the last build did with a step, and the one line that says why. */
 export function status(
@@ -220,11 +259,15 @@ export function status(
   }
   const r = run?.reports[id]
   if (r) return r
+  if (run && !run.matched.includes(id))
+    return { status: 'unmatched', reason: 'The last build had no work for this step' }
   if (run?.live) return { status: 'waiting', reason: 'Not reported yet in this build' }
   return { status: 'none', reason: run ? 'Added after the last build' : 'Nothing built yet' }
 }
 
 export const STATUS_LABEL: Record<Status, string> = {
+  asked: 'Asks to skip',
+  unmatched: 'Not needed',
   ran: 'Ran',
   skipped: 'Skipped',
   user_only: 'Only you',
@@ -240,7 +283,10 @@ export function stepStatus(
   run: FlowRun | null,
   skills: ReadonlyMap<string, { userOnly: boolean }>,
   step: FlowStep,
+  asks: readonly SkipAsk[] = [],
 ): { status: Status; reason: string } {
+  const ask = asks.find((a) => a.step === step.id)
+  if (ask) return { status: 'asked', reason: ask.reason }
   const info = skills.get(step.skill)
   if (skills.size && !info)
     return { status: 'missing', reason: `No skill called ${step.skill} in your skills folders` }

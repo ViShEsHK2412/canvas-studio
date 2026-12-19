@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { FlowStep } from '../state/api.ts'
+import type { FlowStep, SkipAsk } from '../state/api.ts'
 import {
   addBeside,
   addChild,
@@ -8,12 +8,16 @@ import {
   blocksOf,
   copyOf,
   graft,
+  kindsLabel,
+  kindsOf,
   nameOf,
   promptChars,
   remove,
   removeAll,
   rows,
   setPrompt,
+  stepStatus,
+  toggleKind,
 } from './model.ts'
 
 const flow: FlowStep[] = [
@@ -128,5 +132,40 @@ describe('prompt steps', () => {
     expect(out[0]?.text).toBe('Use tokens.\nNo co-author.')
     expect(promptChars(out)).toBe('Use tokens.\nNo co-author.'.length + 24)
     expect(nameOf(out[0] as FlowStep)).toBe('prompt')
+  })
+})
+
+describe('what a step runs on', () => {
+  it('the user’s pick wins over what the server read from "when"', () => {
+    const [a] = flow as [FlowStep]
+    expect(kindsLabel(kindsOf(a, null))).toBe('Every build')
+    expect(kindsLabel(kindsOf(a, ['new-design', 'motion']))).toBe('New designs, motion')
+    expect(kindsOf({ ...a, triggers: ['layout'] }, ['motion'])).toEqual(['layout'])
+  })
+
+  it('turns one kind on or off, and never the last one off', () => {
+    const on = toggleKind(flow, 's1', 'motion', ['edit-copy'])
+    expect(on[0]?.triggers).toEqual(['edit-copy', 'motion'])
+    expect(toggleKind(on, 's1', 'edit-copy', ['edit-copy', 'motion'])[0]?.triggers).toEqual([
+      'motion',
+    ])
+    expect(toggleKind(flow, 's1', 'motion', ['motion'])[0]).toEqual(flow[0])
+  })
+
+  it('a pasted step keeps its kinds', () => {
+    const block = [{ ...flow[0], triggers: ['motion'] } as FlowStep]
+    expect(graft(addChild(flow, 's3', 'x'), block).step?.triggers).toEqual(['motion'])
+  })
+})
+
+describe('what a card says about the last build', () => {
+  const run = { at: '2026-12-19T10:00:00Z', live: true, matched: ['s1', 's3'], reports: {} }
+  const on = (id: string, asks: SkipAsk[] = []) =>
+    stepStatus(flow, run, new Map(), flow.find((s) => s.id === id) as FlowStep, asks).status
+
+  it('waiting, not needed, or waiting for the user', () => {
+    expect(on('s1')).toBe('waiting')
+    expect(on('s2')).toBe('unmatched')
+    expect(on('s1', [{ turn: 'a:1', step: 's1', reason: 'tiny' }])).toBe('asked')
   })
 })

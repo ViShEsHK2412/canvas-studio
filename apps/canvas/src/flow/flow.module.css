@@ -10,6 +10,9 @@
   .count {
     color: var(--content-tertiary);
   }
+  .waiting {
+    color: var(--warning);
+  }
   .panel {
     position: absolute;
     top: calc(52px + var(--ruler, 0px));
@@ -284,6 +287,7 @@
   .status[data-status="ran"] {
     color: var(--success);
   }
+  .status[data-status="asked"],
   .status[data-status="user_only"] {
     color: var(--warning);
   }
@@ -366,6 +370,47 @@
     overflow: hidden;
     overflow-wrap: anywhere;
     text-wrap: pretty;
+  }
+  .pickKinds {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: var(--text-label);
+    color: var(--content-primary);
+    text-align: start;
+    overflow-wrap: anywhere;
+    touch-action: manipulation;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .pickKinds:hover {
+      text-decoration: underline var(--hair) var(--line);
+      text-underline-offset: 3px;
+    }
+  }
+  .pickKinds:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .kinds {
+    display: grid;
+    padding: var(--space-8) var(--space-12);
+  }
+  /* A skip Claude asked for: its reason, and the user's two answers. */
+  .ask {
+    display: grid;
+    gap: var(--space-8);
+    padding: var(--space-4) var(--space-8) var(--space-8);
+  }
+  .ask p {
+    margin: 0;
+    font: var(--text-label);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  .answers {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--space-4);
   }
   /* A prompt step: its label where a skill's name goes, its text in lines as written. */
   .kind {

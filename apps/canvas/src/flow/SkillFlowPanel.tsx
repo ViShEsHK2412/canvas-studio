@@ -2,11 +2,12 @@
 // everything it shows comes in through props, every edit goes out through `onChange`. SkillFlow.tsx
 // feeds it from the server; the states workbench feeds it fixtures.
 
-import { Button, IconButton, Popover } from '@canvas/ui'
+import { Button, Checkbox, IconButton, Popover } from '@canvas/ui'
 import {
   CircleAlert,
   CircleCheck,
   CircleDashed,
+  CircleHelp,
   CircleMinus,
   ClipboardPaste,
   Columns2,
@@ -38,6 +39,8 @@ import type {
   FlowTemplates,
   FlowView,
   SkillInfo,
+  SkipAsk,
+  TaskKind,
 } from '../state/api.ts'
 import s from './flow.module.css'
 import {
@@ -51,7 +54,10 @@ import {
   graft,
   insertRoot,
   isPrompt,
+  KINDS,
   kids,
+  kindsLabel,
+  kindsOf,
   nameOf,
   onCard,
   PHASES,
@@ -65,6 +71,7 @@ import {
   setPrompt,
   setText,
   stepStatus,
+  toggleKind,
 } from './model.ts'
 import { TemplateMenu } from './TemplateMenu.tsx'
 
@@ -82,6 +89,8 @@ export type FlowData =
 export interface SkillFlowPanelProps {
   data: FlowData
   onChange: (steps: FlowStep[]) => void
+  /** The user's answer to a skip Claude asked for. */
+  onSkip: (ask: SkipAsk, allow: boolean) => void
   /** Steps were removed or replaced: the host offers Undo (puts `before` back). */
   onRemoved?: (message: string, before: FlowStep[]) => void
   /** The user's saved flows (null while loading). Leave out to hide the Templates menu. */
@@ -148,6 +157,8 @@ function useWidth() {
 }
 
 const ICON: Record<Status, typeof CircleCheck> = {
+  asked: CircleHelp,
+  unmatched: CircleMinus,
   ran: CircleCheck,
   skipped: CircleMinus,
   user_only: Lock,
@@ -160,6 +171,7 @@ const ICON: Record<Status, typeof CircleCheck> = {
 export function SkillFlowPanel({
   data,
   onChange,
+  onSkip,
   onRemoved,
   templates,
   onSaveTemplate,
@@ -178,6 +190,8 @@ export function SkillFlowPanel({
     make: Make
     prompt?: MakePrompt | undefined
   } | null>(null)
+  /** The step whose kinds of work are being picked. */
+  const [kindsFor, setKindsFor] = useState<string | null>(null)
   // The copied or cut block (a step with everything under it); pasted through any + or Ctrl+V.
   const [clip, setClip] = useState<FlowStep[][] | null>(null)
   const anchor = useRef<HTMLElement | null>(null)
@@ -199,7 +213,9 @@ export function SkillFlowPanel({
     () => new Map((ready?.skills ?? []).map((k) => [k.name, k])),
     [ready?.skills],
   )
-  const statusOf = (step: FlowStep) => stepStatus(steps, run, known, step)
+  const statusOf = (step: FlowStep) => stepStatus(steps, run, known, step, ready?.flow.asks)
+  const kindsStep = steps.find((x) => x.id === kindsFor)
+  const runsOn = (step: FlowStep) => kindsOf(step, ready?.flow.runsOn[step.id])
 
   const focusStep = (id: string) =>
     requestAnimationFrame(() =>
@@ -264,6 +280,14 @@ export function SkillFlowPanel({
       step={step}
       steps={steps}
       st={statusOf(step)}
+      ask={ready?.flow.asks.find((a) => a.step === step.id)}
+      onSkip={onSkip}
+      kinds={runsOn(step)}
+      kindsOpen={kindsFor === step.id}
+      onKinds={(el) => {
+        anchor.current = el
+        setKindsFor(step.id)
+      }}
       selected={sel.has(step.id)}
       onSelect={(on, add) => {
         if (!add) return setSel(on ? step.id : null)
@@ -504,6 +528,29 @@ export function SkillFlowPanel({
           )}
         </Popover>
       )}
+      <Popover
+        open={!!kindsStep}
+        onClose={() => setKindsFor(null)}
+        anchor={anchor}
+        label={`What ${kindsStep?.skill ?? 'the step'} runs on`}
+      >
+        {kindsStep && (
+          <div className={s.kinds}>
+            {KINDS.map((k) => {
+              const on = runsOn(kindsStep)
+              return (
+                <Checkbox
+                  key={k.id}
+                  label={k.name}
+                  checked={on.includes(k.id)}
+                  disabled={on.length === 1 && on[0] === k.id}
+                  onChange={() => onChange(toggleKind(steps, kindsStep.id, k.id, on))}
+                />
+              )
+            })}
+          </div>
+        )}
+      </Popover>
       {ready && (
         <Popover
           open={!!picker}
@@ -556,18 +603,20 @@ function Summary({
   statusOf: (step: FlowStep) => { status: Status }
 }) {
   if (!run || !steps.some((x) => !isPrompt(x))) return null
-  const c = { ran: 0, skipped: 0, user_only: 0, missing: 0, other: 0 }
+  const c = { asked: 0, ran: 0, skipped: 0, user_only: 0, missing: 0, unmatched: 0, other: 0 }
   for (const step of steps) {
     if (isPrompt(step)) continue
     const k = statusOf(step).status
-    if (k === 'ran' || k === 'skipped' || k === 'user_only' || k === 'missing') c[k]++
+    if (k in c) c[k as keyof typeof c]++
     else c.other++
   }
   const parts = [
+    [c.asked, 'to answer'],
     [c.ran, 'ran'],
     [c.skipped, 'skipped'],
     [c.user_only, 'only you'],
     [c.missing, 'not found'],
+    [c.unmatched, 'not needed'],
     [c.other, run.live ? 'waiting' : 'not run'],
   ]
     .filter(([n]) => n)
@@ -585,6 +634,11 @@ function StepCard({
   step,
   steps,
   st,
+  ask,
+  onSkip,
+  kinds,
+  kindsOpen,
+  onKinds,
   selected,
   onSelect,
   onText,
@@ -600,6 +654,13 @@ function StepCard({
   step: FlowStep
   steps: FlowStep[]
   st: { status: Status; reason: string }
+  /** A skip Claude waits for the user's answer on. */
+  ask: SkipAsk | undefined
+  onSkip: (ask: SkipAsk, allow: boolean) => void
+  /** The kinds of work it runs on. */
+  kinds: TaskKind[]
+  kindsOpen: boolean
+  onKinds: (el: HTMLElement) => void
   selected: boolean
   /** `add`: Shift/Ctrl/Cmd was held, so the rest of the selection stays. */
   onSelect: (on: boolean, add?: boolean) => void
@@ -737,6 +798,24 @@ function StepCard({
               {STATUS_LABEL[st.status]}
             </span>
           </header>
+          {ask && (
+            // Focus and clicks stay here: selecting the card adds rows, which would move the buttons.
+            // biome-ignore lint/a11y/useSemanticElements: a fieldset would need a legend the header already gives
+            <div
+              className={s.ask}
+              role="group"
+              aria-label={`Claude asks to skip ${step.skill}`}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => e.stopPropagation()}
+              onFocus={(e) => e.stopPropagation()}
+            >
+              <p>{ask.reason}</p>
+              <div className={s.answers}>
+                <Button onClick={() => onSkip(ask, true)}>Allow skip</Button>
+                <Button onClick={() => onSkip(ask, false)}>Run it</Button>
+              </div>
+            </div>
+          )}
           <div className={s.well}>
             <Field
               label={pre}
@@ -745,6 +824,25 @@ function StepCard({
               name={`${pre} for ${step.skill}`}
               onCommit={(t) => onText('when', t)}
             />
+            {(selected || kindsOpen || kinds.length < KINDS.length) && (
+              <div className={s.row}>
+                <span className={s.k}>Runs on</span>
+                <button
+                  type="button"
+                  className={s.pickKinds}
+                  aria-label={`Runs on ${kindsLabel(kinds)}, ${step.skill}`}
+                  aria-haspopup="dialog"
+                  aria-expanded={kindsOpen}
+                  onFocus={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onKinds(e.currentTarget)
+                  }}
+                >
+                  {kindsLabel(kinds)}
+                </button>
+              </div>
+            )}
             <Field
               label="Note"
               value={step.note ?? ''}

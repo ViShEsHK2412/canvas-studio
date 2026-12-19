@@ -97,8 +97,19 @@ export interface Comment {
 }
 
 /** Skill flows (planning 14). Mirrors apps/server/src/flow.ts. */
+/** The kinds of work the server reads from a build (apps/server/src/kinds.ts). */
+export type TaskKind =
+  | 'new-design'
+  | 'variants'
+  | 'edit-style'
+  | 'edit-copy'
+  | 'motion'
+  | 'layout'
+  | 'fix-comments'
 export interface FlowStep {
   id: string
+  /** The kinds of work it runs on, when the user picked them (FlowView.runsOn has what counts). */
+  triggers?: TaskKind[]
   /** `prompt`: no skill, `text` Claude is given on every turn. */
   kind?: 'prompt'
   /** Empty for a prompt. */
@@ -133,11 +144,22 @@ export interface FlowRun {
   at: string
   live: boolean
   reports: Record<string, { status: StepStatus; reason: string }>
+  /** The steps this build needed. */
+  matched: string[]
+}
+/** A skip Claude asked for; only the user can allow it. */
+export interface SkipAsk {
+  turn: string
+  step: string
+  reason: string
 }
 export interface FlowView {
   steps: FlowStep[]
   problems: string[]
   run: FlowRun | null
+  asks: SkipAsk[]
+  /** Per step: the kinds of work it runs on, null = every build. */
+  runsOn: Record<string, TaskKind[] | null>
   /** Set when .canvas/flow.json can't be read: the parse error. The app doesn't edit it then. */
   broken?: string
 }
@@ -274,6 +296,9 @@ export const api = {
   flow: () => call<FlowView>('GET', '/api/flow'),
   /** Save the whole flow; 400 `bad_flow` when the server can't read it. */
   saveFlow: (steps: FlowStep[]) => call<FlowView>('PUT', '/api/flow', { steps }),
+  /** The user's answer to a skip; 409 when it is no longer waiting. */
+  answerSkip: (ask: SkipAsk, allow: boolean) =>
+    call<FlowView>('POST', '/api/flow/skip', { turn: ask.turn, step: ask.step, allow }),
   skills: () => call<{ skills: SkillInfo[] }>('GET', '/api/skills'),
   flowTemplates: () => call<FlowTemplates>('GET', '/api/flow/templates'),
   /** Saves `steps` as `name`, replacing a template of that name. */

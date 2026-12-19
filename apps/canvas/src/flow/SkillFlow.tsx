@@ -68,6 +68,7 @@ export function SkillFlow({
       })
   }
 
+  const asks = data.state === 'ready' ? data.flow.asks.length : 0
   const count = data.state === 'ready' ? data.flow.steps.length : null
   const close = () => {
     setOpen(false)
@@ -91,13 +92,26 @@ export function SkillFlow({
       >
         <Workflow size={14} aria-hidden />
         Skill flow
-        {count !== null && <span className={`num ${s.count}`}>{count}</span>}
+        {asks ? (
+          <span className={`num ${s.waiting}`}>{asks} to answer</span>
+        ) : (
+          count !== null && <span className={`num ${s.count}`}>{count}</span>
+        )}
       </Button>
       {root &&
         createPortal(
           <SkillFlowPanel
             data={data}
             onChange={save}
+            onSkip={(ask, allow) =>
+              api
+                .answerSkip(ask, allow)
+                .then((flow) => setData((d) => (d.state === 'ready' ? { ...d, flow } : d)))
+                .catch((e: Error) => {
+                  notify('error', `Couldn't answer the skip: ${e.message}`)
+                  load()
+                })
+            }
             onRemoved={(message, before) =>
               notify('info', message, { label: 'Undo', run: () => save(before) })
             }
