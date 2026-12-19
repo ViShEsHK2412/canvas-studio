@@ -1,6 +1,6 @@
 // Comments (roadmap Phase 5): a numbered batch of comments, each pinned to an element, an object or a
 // group of objects, with a capture of what the user saw. Nothing reaches Claude until the batch is sent;
-// a Stop hook long-polling /api/hook/wait (Twombly pattern, MIT) wakes the idle Claude Code session.
+// delivery.ts then takes it to the open Claude Code session.
 // Kept in .canvas/comments.json so the object store's workspace.json schema stays untouched.
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -25,6 +25,12 @@ export type CommentTarget =
   | { kind: 'objects'; objects: string[] }
 
 export type CommentStatus = 'draft' | 'sent' | 'working' | 'done'
+
+/**
+ * Where a sent batch is until Claude starts on it: on its way, held until Claude's turn ends, handed
+ * to a session, in front of Claude, or nobody there to take it.
+ */
+export type DeliveryState = 'sent' | 'queued' | 'delivered' | 'seen' | 'missed'
 
 /**
  * crop = the target alone with a margin; context = its whole object (or group) with the target
@@ -67,6 +73,8 @@ export interface Comment {
   status: CommentStatus
   /** Set when sent. */
   batch?: string
+  /** While it is sent: how far its batch got. */
+  delivery?: DeliveryState
   /** Its pictures, in the order Claude sees them. */
   captures?: CommentCapture[]
   createdAt: string
@@ -84,8 +92,6 @@ interface CommentsFile {
   next: number
   nextBatch: number
   comments: Comment[]
-  /** Sent batches the hook has already handed to Claude Code. */
-  delivered: string[]
 }
 
 const MAX_TEXT = 4000
@@ -189,7 +195,7 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
 
 export const targetObjects = (t: CommentTarget) => (t.kind === 'objects' ? t.objects : [t.object])
 
-export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
+export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: string] }> {
   readonly dir: string
   private readonly file: string
   private data: CommentsFile
@@ -199,11 +205,16 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
     this.dir = join(canvasDir, 'comments')
     this.file = join(canvasDir, 'comments.json')
     mkdirSync(this.dir, { recursive: true })
-    this.data = { schema: 1, next: 1, nextBatch: 1, comments: [], delivered: [] }
+    this.data = { schema: 1, next: 1, nextBatch: 1, comments: [] }
     if (existsSync(this.file)) {
       try {
-        const d = JSON.parse(readFileSync(this.file, 'utf8')) as CommentsFile
-        if (d && d.schema === 1 && Array.isArray(d.comments)) this.data = { ...this.data, ...d }
+        // Before delivery states: a list of the batches handed over.
+        const { delivered = [], ...d } = JSON.parse(
+          readFileSync(this.file, 'utf8'),
+        ) as CommentsFile & { delivered?: string[] }
+        if (d.schema === 1 && Array.isArray(d.comments)) this.data = { ...this.data, ...d }
+        for (const c of this.data.comments)
+          if (c.status === 'sent' && delivered.includes(c.batch as string)) c.delivery = 'delivered'
         // Before captures: one re-rendered picture in `capture`.
         for (const c of this.data.comments as (Comment & { capture?: string })[]) {
           if (c.capture && !c.captures)
@@ -355,9 +366,10 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
     if (!drafts.length) throw new StoreError('invalid', 'There are no comments to send')
     const batch = `b${this.data.nextBatch++}`
     const at = new Date().toISOString()
-    for (const c of drafts) Object.assign(c, { status: 'sent', batch, sentAt: at })
+    for (const c of drafts)
+      Object.assign(c, { status: 'sent', delivery: 'sent', batch, sentAt: at })
     this.save()
-    this.emit('sent')
+    this.emit('sent', batch)
     return { batch, count: drafts.length }
   }
 
@@ -371,14 +383,27 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
     return this.list().filter((c) => c.status === 'sent' || c.status === 'working')
   }
 
-  /** Batches sent but not yet handed to Claude Code by the hook. */
-  undelivered(): string[] {
-    const sent = new Set(this.pending().map((c) => c.batch as string))
-    return [...sent].filter((b) => !this.data.delivered.includes(b))
+  private sentIn(batch: string) {
+    return this.data.comments.filter((c) => c.status === 'sent' && c.batch === batch)
   }
 
-  markDelivered(batches: string[]) {
-    this.data.delivered = [...new Set([...this.data.delivered, ...batches])].slice(-200)
+  /** How far a batch got; undefined once Claude has started on it, or it was pulled back. */
+  delivery(batch: string): DeliveryState | undefined {
+    const [c] = this.sentIn(batch)
+    return c && (c.delivery ?? 'sent')
+  }
+
+  /** Sent batches nobody has been handed. */
+  undelivered(): string[] {
+    const sent = new Set(
+      this.data.comments.filter((c) => c.status === 'sent').map((c) => c.batch as string),
+    )
+    return [...sent].filter((b) => !['delivered', 'seen'].includes(this.delivery(b) as string))
+  }
+
+  setDelivery(batch: string, state: DeliveryState) {
+    if (this.delivery(batch) === state) return
+    for (const c of this.sentIn(batch)) c.delivery = state
     this.save()
   }
 
@@ -388,6 +413,7 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
       const c = this.data.comments.find((x) => x.id === id)
       if (c?.status === 'sent') {
         c.status = 'working'
+        delete c.delivery
         changed = true
       }
     }
@@ -404,6 +430,7 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [] }> {
       note: str(note, 2000),
       couldNotDo,
     })
+    delete c.delivery
     this.save()
     return c
   }

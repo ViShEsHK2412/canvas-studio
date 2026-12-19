@@ -86,6 +86,19 @@
     ],
     "SessionStart": [
       {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/scripts/comments-hook.mjs",
+              "here"
+            ],
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "compact|clear",
         "hooks": [
           {
@@ -124,6 +137,51 @@
             "args": [
               "${CLAUDE_PROJECT_DIR}/scripts/flow-hook.mjs",
               "stop"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/scripts/comments-hook.mjs",
+              "stopped"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/scripts/comments-hook.mjs",
+              "stopped"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/scripts/comments-hook.mjs",
+              "end"
             ],
             "timeout": 10
           }

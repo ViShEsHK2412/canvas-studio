@@ -19,6 +19,7 @@ import {
   targetObjects,
   type UploadedCaptures,
 } from './comments.ts'
+import { checkInbox, Delivery, SESSION_EVENTS } from './delivery.ts'
 import { callHash, Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
@@ -279,12 +280,10 @@ export async function startServer({
       new Promise<void>((ok) => setTimeout(ok, ms)),
     ])
   }
-  // The Stop hook's long-polls (hook.mjs): each waits for a sent batch nobody has picked up yet.
-  const hookWaiters = new Set<(stop?: boolean) => void>()
-  comments.on('sent', () => {
-    for (const w of [...hookWaiters]) w()
-  })
-  /** The text that wakes Claude Code: short; the comments tool carries the detail. */
+  /**
+   * The text that wakes Claude Code: short; the comments tool carries the detail. Its first words are
+   * how the prompt hook knows which batch arrived (scripts/comments-hook.mjs).
+   */
   const wakeText = (batches: string[]) => {
     const list = comments.pending().filter((c) => batches.includes(c.batch as string))
     const lines = list.map((c) => {
@@ -297,8 +296,9 @@ export async function startServer({
             : `${t.objects.join(', ')} (group → new round)`
       return `${c.n}. [${where}] ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`
     })
-    return `The user sent ${list.length} canvas comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas comments tool now and work through them in order (each has a capture); resolve each one through comments after its change lands.\n${lines.join('\n')}`
+    return `Canvas comment batch ${batches.join(', ')}: the user sent ${list.length} comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas comments tool now and work through them in order (each has a capture); resolve each one through comments after its change lands.\n${lines.join('\n')}`
   }
+  const delivery = new Delivery(comments, wakeText)
 
   // --- websocket events ----------------------------------------------------------------------
   const wss = new WebSocketServer({ noServer: true })
@@ -393,6 +393,7 @@ export async function startServer({
       return reason ? { reason } : {}
     }
     if (event !== 'PreToolUse') return {}
+    delivery.used(session, !!agent)
     const tool = str(b.tool_name).replace(/^mcp__canvas__/, '')
     const hash = str(b.call_hash)
     await flow.within(turn, async () => {
@@ -490,44 +491,56 @@ export async function startServer({
       }
     }
     if (parts[1] === 'hook') {
-      // hook.mjs (a Node process: no Origin header). wait = Stop hook long-poll; check = "go" typed.
+      // comments-hook.mjs (a Node process: no Origin header). session = it is here, with its inbox;
+      // wait = Stop hook long-poll; check = the user typed something.
+      if (parts[2] === 'session' && m === 'POST') {
+        const b = await readBody(req)
+        if (typeof b?.session_id !== 'string' || !/^[\w-]{1,100}$/.test(b.session_id))
+          return json(res, 400, { error: 'invalid', message: 'Expected session_id' })
+        if (!SESSION_EVENTS.includes(b.event))
+          return json(res, 400, { error: 'invalid', message: 'Expected event' })
+        const batches = Array.isArray(b.batches) ? b.batches.slice(0, 50).map(String) : []
+        delivery.session(b.session_id, b.event, checkInbox(b.inbox, b.token), batches)
+        return json(res, 200, { ok: true })
+      }
+      const who = url.searchParams.get('session') ?? ''
       if (parts[2] === 'check' && m === 'GET') {
-        const b = comments.undelivered()
-        if (b.length) comments.markDelivered(b)
-        return json(res, 200, b.length ? { text: wakeText(b) } : {})
+        const text = delivery.take(who, 'seen')
+        return json(res, 200, text ? { text } : {})
       }
       if (parts[2] === 'wait' && m === 'GET') {
+        if (delivery.closed) return json(res, 503, { error: 'closing' })
         const ms = Math.min(
           3_500_000,
           Math.max(1000, Number(url.searchParams.get('timeout')) || 600_000),
         )
         const take = () => {
-          const b = comments.undelivered()
-          if (!b.length) return false
-          comments.markDelivered(b)
-          json(res, 200, { text: wakeText(b) })
-          return true
+          const text = delivery.free(who) && delivery.take(who, 'delivered')
+          if (text) json(res, 200, { text })
+          return !!text
         }
         if (take()) return
-        // One live wait: each finished Claude turn starts a new Stop hook, so the older ones step aside.
-        for (const w of [...hookWaiters]) w(true)
         await new Promise<void>((done) => {
-          const finish = () => {
-            hookWaiters.delete(wake)
+          const finish = (body?: object) => {
+            leave()
             clearTimeout(timer)
-            res.off('close', finish)
+            res.off('close', gone)
+            if (body && !res.writableEnded) json(res, 200, body)
             done()
           }
-          const wake = (stop?: boolean) => {
-            if (stop && !res.writableEnded) json(res, 200, { replaced: true })
-            if (stop || res.writableEnded || take()) finish()
-          }
-          const timer = setTimeout(() => {
-            if (!res.writableEnded) json(res, 200, {})
-            finish()
-          }, ms)
-          hookWaiters.add(wake)
-          res.on('close', finish)
+          const gone = () => finish()
+          // Each finished Claude turn starts a new Stop hook, so that session's older one steps aside.
+          const leave = delivery.wait(
+            who,
+            () => {
+              const took = !res.writableEnded && take()
+              if (took) finish()
+              return took
+            },
+            (replaced) => finish(replaced ? { replaced } : {}),
+          )
+          const timer = setTimeout(() => finish({}), ms)
+          res.on('close', gone)
         })
         return
       }
@@ -827,9 +840,11 @@ export async function startServer({
     if (url.pathname.startsWith('/api/')) {
       if (!isAppOrigin(req.headers.origin, appOrigins))
         return json(res, 403, { error: 'forbidden_origin' })
-      // Writes are the app's alone. The hook's route only reads the flow and the transcript.
+      // Writes are the app's alone. The flow hook's route only reads the flow and the transcript; the
+      // session one says where a batch can go, and only Claude Code's own inboxes are accepted.
       const reads = req.method === 'GET' || req.method === 'HEAD'
-      if (!reads && url.pathname !== '/api/flow/hook' && !appKey.matches(req.headers.cookie))
+      const hook = ['/api/flow/hook', '/api/hook/session'].includes(url.pathname)
+      if (!reads && !hook && !appKey.matches(req.headers.cookie))
         return json(res, 403, {
           error: 'app_only',
           message:
@@ -907,7 +922,7 @@ export async function startServer({
       store.close()
       await watcher.close()
       for (const t of thumbTimers.values()) clearTimeout(t)
-      for (const w of [...hookWaiters]) w(true)
+      delivery.close()
       await mcp.close()
       await thumbs.close()
       for (const c of clients) c.terminate()
