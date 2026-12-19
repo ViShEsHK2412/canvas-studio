@@ -27,6 +27,7 @@ import { cascadeView, cssOutline, inspectScript } from './objects/outline.ts'
 import { applyStyle } from './objects/style.ts'
 import { BRIEF_LIMITS, briefMissing, briefScript, parseBrief, type Seen } from './quality/brief.ts'
 import { qualityDelta } from './quality/delta.ts'
+import { DIRECTION_AXES, type Direction, tooClose } from './quality/directions.ts'
 import {
   atWidths,
   type Facts,
@@ -37,6 +38,9 @@ import {
   type QualityFinding,
   qualityReport,
 } from './quality/measure.ts'
+import { type Signature, signatureScript } from './quality/signature.ts'
+import { STRESS, type Stress, stressReport, stressScript } from './quality/stress.ts'
+import { systemDigest, systemUse } from './quality/system.ts'
 import type { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
 import type { Taste } from './taste.ts'
@@ -473,6 +477,42 @@ export function createMcp(deps: McpDeps) {
         ...(b.review.length ? { for_review: b.review } : {}),
       },
     }
+  }
+
+  /** Below this, a new object was not built with the project's system. */
+  const MIN_SYSTEM = 0.9
+  const systemAfter = (id: string) => {
+    const design = deps.lintOptions?.().design
+    const use = design && systemUse(store.readObject(id).files, design)
+    if (!design || !use || use.share >= MIN_SYSTEM) return {}
+    return {
+      system: `${Math.round(use.share * 100)}% of its values use ${design.source}: guide design lists the tokens`,
+    }
+  }
+
+  // --- directions that are really apart (planning 19 steps 9 and 10) ------------------------------
+  const directionsAfter = async (made: { id: string; direction: Direction | undefined }[]) => {
+    const list = made.flatMap((m) => (m.direction ? [{ id: m.id, direction: m.direction }] : []))
+    if (list.length < 2) return {}
+    const seen = await Promise.all(
+      list.slice(0, MAX_BRIEFED).map(async (x) => {
+        if (deps.canRender === false) return x
+        try {
+          const { result } = await thumbs.evaluate(x.id, signatureScript())
+          return { ...x, sig: result as Signature }
+        } catch {
+          return x
+        }
+      }),
+    )
+    const close = tooClose([...seen, ...list.slice(MAX_BRIEFED)])
+    return close.length
+      ? {
+          too_close: close.slice(0, 6),
+          too_close_fix:
+            'Directions differ on two axes, one of them layout or density. Rebuild one of each pair.',
+        }
+      : {}
   }
 
   const captureMany = async (
@@ -1106,6 +1146,10 @@ export function createMcp(deps: McpDeps) {
               z.object({
                 name: z.string().describe('Short, distinct'),
                 from: z.string().optional().describe('Object id to copy first (variants)'),
+                direction: z
+                  .partialRecord(z.enum(DIRECTION_AXES), z.string())
+                  .optional()
+                  .describe('For different directions: this one in a word per axis'),
                 edits: editList.optional().describe('With from: exact replacements on the copy'),
                 files: fileWrites
                   .optional()
@@ -1159,10 +1203,14 @@ export function createMcp(deps: McpDeps) {
                 ...f,
                 url: `http://${id}.obj.localhost:${deps.port}/`,
                 ...(lint ? { lint } : {}),
+                ...(from ? {} : systemAfter(id)),
               }
             }),
             ...(warnings.length ? { warnings } : {}),
             ...(await briefAfter(res.round, res.ids)),
+            ...(await directionsAfter(
+              res.ids.map((id, i) => ({ id, direction: objects[i]?.direction })),
+            )),
           })
           deps.flow?.built()
           for (const [i, id] of res.ids.entries()) {
@@ -1373,11 +1421,25 @@ export function createMcp(deps: McpDeps) {
             .max(4)
             .optional()
             .describe('With quality: check layout here too, e.g. [375, 768]'),
+          stress: z
+            .boolean()
+            .optional()
+            .describe('With quality: what breaks with longer text or more items'),
           wait_ms: WAIT,
         }),
         annotations: { readOnlyHint: true },
       },
-      async ({ id, selectors, depth, spacing, lint: wantLint, quality, widths, wait_ms }) => {
+      async ({
+        id,
+        selectors,
+        depth,
+        spacing,
+        lint: wantLint,
+        quality,
+        widths,
+        stress,
+        wait_ms,
+      }) => {
         try {
           const b = briefOf(store.manifest(id).round)
           const layout = inspectScript({ selectors, depth, maxBytes: 24_000 })
@@ -1405,6 +1467,7 @@ export function createMcp(deps: McpDeps) {
           const missing = b && r.brief ? briefMissing(b.must, b.checks, r.brief as Seen[]) : []
           delete r.brief
           let measured: ReturnType<typeof qualityReport> | undefined
+          let stressed: ReturnType<typeof stressReport> | undefined
           if (quality) {
             const facts = r.quality as Facts
             const found = judge(facts, design)
@@ -1414,6 +1477,16 @@ export function createMcp(deps: McpDeps) {
               others.push([w, judge(at.result as Facts, design)])
             }
             measured = qualityReport([...found, ...atWidths(found, others)], facts)
+            if (stress)
+              stressed = stressReport(
+                found,
+                await Promise.all(
+                  STRESS.map(async (kind): Promise<[Stress, QualityFinding[]]> => {
+                    const at = await thumbs.evaluate(id, stressScript(kind, design), wait_ms)
+                    return [kind, judge(at.result as Facts, design)]
+                  }),
+                ),
+              )
           }
           delete r.quality
           return text({
@@ -1421,6 +1494,7 @@ export function createMcp(deps: McpDeps) {
             ...r,
             ...(missing.length ? { brief_missing: missing } : {}),
             ...(measured ? { quality: measured } : {}),
+            ...(stressed ? { stress: stressed } : {}),
             ...(report ? { spacing: report } : {}),
             ...(wantLint
               ? {
@@ -1671,6 +1745,8 @@ export function createMcp(deps: McpDeps) {
             return invalid((e as Error).message, 'Use a step id from get_workspace "flow".')
           }
         }
+        const design = topic === 'design' ? deps.lintOptions?.().design : undefined
+        const system = design ? `\n\n${systemDigest(design)}` : ''
         return text(
           guide(topic, () => ({
             choices: deps.taste?.recent() ?? [],
@@ -1687,7 +1763,7 @@ export function createMcp(deps: McpDeps) {
                       : t.objects.map(name).join(', '),
               }
             }),
-          })),
+          })) + system,
         )
       },
     )

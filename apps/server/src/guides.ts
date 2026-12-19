@@ -12,6 +12,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 1. Read first: guide taste, the round or project it belongs to, and DESIGN.md if there is one. Its colours, type and spacing are decided: design with them, and choose only what it leaves open.
 2. Write the brief: create_objects round.brief.must, one line per thing the user asked for. Quote exact words and name the control, e.g. button "Start free trial": the server checks those and answers with what is missing. The rest is for the reviewer.
 3. Commit to one idea that comes from the subject, its users and their setting. If it would suit any other product unchanged, it is a default: pick again. Variants differ in layout or density, not only in colour.
+- Asked for directions: think of five, then build a safe one, a refined one and one you would rarely make. Give each its direction (layout, density, hue, …): the answer names pairs that are too close. With a DESIGN.md, vary only what it leaves open.
 4. Build it with:
 - One clear first thing to see, at least 1.6 times body size, and one primary action.
 - Type that contrasts: far apart in size or weight, never two steps that look alike.
@@ -19,7 +20,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Spacing from one scale: tight inside a group, at least double between groups.
 - Motion only where it explains a change; on a page, at most one entrance. Respect reduced motion.
 - Real content at its worst: long names, big numbers, an empty list. Plain, specific words.
-5. Check lint and brief in the answer, then inspect { quality: true } (it checks the brief again and measures the page: fix every gate, weigh the hints), then capture. Fix what they name. Refine at most twice, stop when an edit's quality has no better, and undo one that made it worse (restore_version).
+5. Check lint and brief in the answer, then inspect { quality: true, stress: true } (it checks the brief again, measures, and tries longer content: fix every gate and each break real content can reach, weigh the hints), then capture. Fix what they name. Refine at most twice, stop when an edit's quality has no better, and undo one that made it worse (restore_version).
 6. Then guide review, in a separate agent.`,
 
   build: `Building objects
