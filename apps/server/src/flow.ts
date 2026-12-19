@@ -17,6 +17,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { guessKinds, isKind, type TaskKind } from './kinds.ts'
+import type { Finding } from './objects/lint.ts'
 import { compileRules, type Rule } from './rules.ts'
 
 export interface SkillInfo {
@@ -237,6 +238,16 @@ export function stepKinds(s: FlowStep): TaskKind[] | null {
   return /\b(?:start\w*|prototyp\w*|variants?|new designs?)\b/i.test(s.when) ? START : null
 }
 
+/** Something the canvas checked itself that fails on what this turn built. */
+export interface Found {
+  /** Same finding, same key, also after a partial fix. */
+  key: string
+  text: string
+}
+/** Findings named at once, and how often they alone may hold a turn. */
+const MAX_FOUND = 5
+const MAX_FOUND_BLOCKS = 2
+
 interface Turn {
   key: string
   /** The call came through Claude Code's hooks, so its transcript says what was invoked. */
@@ -258,6 +269,16 @@ interface Turn {
   /** Rules handed over so far, and the kinds of work they were picked for. */
   handed: Set<string>
   handedFor: Set<TaskKind | 'unknown'>
+  /** Objects this turn made: all of their findings are its own. */
+  made: Set<string>
+  lint: Map<string, Finding[]>
+  /** Per object: what its last check found, and which check that was. */
+  found: Map<string, { check: number; list: Found[] }>
+  checking: Set<Promise<void>>
+  /** A finding's short name (f1), for waiving it, and the reasons given. */
+  names: Map<string, string>
+  waived: Map<string, string>
+  foundBlocks: number
   /** What the app shows for this turn, once it built something. */
   run?: FlowRun
 }
@@ -276,6 +297,13 @@ const freshTurn = (key: string, hooked: boolean): Turn => ({
   stopBlocks: 0,
   handed: new Set(),
   handedFor: new Set(),
+  made: new Set(),
+  lint: new Map(),
+  found: new Map(),
+  checking: new Set(),
+  names: new Map(),
+  waived: new Map(),
+  foundBlocks: 0,
 })
 
 /** A skip the agent asked for; the user answers it in the Skill flow panel. */
@@ -638,6 +666,70 @@ export class Flow {
       : null
   }
 
+  // --- what the canvas checked itself (planning 22 L5): passes, or is waived with a reason ---------
+  /** This turn made the object, so everything wrong with it counts. */
+  made(object: string) {
+    this.turn.made.add(object)
+  }
+  isMade(object: string) {
+    return this.turn.made.has(object)
+  }
+  /** An edited object's lint before this turn first touched it: only what the turn adds counts. */
+  lintAtStart(object: string, now: Finding[]): Finding[] {
+    const had = this.turn.lint.get(object)
+    if (!had) this.turn.lint.set(object, now)
+    return had ?? now
+  }
+  /** A check running in the background; only an object's newest one counts. */
+  check(object: string, work: Promise<Found[]>) {
+    const { turn } = this
+    const check = (turn.found.get(object)?.check ?? 0) + 1
+    turn.found.set(object, { check, list: [] })
+    // A page that can't be checked (deleted, no renderer) says nothing.
+    const done = work
+      .catch((): Found[] => [])
+      .then((list) => {
+        turn.checking.delete(done)
+        if (turn.found.get(object)?.check === check) turn.found.set(object, { check, list })
+      })
+    turn.checking.add(done)
+  }
+  /** Waits for the checks still running, but not longer than `ms`. */
+  async settled(ms: number) {
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<void>((ok) => {
+      timer = setTimeout(ok, ms)
+    })
+    await Promise.race([Promise.all(this.turn.checking), late])
+    clearTimeout(timer)
+  }
+  /** What is neither fixed nor waived, each with its short name. */
+  private findings(exists: (object: string) => boolean = () => true): string[] {
+    const { turn } = this
+    return [...turn.found]
+      .filter(([object]) => exists(object))
+      .flatMap(([object, { list }]) => list.map((f) => ({ key: `${object}|${f.key}`, object, f })))
+      .filter(({ key }) => !turn.waived.has(key))
+      .map(({ key, object, f }) => {
+        const name = turn.names.get(key) ?? `f${turn.names.size + 1}`
+        turn.names.set(key, name)
+        return `${name} ${object} ${f.text}`
+      })
+  }
+  waive(list: { rule: string; reason: string }[]) {
+    const { turn } = this
+    const byName = new Map([...turn.names].map(([key, name]) => [name, key]))
+    for (const { rule, reason } of list) {
+      if (!byName.has(rule))
+        throw new Error(
+          `No finding ${rule}${byName.size ? `: the findings are ${[...byName.keys()].join(', ')}` : ' in this turn'}.`,
+        )
+      if (!reason.trim()) throw new Error(`Waiving ${rule} needs a reason.`)
+    }
+    for (const { rule, reason } of list) turn.waived.set(byName.get(rule) as string, reason.trim())
+    return { waived: list.map((w) => w.rule), open: this.findings() }
+  }
+
   // --- what the agent is told ------------------------------------------------------------------
   /** The exact call that does a step, for this client. */
   private howTo(s: FlowStep) {
@@ -678,14 +770,33 @@ export class Flow {
   }
 
   /** For the Stop hook: the reason to hold Claude back, or null to let it go. */
-  hold(): string | null {
+  hold(exists: (object: string) => boolean = () => true): string | null {
     const { turn } = this
     if (!turn.built || turn.stopBlocks >= MAX_STOP_BLOCKS) return null
+    const why = [this.holdSteps(), this.holdFound(exists)].filter((w) => w !== null)
+    if (!why.length) return null
+    turn.stopBlocks++
+    return why.join('\n\n')
+  }
+  private holdFound(exists: (object: string) => boolean): string | null {
+    const { turn } = this
+    const open = this.load().steps.length ? this.findings(exists) : []
+    if (!open.length || turn.foundBlocks >= MAX_FOUND_BLOCKS) return null
+    turn.foundBlocks++
+    const more = open.length - MAX_FOUND
+    return [
+      'The canvas checked what you built. Still open:',
+      ...open.slice(0, MAX_FOUND).map((f) => `- ${f}`),
+      ...(more > 0 ? [`${more} more after these.`] : []),
+      'Fix them. Waive only what is meant to be so: report_skill { waive: [{ rule: "f1", reason }] }, and tell the user what you waived and why.',
+    ].join('\n')
+  }
+  private holdSteps(): string | null {
+    const { turn } = this
     const left = this.pending('after')
     // A skip the user still has to answer is theirs: holding Claude here would only loop.
     if (!left.length || left.every((s) => turn.asks.has(s.id) && !turn.asks.get(s.id)?.no))
       return null
-    turn.stopBlocks++
     return `Skill flow: you built something, and ${left.length} step${left.length > 1 ? 's' : ''} after building ${left.length > 1 ? 'are' : 'is'} not done. ${this.nextCall(left)} Fix what each one finds.`
   }
 

@@ -359,6 +359,69 @@ describe('the rules that come with a build', () => {
   })
 })
 
+describe('what the canvas checked passes, or is waived', () => {
+  const low = { key: 'contrast|.price', text: '.price: 3.1:1, needs 4.5:1. Darken it.' }
+  const built = () => {
+    write([{ id: 's4', skill: 'review', phase: 'after', triggers: ['motion'] }])
+    flow.gate(kinds('edit-style'))
+    flow.built()
+  }
+
+  it('holds the turn until it is fixed', async () => {
+    await flow.within('a:1', async () => {
+      built()
+      flow.check('object-1', Promise.resolve([low]))
+      await flow.settled(100)
+      expect(flow.hold()).toContain('- f1 object-1 .price: 3.1:1')
+      flow.check('object-1', Promise.resolve([]))
+      await flow.settled(100)
+      expect(flow.hold()).toBeNull()
+    })
+  })
+
+  it('or until it is waived by name, with a reason', async () => {
+    await flow.within('a:1', async () => {
+      built()
+      flow.check('object-1', Promise.resolve([low, { key: 'type|h1', text: 'h1: 13px' }]))
+      await flow.settled(100)
+      flow.hold()
+      expect(() => flow.waive([{ rule: 'f9', reason: 'x' }])).toThrow(/f1, f2/)
+      expect(() => flow.waive([{ rule: 'f1', reason: ' ' }])).toThrow(/reason/)
+      expect(flow.waive([{ rule: 'f1', reason: 'A disabled price' }]).open).toEqual([
+        'f2 object-1 h1: 13px',
+      ])
+      // The same finding after another edit stays waived.
+      flow.check('object-1', Promise.resolve([{ ...low, text: '.price: 3.4:1' }]))
+      await flow.settled(100)
+      expect(flow.hold()).toBeNull()
+    })
+  })
+
+  it('says nothing for an old check, a late one, a failed one or a deleted object', async () => {
+    await flow.within('a:1', async () => {
+      built()
+      let late: (f: (typeof low)[]) => void = () => {}
+      flow.check('object-1', new Promise((ok) => (late = ok)))
+      flow.check('object-1', Promise.resolve([]))
+      late([low])
+      flow.check('object-2', new Promise(() => {}))
+      flow.check('object-3', Promise.reject(new Error('gone')))
+      flow.check('object-4', Promise.resolve([low]))
+      await flow.settled(30)
+      expect(flow.hold((id) => id !== 'object-4')).toBeNull()
+    })
+  })
+
+  it('never holds a turn for it more than twice', async () => {
+    await flow.within('a:1', async () => {
+      built()
+      flow.check('object-1', Promise.resolve([low]))
+      await flow.settled(100)
+      expect([flow.hold(), flow.hold(), flow.hold()].map(Boolean)).toEqual([true, true, false])
+    })
+  })
+})
+
 describe('one rule', () => {
   it('is the same sentence everywhere an agent reads about the flow', () => {
     const told = [

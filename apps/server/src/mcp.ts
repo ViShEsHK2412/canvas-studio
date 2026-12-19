@@ -16,6 +16,7 @@ import { checkScripts } from './objects/check.ts'
 import { diffSnaps, type Snap, snapshotScript, styleEffect } from './objects/diff.ts'
 import {
   type Finding,
+  findingKey,
   type LintOptions,
   lintDelta,
   lintObject,
@@ -27,6 +28,7 @@ import { BRIEF_LIMITS, briefMissing, briefScript, parseBrief, type Seen } from '
 import {
   atWidths,
   type Facts,
+  isGate,
   judge,
   measureScript,
   type QualityFinding,
@@ -355,6 +357,46 @@ export function createMcp(deps: McpDeps) {
   const lintAfter = (id: string, was: Map<string, Finding[]>) => {
     const d = lintDelta(was.get(id) ?? [], lintOf(id))
     return d ? { lint: d } : {}
+  }
+
+  // --- passes or is waived before the turn ends (planning 22 L5) -----------------------------------
+  const gatesOf = async (id: string) => {
+    const design = deps.lintOptions?.().design
+    const { result } = await thumbs.evaluate(id, measureScript(design))
+    return judge(result as Facts, design)
+      .filter(isGate)
+      .map((f) => ({
+        key: `${f.metric}|${f.selector}`,
+        text: `${f.selector}${f.text ? ` "${f.text}"` : ''}: ${f.value}. ${f.fix}`,
+      }))
+  }
+  /** What each variant's source already had: not the variant's to answer for. */
+  const sourceGates = new Map<string, Promise<Set<string>>>()
+  /** Checks written objects behind the answer, so a build never waits for it. */
+  const checkAfter = (ids: string[], was?: Map<string, Finding[]>) => {
+    const { flow } = deps
+    if (!flow) return
+    for (const id of ids.slice(0, MAX_BRIEFED)) {
+      if (flow.isMade(id)) {
+        if (deps.canRender === false) continue
+        const had = sourceGates.get(id)
+        flow.check(
+          id,
+          Promise.all([gatesOf(id), had]).then(([now, old]) => now.filter((f) => !old?.has(f.key))),
+        )
+      } else if (was) {
+        const before = flow.lintAtStart(id, was.get(id) ?? [])
+        flow.check(
+          id,
+          Promise.resolve(
+            (lintDelta(before, lintOf(id))?.new ?? []).map((f) => ({
+              key: findingKey(f),
+              text: `${f.file}:${f.line} ${f.rule} ${f.text}. ${f.fix}`,
+            })),
+          ),
+        )
+      }
+    }
   }
 
   // --- the round's brief (planning 19 step 2) ---------------------------------------------------
@@ -873,6 +915,10 @@ export function createMcp(deps: McpDeps) {
           }
           const out = text({ results })
           deps.flow?.built()
+          checkAfter(
+            res.map((r) => r.id),
+            linted,
+          )
           if (capture)
             out.content.push(
               ...(await captureMany(
@@ -965,6 +1011,7 @@ export function createMcp(deps: McpDeps) {
             ...lintAfter(id, linted),
           })
           deps.flow?.built()
+          checkAfter([id], linted)
           if (capture) out.content.push(...(await captureMany([id], {})))
           return out
         } catch (e) {
@@ -1064,6 +1111,19 @@ export function createMcp(deps: McpDeps) {
             ...(await briefAfter(res.round, res.ids)),
           })
           deps.flow?.built()
+          for (const [i, id] of res.ids.entries()) {
+            deps.flow?.made(id)
+            const from = objects[i]?.from
+            if (from && deps.flow && deps.canRender !== false && i < MAX_BRIEFED)
+              sourceGates.set(
+                id,
+                gatesOf(from).then(
+                  (g) => new Set(g.map((f) => f.key)),
+                  () => new Set<string>(),
+                ),
+              )
+          }
+          checkAfter(res.ids)
           if (capture) summary.content.push(...(await captureMany(res.ids, {})))
           return summary
         } catch (e) {
@@ -1586,12 +1646,20 @@ export function createMcp(deps: McpDeps) {
         description:
           'Report one step of the skill flow (get_workspace "flow"): ran (after invoking its skill with the Skill tool), skipped (asks the user, who alone can skip a matched step) or user_only (only the user can run it; tell them). Returns the steps still left.',
         inputSchema: z.object({
-          step: z.string().describe('Step id, e.g. s2'),
-          status: z.enum(['ran', 'skipped', 'user_only']).describe('ran, skipped or user_only'),
-          reason: z.string().describe('One line: what it found, or why to skip it'),
+          step: z.string().optional().describe('Step id, e.g. s2'),
+          status: z
+            .enum(['ran', 'skipped', 'user_only'])
+            .optional()
+            .describe('ran, skipped or user_only'),
+          reason: z.string().optional().describe('One line: what it found, or why to skip it'),
+          waive: z
+            .array(z.object({ rule: z.string(), reason: z.string() }))
+            .max(20)
+            .optional()
+            .describe('Findings (f1) that are meant to be so; without a step'),
         }),
       },
-      async ({ step, status, reason }) => {
+      async ({ step, status, reason, waive }) => {
         if (!deps.flow)
           return text(
             {
@@ -1602,6 +1670,12 @@ export function createMcp(deps: McpDeps) {
             true,
           )
         try {
+          if (waive?.length && !step) return text(deps.flow.waive(waive))
+          if (!step || !status || !reason || waive)
+            return invalid(
+              'Send step, status and reason together, or waive alone.',
+              'Report one step, or waive findings, in a call of its own.',
+            )
           return text(deps.flow.report(step, status, reason))
         } catch (e) {
           const message = (e as Error).message

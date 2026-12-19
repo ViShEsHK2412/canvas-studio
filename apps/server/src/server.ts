@@ -386,7 +386,10 @@ export async function startServer({
       return context(turn)
     }
     if (event === 'Stop' || event === 'SubagentStop') {
-      const reason = flow.within(turn, () => flow.hold())
+      const reason = await flow.within(turn, async () => {
+        await flow.settled(4000)
+        return flow.hold((id) => store.has(id))
+      })
       return reason ? { reason } : {}
     }
     if (event !== 'PreToolUse') return {}
