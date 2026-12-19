@@ -17,6 +17,7 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { guessKinds, isKind, type TaskKind } from './kinds.ts'
+import { compileRules, type Rule } from './rules.ts'
 
 export interface SkillInfo {
   name: string
@@ -203,6 +204,8 @@ export const MAX_STOP_BLOCKS = 4
 const MAX_TURNS = 50
 /** A client without hooks doesn't say when a turn ends: this long without a call starts a new one. */
 const IDLE_MS = 30 * 60_000
+/** Rules handed over at once: past a handful, agents drop most of them (planning 20 C4). */
+const MAX_RULES = 5
 /** The same refused build this many times: the agent is told to stop and ask. */
 const MAX_REFUSALS = 3
 
@@ -252,6 +255,9 @@ interface Turn {
   allowed: Map<string, string>
   refusals: number
   stopBlocks: number
+  /** Rules handed over so far, and the kinds of work they were picked for. */
+  handed: Set<string>
+  handedFor: Set<TaskKind | 'unknown'>
   /** What the app shows for this turn, once it built something. */
   run?: FlowRun
 }
@@ -268,6 +274,8 @@ const freshTurn = (key: string, hooked: boolean): Turn => ({
   allowed: new Map(),
   refusals: 0,
   stopBlocks: 0,
+  handed: new Set(),
+  handedFor: new Set(),
 })
 
 /** A skip the agent asked for; the user answers it in the Skill flow panel. */
@@ -291,11 +299,14 @@ export class Flow {
   private skillList: { at: number; list: SkillInfo[] } | null = null
   private lastRun: FlowRun | null = null
   private lastTurn: Turn | null = null
+  private readonly compiled = new Map<string, { at: number; rules: Rule[] }>()
+  private readonly designFile: string
   /** Called whenever what the app shows changes: the file was saved, a build started, a step was reported. */
   onChange: () => void = () => {}
 
   constructor(workspaceDir: string, skillDirs: readonly string[]) {
     this.skillDirs = skillDirs
+    this.designFile = join(workspaceDir, 'DESIGN.md')
     this.file = join(workspaceDir, '.canvas', 'flow.json')
   }
 
@@ -563,6 +574,70 @@ export class Flow {
     this.onChange()
   }
 
+  // --- the skills' own rules (planning 20 C3, C4, C6) --------------------------------------------
+  /** Compiled again only when the file changed. */
+  private rulesIn(path: string, name: string): Rule[] {
+    try {
+      const at = statSync(path).mtimeMs
+      const had = this.compiled.get(path)
+      if (had?.at === at) return had.rules
+      const rules = compileRules(readFileSync(path, 'utf8'), name)
+      this.compiled.set(path, { at, rules })
+      return rules
+    } catch {
+      return [] // no such file, or not readable: no rules to hand over
+    }
+  }
+  /** A step's rules, for the panel: each with its line in the skill. */
+  rules(stepId: string): { file: string; rules: Rule[] } {
+    const { skill: name } = this.step(stepId)
+    const file = this.skill(name)?.path ?? ''
+    return { file, rules: file ? this.rulesIn(file, name) : [] }
+  }
+  /** The project's DESIGN.md comes before every skill: its Do's and Don'ts. */
+  private designRules(): Rule[] {
+    return this.rulesIn(this.designFile, 'DESIGN.md')
+  }
+
+  /**
+   * A few rules to hold the build against, right after it: the project's own first, then one from
+   * each step that ran, in flow order, only about this kind of work. What the canvas checks itself
+   * is left out. Once per kind of work in a turn, so small edits don't repeat it.
+   */
+  handOver(): string | null {
+    const { turn } = this
+    if (![...turn.kinds].some((k) => !turn.handedFor.has(k))) return null
+    for (const k of turn.kinds) turn.handedFor.add(k)
+    const wide = turn.kinds.has('unknown') || START.some((k) => turn.kinds.has(k))
+    const about = (r: Rule) => wide || WHEN.some(([k, re]) => turn.kinds.has(k) && re.test(r.text))
+    const ran = this.load().steps.filter(
+      (s) => s.phase === 'build' && !isPrompt(s) && turn.reported.get(s.id)?.status === 'ran',
+    )
+    const queues = [
+      { from: 'DESIGN.md', rules: this.designRules() },
+      ...ran.map((s) => ({ from: s.skill, rules: this.rules(s.id).rules })),
+    ].map(({ from, rules }) => ({
+      from,
+      rules: rules
+        .filter((r) => !r.check && !turn.handed.has(r.text.toLowerCase()) && about(r))
+        .sort((a, b) => Number(b.kind === 'end-check') - Number(a.kind === 'end-check')),
+    }))
+    const out: string[] = []
+    const take = (q: (typeof queues)[number]) => {
+      // Two skills often share a rule: it takes one place, not two.
+      let r = q.rules.shift()
+      while (r && turn.handed.has(r.text.toLowerCase())) r = q.rules.shift()
+      if (!r || out.length >= MAX_RULES) return
+      turn.handed.add(r.text.toLowerCase())
+      out.push(`- ${r.text} (${q.from})`)
+    }
+    while (queues[0]?.rules.length && out.length < MAX_RULES) take(queues[0])
+    while (out.length < MAX_RULES && queues.some((q) => q.rules.length)) queues.forEach(take)
+    return out.length
+      ? ['Check what you built against these, and fix what fails:', ...out].join('\n')
+      : null
+  }
+
   // --- what the agent is told ------------------------------------------------------------------
   /** The exact call that does a step, for this client. */
   private howTo(s: FlowStep) {
@@ -660,6 +735,15 @@ export class Flow {
     const { turn } = this
     const parts = [this.prompts()]
     if (turn.guess.length || turn.kinds.size) {
+      // What not to do is worth knowing before the first line; the rest comes with the build.
+      const never = this.designRules().filter((r) => r.kind === 'never' && !r.check)
+      if (never.length)
+        parts.push(
+          [
+            "The project's DESIGN.md, before any skill:",
+            ...never.slice(0, MAX_RULES).map((r) => r.text),
+          ].join('\n- '),
+        )
       const left = this.expected().matched.filter((s) => !turn.reported.has(s.id))
       if (left.length)
         parts.push(

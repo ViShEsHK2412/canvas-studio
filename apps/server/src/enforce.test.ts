@@ -296,6 +296,69 @@ describe('only the user skips a matched step', () => {
   })
 })
 
+describe('the rules that come with a build', () => {
+  const skill = (name: string, rules: string[]) =>
+    writeFileSync(
+      join(skills, name, 'SKILL.md'),
+      `---\nname: ${name}\n---\n\n## Checklist\n${rules.map((r) => `- [ ] ${r}`).join('\n')}\n`,
+    )
+  const ran = (id: string, name: string) => {
+    flow.invoked(name)
+    flow.report(id, 'ran', 'ok')
+  }
+  beforeEach(() => {
+    skill('color', ['Colour rule one', 'Colour rule two', 'Colour rule three', 'transition: all'])
+    skill('motion', ['Animation rule one', 'Animation rule two', 'Animation rule three'])
+  })
+
+  it('at most five, one step after the other, without what the canvas checks itself', () => {
+    flow.within('a:1', () => {
+      flow.gate(kinds('new-design'))
+      ran('s1', 'color')
+      ran('s2', 'motion')
+      expect(flow.handOver()?.split('\n')).toEqual([
+        'Check what you built against these, and fix what fails:',
+        '- Colour rule one (color)',
+        '- Animation rule one (motion)',
+        '- Colour rule two (color)',
+        '- Animation rule two (motion)',
+        '- Colour rule three (color)',
+      ])
+      // The same work again says nothing; a new kind of work brings its own.
+      expect(flow.handOver()).toBeNull()
+      flow.gate(kinds('motion'))
+      expect(flow.handOver()).toContain('- Animation rule three (motion)')
+    })
+  })
+
+  it('a rule two skills share is said once', () => {
+    skill('motion', ['Colour rule one', 'Animation rule two'])
+    flow.within('a:1', () => {
+      flow.gate(kinds('new-design'))
+      ran('s1', 'color')
+      ran('s2', 'motion')
+      expect(flow.handOver()?.match(/Colour rule one/g)).toHaveLength(1)
+      expect(flow.handOver()).toBeNull()
+    })
+  })
+
+  it('a colour change gets colour rules only, the project’s own first', () => {
+    const file = join(dir, 'DESIGN.md')
+    writeFileSync(file, "## Do's and Don'ts\n- Don't use a second accent colour\n- Don't bounce\n")
+    flow.within('a:1', () => {
+      flow.gate(kinds('edit-style'))
+      ran('s1', 'color')
+      ran('s2', 'motion')
+      const text = flow.handOver()
+      expect(text).toMatch(/second accent colour \(DESIGN.md\)\n- Colour rule one/)
+      expect(text).not.toMatch(/Animation|bounce/)
+    })
+    flow.next('a:2', 'change the colours')
+    expect(flow.within('a:2', () => flow.context())).toContain("- Don't bounce")
+    rmSync(file)
+  })
+})
+
 describe('one rule', () => {
   it('is the same sentence everywhere an agent reads about the flow', () => {
     const told = [

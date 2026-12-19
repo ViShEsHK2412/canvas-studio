@@ -551,6 +551,13 @@ export async function startServer({
           return json(res, 400, { error: 'bad_template', message: (e as Error).message })
         }
       }
+      if (parts[2] === 'rules' && parts[3] && m === 'GET') {
+        try {
+          return json(res, 200, flow.rules(decodeURIComponent(parts[3])))
+        } catch (e) {
+          return json(res, 404, { error: 'no_step', message: (e as Error).message })
+        }
+      }
       // The user's answer to a skip the agent asked for. Behind the app's key, like every write.
       if (parts[2] === 'skip' && m === 'POST') {
         const b = await readBody(req)

@@ -528,7 +528,12 @@ export function createMcp(deps: McpDeps) {
           const refused = deps.flow.gate(all)
           if (refused) return text({ error: 'skill_flow', message: refused, fix: FLOW_RULE }, true)
         }
-        return handler(args, ...rest)
+        if (!deps.flow || !kinds) return handler(args, ...rest)
+        return Promise.resolve(handler(args, ...rest)).then((r: CallToolResult) => {
+          const rules = r.isError ? null : deps.flow?.handOver()
+          if (rules) r.content.splice(1, 0, { type: 'text', text: rules })
+          return r
+        })
       }
 
   const factory = () => {
