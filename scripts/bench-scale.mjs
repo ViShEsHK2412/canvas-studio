@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { _electron } from 'playwright-core'
-import { limit, motion, presenting, sleep } from './bench-lib.mjs'
+import { limit, motion, presenting, sleep, switchArgs } from './bench-lib.mjs'
 
 const { values } = parseArgs({
   options: {
@@ -18,6 +18,8 @@ const { values } = parseArgs({
     thumbs: { type: 'string', default: '30' },
     // Heavy animated landing pages added as their own round (scripts/heavy-landing.mjs).
     heavy: { type: 'string', default: '0' },
+    // Chromium switches to try, e.g. "enable-features=SkiaGraphite". Space separated.
+    switches: { type: 'string', default: '' },
   },
 })
 const repo = resolve(import.meta.dirname, '..')
@@ -110,7 +112,14 @@ async function bench(n) {
   const t0 = Date.now()
   const app = await _electron.launch({
     executablePath: join(repo, 'node_modules/electron/dist/electron.exe'),
-    args: [join(repo, 'apps/desktop'), '--workspace', ws, '--port', values.port],
+    args: [
+      join(repo, 'apps/desktop'),
+      '--workspace',
+      ws,
+      '--port',
+      values.port,
+      ...switchArgs(values.switches),
+    ],
     cwd: repo,
   })
   const pid = app.process().pid

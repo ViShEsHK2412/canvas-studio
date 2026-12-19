@@ -8,7 +8,7 @@ import { freemem, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { _electron } from 'playwright-core'
-import { limit, motion, presenting, sleep } from './bench-lib.mjs'
+import { limit, motion, presenting, sleep, switchArgs } from './bench-lib.mjs'
 import { heavyWorkspace, KINDS } from './heavy-kit.mjs'
 
 const { values } = parseArgs({
@@ -21,6 +21,8 @@ const { values } = parseArgs({
     write: { type: 'string', default: '12' },
     /** Start even when the memory estimate says no. It still closes the app when memory runs low. */
     force: { type: 'boolean', default: false },
+    /** Chromium switches to try, e.g. --switches "enable-features=SkiaGraphite". Space separated. */
+    switches: { type: 'string', default: '' },
   },
 })
 const repo = resolve(import.meta.dirname, '..')
@@ -192,7 +194,14 @@ async function bench(n) {
   step(`n=${n}: launching (${gb(free)} of ${gb(totalmem())} GB free)`)
   const app = await _electron.launch({
     executablePath: join(repo, 'node_modules/electron/dist/electron.exe'),
-    args: [join(repo, 'apps/desktop'), '--workspace', ws, '--port', values.port],
+    args: [
+      join(repo, 'apps/desktop'),
+      '--workspace',
+      ws,
+      '--port',
+      values.port,
+      ...switchArgs(values.switches),
+    ],
     cwd: repo,
   })
   let low = free
@@ -226,7 +235,7 @@ async function bench(n) {
     const since = Date.now()
     await page.evaluate(() => window.__canvas.fitAll())
     r.allDrawnMs = await settled(page, since)
-    r.gpu = await app.evaluate(({ app: a }) => a.getGPUInfo('basic')).catch(() => null)
+    r.gpu = await app.evaluate(({ app: a }) => a.getGPUInfo('complete')).catch(() => null)
 
     // The canvas needs a few seconds to see that it can't keep up and slow the other pages.
     await page

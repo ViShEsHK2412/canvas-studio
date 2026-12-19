@@ -3,6 +3,13 @@
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** Never hang: a step that takes longer than `ms` fails with its name. */
+/** "a=b c" as Chromium switches: --a=b --c. */
+export const switchArgs = (s) =>
+  s
+    .split(' ')
+    .filter(Boolean)
+    .map((x) => `--${x}`)
+
 export const limit = (name, p, ms = 90_000) => {
   let timer
   const late = new Promise((_, reject) => {
