@@ -190,14 +190,30 @@ export function parseSteps(raw: unknown): FlowStep[] {
 /** At most this many Stop-hook blocks per turn (Claude Code itself caps continuations at 8). */
 export const MAX_STOP_BLOCKS = 4
 
+/** Turns kept at once: one per open session, with room for the ones just finished. */
+const MAX_TURNS = 50
+
+interface Turn {
+  built: boolean
+  invoked: Set<string>
+  reported: Map<string, { status: StepStatus; reason: string }>
+  stopBlocks: number
+  /** What the app shows for this turn, once it built something. */
+  run?: FlowRun
+}
+const freshTurn = (): Turn => ({
+  built: false,
+  invoked: new Set(),
+  reported: new Map(),
+  stopBlocks: 0,
+})
+
 export class Flow {
   readonly file: string
-  private turn = {
-    built: false,
-    invoked: new Set<string>(),
-    reported: new Map<string, { status: StepStatus; reason: string }>(),
-    stopBlocks: 0,
-  }
+  /** One record per prompt of each session, so nobody can clear another turn's by starting one. */
+  private readonly turns = new Map<string, Turn>()
+  /** The turn the next tool call belongs to: the hook before each canvas tool names it. */
+  private turn = freshTurn()
 
   readonly skillDirs: readonly string[]
   private lastRun: FlowRun | null = null
@@ -248,9 +264,19 @@ export class Flow {
     }
   }
 
-  /** A new Claude turn (the user typed, or a comment batch woke it): nothing reported yet. */
-  newTurn() {
-    this.turn = { built: false, invoked: new Set(), reported: new Map(), stopBlocks: 0 }
+  /** Work on this turn from here on. A key not seen before is a new turn: nothing reported yet. */
+  use(key: string) {
+    const known = this.turns.get(key)
+    if (known) {
+      this.turn = known
+      return
+    }
+    this.turn = freshTurn()
+    this.turns.set(key, this.turn)
+    for (const old of this.turns.keys()) {
+      if (this.turns.size <= MAX_TURNS) break
+      this.turns.delete(old)
+    }
     if (this.lastRun?.live) {
       this.lastRun.live = false
       this.onChange()
@@ -260,16 +286,23 @@ export class Flow {
     if (this.turn.built) return
     this.turn.built = true
     // Steps reported before the first build tool (the "while building" ones) belong to this run too.
-    this.lastRun = {
+    this.turn.run = {
       at: new Date().toISOString(),
       live: true,
       reports: Object.fromEntries(this.turn.reported),
     }
+    this.lastRun = this.turn.run
     this.onChange()
   }
   invoked(skill: string) {
     // `plugin:name` and `/name` both count as the skill's own name.
     this.turn.invoked.add(skill.replace(/^\//, '').split(':').pop() as string)
+  }
+
+  /** The skill a "ran" report needs to see invoked, or null when there is nothing to look for. */
+  needsProof(stepId: unknown, status: unknown): string | null {
+    const skill = this.load().steps.find((s) => s.id === stepId)?.skill
+    return status === 'ran' && skill && !this.turn.invoked.has(skill) ? skill : null
   }
 
   /** Steps of `phase` still waiting for a report: a child waits only once its parent ran. */
@@ -303,8 +336,8 @@ export class Flow {
     if (status === 'skipped' && !reason.trim())
       throw new Error('Say in one line why the step does not apply.')
     this.turn.reported.set(stepId, { status, reason: reason.trim() })
-    if (this.lastRun?.live) {
-      this.lastRun.reports[stepId] = { status, reason: reason.trim() }
+    if (this.turn.run) {
+      this.turn.run.reports[stepId] = { status, reason: reason.trim() }
       this.onChange()
     }
     return {

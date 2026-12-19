@@ -79,6 +79,8 @@ const errors = []
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 page.on('pageerror', (e) => errors.push(String(e)))
 await page.waitForFunction(() => window.__canvas?.debug, null, { timeout: 30000 })
+// The window's key: API writes are refused without it.
+const cookie = (await page.context().cookies(base)).map((c) => `${c.name}=${c.value}`).join('; ')
 check('window opens on the app origin', page.url() === `${base}/`, `${Date.now() - t0} ms`)
 await page.waitForTimeout(5000)
 
@@ -132,12 +134,18 @@ const first = d.objects[0].id
 const post = async (target) => {
   const r = await fetch(`${base}/api/comments`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', origin: base },
+    headers: { 'content-type': 'application/json', origin: base, cookie },
     body: JSON.stringify({ target, text: 'desktop check' }),
   })
   const j = await r.json()
   return j.comment ?? j
 }
+const bare = await fetch(`${base}/api/comments`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', origin: base },
+  body: JSON.stringify({ target: { kind: 'object', object: first }, text: 'no key' }),
+})
+check('API writes need the window', bare.status === 403, String(bare.status))
 const made = [
   await post({ kind: 'object', object: first }),
   await post({
@@ -158,7 +166,10 @@ for (const c of made) {
     r.status === 200 && buf.length > 500,
     `${buf.length} bytes`,
   )
-  await fetch(`${base}/api/comments/${c.id}`, { method: 'DELETE', headers: { origin: base } })
+  await fetch(`${base}/api/comments/${c.id}`, {
+    method: 'DELETE',
+    headers: { origin: base, cookie },
+  })
 }
 
 const client = new Client({ name: 'check-desktop', version: '1' })

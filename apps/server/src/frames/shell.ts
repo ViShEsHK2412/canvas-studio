@@ -17,7 +17,7 @@ type Reply = {
   height?: number
 }
 export type ShellMessage =
-  | { t: 'ready'; origin: string }
+  | { t: 'ready'; url: string }
   | { t: 'req'; id: number; op: 'window' }
   | { t: 'req'; id: number; op: 'stop-objects' }
   | ({ t: 'req'; id: number; op: 'shoot' } & ShotRequest)
@@ -26,7 +26,8 @@ export type ShellMessage =
 export interface Shell {
   window: AppWindow
   shooter: Shooter
-  ready(origin: string): void
+  /** The server is up; `url` opens the app once, with its key. */
+  ready(url: string): void
   /** Main asked us to stop (window closed). */
   onStop(fn: () => void): void
 }
@@ -90,8 +91,8 @@ export function electronShell(): Shell | null {
       // Electron renders objects in a small pool of hidden windows (desktop main.mjs).
       slots: Number(process.env.CANVAS_THUMB_SLOTS ?? 3),
     },
-    ready(origin) {
-      send({ t: 'ready', origin } satisfies ShellMessage)
+    ready(url) {
+      send({ t: 'ready', url } satisfies ShellMessage)
     },
     onStop(fn) {
       stops.push(fn)

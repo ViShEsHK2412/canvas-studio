@@ -42,7 +42,7 @@ const layout = () => JSON.parse(readFileSync(join(ws, 'workspace.json'), 'utf8')
 const api = async (path, init = {}) => {
   const r = await fetch(`${base}${path}`, {
     ...init,
-    headers: { 'content-type': 'application/json', origin: base, ...init.headers },
+    headers: { 'content-type': 'application/json', origin: base, cookie, ...init.headers },
   })
   return { status: r.status, body: await r.json().catch(() => null) }
 }
@@ -50,6 +50,8 @@ const api = async (path, init = {}) => {
 // --- app ---------------------------------------------------------------------------------------
 let app
 let page
+/** The window's key: API writes are refused without it. */
+let cookie = ''
 let closing = false
 const errors = []
 async function launch() {
@@ -86,6 +88,7 @@ async function launch() {
       errors.push(`${step} · ${r.status()} ${r.request().method()} ${r.url()}`)
   })
   await page.waitForFunction(() => window.__canvas?.debug, null, { timeout: 30000 })
+  cookie = (await page.context().cookies(base)).map((c) => `${c.name}=${c.value}`).join('; ')
 }
 const engine = (fn, arg) => page.evaluate(fn, arg)
 const state = (id) =>

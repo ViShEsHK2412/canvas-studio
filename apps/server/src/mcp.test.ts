@@ -551,7 +551,7 @@ describe('step 6: what the user is looking at and just did', () => {
   const app = (path: string, body: unknown, method = 'POST') =>
     fetch(`http://127.0.0.1:${port}/api/${path}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: srv.appCookie() },
       body: JSON.stringify(body),
     }).then((r) => r.json())
 
@@ -622,7 +622,7 @@ describe("step 8: guidance on demand and the user's taste", () => {
   const app = (path: string, body: unknown) =>
     fetch(`http://127.0.0.1:${port}/api/${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: srv.appCookie() },
       body: JSON.stringify(body),
     }).then((r) => r.json())
 

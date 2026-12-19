@@ -1,15 +1,18 @@
 #!/usr/bin/env node
-// Claude Code hooks for skill flows (planning 14). The canvas server keeps the per-turn record; this
-// script only relays. Modes:
+// Claude Code hooks for skill flows (planning 14, 22). The canvas server keeps a record per prompt;
+// this script relays Claude Code's own hook input to it. Modes:
 //   prompt  — UserPromptSubmit: a new turn, nothing reported yet; hands Claude the prompt steps.
 //   session — SessionStart (after compaction or /clear): hands Claude the prompt steps again.
-//   skill  — PostToolUse on Skill: tells the server which skill really ran.
-//   pre    — PreToolUse on the canvas build tools: denies the build until the "while building"
-//            steps are checked and reported.
-//   stop   — Stop: blocks stopping while an "after building" step of a turn that built is unreported.
-// Exits 0 quietly when the canvas server is off or there is no flow, so it never gets in the way.
+//   pre     — PreToolUse on every canvas tool: says which turn the call belongs to, and denies a
+//             build until the "while building" steps are reported. Denies too when it can't ask:
+//             no answer is not a yes.
+//   stop    — Stop: blocks stopping while an "after building" step of a turn that built is unreported.
+//   guard   — PreToolUse on file and shell tools: keeps canvas files and the canvas server behind the
+//             canvas tools. Decided here, so it works with the canvas closed and never blocks other work.
+// Only `pre` blocks when the server is off: the canvas tools need it anyway.
 const mode = process.argv[2]
-const base = process.env.CANVAS_URL ?? `http://127.0.0.1:${process.env.CANVAS_PORT ?? 4317}`
+const port = process.env.CANVAS_PORT ?? 4317
+const base = process.env.CANVAS_URL ?? `http://127.0.0.1:${port}`
 
 const readStdin = () =>
   new Promise((done) => {
@@ -22,54 +25,118 @@ const readStdin = () =>
     process.stdin.on('error', () => done(data))
   })
 
-const call = async (path, init) => {
-  const ctl = new AbortController()
-  const t = setTimeout(() => ctl.abort(), 3000)
-  try {
-    const r = await fetch(`${base}${path}`, { ...init, signal: ctl.signal })
-    return r.ok ? await r.json() : null
-  } finally {
-    clearTimeout(t)
-  }
-}
-const post = (path, body) =>
-  call(path, {
+/** Sends the hook's input, without file contents; the server's answer, or a throw. */
+const ask = async (hook_event_name, input) => {
+  const { session_id, prompt_id, agent_id, transcript_path, tool_name, tool_input } = input
+  const { step, status } = tool_input ?? {}
+  const r = await fetch(`${base}/api/flow/hook`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({
+      hook_event_name,
+      session_id,
+      prompt_id,
+      agent_id,
+      transcript_path,
+      tool_name,
+      tool_input: { step, status },
+    }),
+    signal: AbortSignal.timeout(6000),
   })
+  if (r.ok) return r.json()
+  throw new Error(
+    r.status === 404 || r.status === 403
+      ? 'The running Canvas Studio is an older version than its hooks: ask the user to restart it.'
+      : `Canvas Studio answered ${r.status}.`,
+  )
+}
+
+const print = (o) => process.stdout.write(JSON.stringify(o))
+const deny = (permissionDecisionReason) =>
+  print({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason,
+    },
+  })
+/** The flow's prompt steps ride along as added context: every turn, and again after compaction. */
+const give = (hookEventName, additionalContext) =>
+  additionalContext && print({ hookSpecificOutput: { hookEventName, additionalContext } })
+
+// The workspace's own files: objects, and everything the server keeps in .canvas. Temp folders of the
+// same name (tests) are not it, so a path has to start there or go through `workspace`.
+const OURS = String.raw`(?:(?:[^\s"'\x60;|&<>]*[\\/])?workspace[\\/]+(?:\.canvas|objects|workspace\.json)|(?:\.[\\/]+)?\.canvas)(?![\w.-])`
+const START = String.raw`(?:^|[\s"'\x60=(])`
+const REST = String.raw`[^\s"'\x60;|&<>)]*`
+const WRITES = [
+  // > file, >> file
+  new RegExp(String.raw`>\s*["']?${OURS}`, 'i'),
+  // rm, tee, sed -i and the PowerShell ones name the file they change anywhere after them.
+  new RegExp(
+    String.raw`\b(?:rm|rmdir|del|touch|truncate|tee|sed\s+(?:-\w+\s+)*-i\S*|perl\s+-\w*i\w*|Remove-Item|Set-Content|Add-Content|Out-File|Clear-Content|New-Item|Rename-Item)\b[^;|&\n]*?${START}${OURS}`,
+    'i',
+  ),
+  // cp and mv change the last path; copying out is reading.
+  new RegExp(
+    String.raw`\b(?:cp|mv|copy|move|xcopy|robocopy|rsync|Copy-Item|Move-Item)\b[^;|&\n]*${START}${OURS}${REST}["']?\s*(?:$|[;|&\n])`,
+    'im',
+  ),
+]
+const SCRIPT_WRITE =
+  /\b(?:writeFile|appendFile|createWriteStream|copyFile|rename|unlink|rmtree|write_text|write_bytes)|\bopen\([^)]*,\s*["'](?:w|a|x|r\+)/i
+const CLIENT =
+  /\b(?:curl|wget|fetch|axios|requests?|urllib|http\.request|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b/i
+/** The parts of the server that act for an agent. Reading /api is fine, and its writes need the app's key. */
+const SERVER = new RegExp(
+  String.raw`(?:127\.0\.0\.1|localhost|\[::1\]):${port}/+(?:mcp|api/+(?:flow|hook))(?![\w-])`,
+  'i',
+)
+
+function guard({ tool_name, tool_input: t = {} }) {
+  const file = t.file_path ?? t.notebook_path
+  const tools = 'Use the canvas tools (create_objects, update_objects, set_style).'
+  if (typeof file === 'string')
+    return new RegExp(`^${OURS}`, 'i').test(file.replace(/\s/g, '_')) ||
+      /[\\/]\.canvas[\\/]/i.test(file)
+      ? `Canvas files are written by the canvas server, so the skill flow, history and open canvas stay right. ${tools}`
+      : null
+  const cmd = t.command
+  if ((tool_name !== 'Bash' && tool_name !== 'PowerShell') || typeof cmd !== 'string') return null
+  if (CLIENT.test(cmd) && SERVER.test(cmd))
+    return `This calls the canvas server around its tools and the skill flow. ${tools}`
+  if (
+    WRITES.some((w) => w.test(cmd)) ||
+    (SCRIPT_WRITE.test(cmd) && new RegExp(START + OURS, 'i').test(cmd))
+  )
+    return `This writes canvas files around the canvas tools and the skill flow. ${tools}`
+  return null
+}
 
 try {
   const input = JSON.parse((await readStdin()) || '{}')
-  // The flow's prompt steps ride along as added context: every turn, and again after compaction.
-  const give = (hookEventName, prompts) =>
-    prompts &&
-    process.stdout.write(
-      JSON.stringify({ hookSpecificOutput: { hookEventName, additionalContext: prompts } }),
-    )
-  if (mode === 'prompt') give('UserPromptSubmit', (await post('/api/flow/turn', {}))?.prompts)
-  else if (mode === 'session') give('SessionStart', (await call('/api/flow/prompts'))?.prompts)
-  else if (mode === 'skill') {
-    const t = input.tool_input ?? {}
-    const skill = t.skill ?? t.command ?? t.name
-    if (typeof skill === 'string') await post('/api/flow/invoked', { skill })
+  if (mode === 'prompt') give('UserPromptSubmit', (await ask('UserPromptSubmit', input)).prompts)
+  else if (mode === 'session') give('SessionStart', (await ask('SessionStart', input)).prompts)
+  else if (mode === 'stop') {
+    const { reason } = await ask('Stop', input)
+    if (reason) print({ decision: 'block', reason })
   } else if (mode === 'pre') {
-    const r = await call('/api/flow/hold?phase=build')
-    if (r?.reason)
-      process.stdout.write(
-        JSON.stringify({
-          hookSpecificOutput: {
-            hookEventName: 'PreToolUse',
-            permissionDecision: 'deny',
-            permissionDecisionReason: r.reason,
-          },
-        }),
-      )
-  } else if (mode === 'stop') {
-    const r = await call('/api/flow/hold?phase=after')
-    if (r?.reason) process.stdout.write(JSON.stringify({ decision: 'block', reason: r.reason }))
+    const { reason } = await ask('PreToolUse', input)
+    if (reason) deny(reason)
+  } else if (mode === 'guard') {
+    const reason = guard(input)
+    if (reason) deny(reason)
   }
-} catch {
-  // Server off, no flow, odd input: never block Claude because of the hook itself.
+} catch (e) {
+  if (mode === 'pre')
+    deny(
+      `The skill flow can't be checked, so this call was not made. ${
+        e?.cause?.code === 'ECONNREFUSED'
+          ? 'Canvas Studio is not running: ask the user to open it.'
+          : e?.name === 'TimeoutError'
+            ? 'Canvas Studio did not answer in time: try again.'
+            : (e?.message ?? e)
+      }`,
+    )
+  // The others never get in the way: the canvas may simply be closed.
 }
-process.exit(0)

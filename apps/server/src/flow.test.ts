@@ -1,9 +1,16 @@
 // Skill flows (planning 14): the flow file, the per-turn record and the hooks that hold Claude to it,
 // end to end through the real MCP tools and scripts/flow-hook.mjs.
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { checkFlow, listSkills, parseFrontmatter } from './flow.ts'
@@ -26,16 +33,52 @@ const call = async (name: string, args: Record<string, unknown> = {}): Promise<a
     body: first?.text.startsWith('{') ? JSON.parse(first.text) : first?.text,
   }
 }
-const hook = (mode: string, input: unknown = {}) =>
-  new Promise<string>((ok) => {
+/** The app window's cookie: what opening the launch address gives it. */
+const cookie = () => srv.appCookie()
+// What Claude Code does: one transcript per session, a new prompt id for every prompt.
+const SESSION = 'session-a'
+let transcripts: string
+let prompt = 0
+const transcript = (session = SESSION) => join(transcripts, 'repo', `${session}.jsonl`)
+const log = (entry: unknown, file = transcript()) => {
+  mkdirSync(dirname(file), { recursive: true })
+  appendFileSync(file, `${JSON.stringify(entry)}\n`)
+}
+const said = (id: string, file?: string) =>
+  log({ type: 'user', promptId: id, message: { role: 'user', content: 'go' } }, file)
+const ranSkill = (name: string, file?: string) =>
+  log(
+    {
+      type: 'assistant',
+      message: { content: [{ type: 'tool_use', name: 'Skill', input: { skill: name } }] },
+    },
+    file,
+  )
+const hookInput = (over: object = {}) => ({
+  session_id: SESSION,
+  prompt_id: `prompt-${prompt}`,
+  transcript_path: transcript(),
+  ...over,
+})
+const hook = (mode: string, over: object = {}, env: object = {}) => {
+  if (mode === 'prompt') said(`prompt-${++prompt}`)
+  return new Promise<string>((ok) => {
     const p = spawn(process.execPath, [hookScript, mode], {
-      env: { ...process.env, CANVAS_PORT: String(port) },
+      env: { ...process.env, CANVAS_PORT: String(port), ...env },
     })
     let out = ''
     p.stdout.on('data', (d) => (out += d))
-    p.stdin.end(JSON.stringify(input))
+    p.stdin.end(JSON.stringify(hookInput(over)))
     p.on('close', () => ok(out))
   })
+}
+const pre = (tool: string, over: object = {}, env?: object) =>
+  hook('pre', { tool_name: `mcp__canvas__${tool}`, ...over }, env)
+/** report_skill as Claude calls it: the PreToolUse hook first, then the tool. */
+const report = async (step: string, status: string, reason: string, over: object = {}) => {
+  await pre('report_skill', { tool_input: { step, status }, ...over })
+  return call('report_skill', { step, status, reason })
+}
 const skill = (name: string, front: string) => {
   mkdirSync(join(skillsDir, name), { recursive: true })
   writeFileSync(join(skillsDir, name, 'SKILL.md'), `---\n${front}\n---\n\n# ${name}\n`)
@@ -46,6 +89,7 @@ const writeFlow = (steps: unknown[]) =>
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'canvas-flow-'))
   skillsDir = mkdtempSync(join(tmpdir(), 'canvas-skills-'))
+  transcripts = mkdtempSync(join(tmpdir(), 'canvas-transcripts-'))
   skill('emil-typography', 'name: emil-typography\ndescription: Type rules.')
   skill('emil-color', 'name: emil-color\ndescription: >\n  Color in oklch,\n  contrast by L.')
   skill('break-ui', "name: break-ui\ndescription: 'Worst-case data.'")
@@ -56,6 +100,7 @@ beforeAll(async () => {
     port,
     thumbnails: false,
     skillDirs: [skillsDir],
+    transcriptsDir: transcripts,
     templatesFile: join(dir, 'home', 'flow-templates.json'),
   })
   client = new Client({ name: 'test', version: '1.0.0' })
@@ -66,6 +111,7 @@ afterAll(async () => {
   await srv?.stop()
   rmSync(dir, { recursive: true, force: true })
   rmSync(skillsDir, { recursive: true, force: true })
+  rmSync(transcripts, { recursive: true, force: true })
 })
 beforeEach(async () => {
   writeFlow([
@@ -122,7 +168,7 @@ describe('a turn that follows the flow', () => {
   })
 
   it('denies building until the while-building steps are reported', async () => {
-    const out = await hook('pre', { tool_name: 'mcp__canvas__create_objects' })
+    const out = await pre('create_objects')
     const j = JSON.parse(out)
     expect(j.hookSpecificOutput.permissionDecision).toBe('deny')
     expect(j.hookSpecificOutput.permissionDecisionReason).toMatch(
@@ -131,35 +177,29 @@ describe('a turn that follows the flow', () => {
   })
 
   it('refuses "ran" for a skill that was never invoked, then accepts it once it was', async () => {
-    const no = await call('report_skill', { step: 's1', status: 'ran', reason: 'checked type' })
+    const no = await report('s1', 'ran', 'checked type')
     expect(no.isError).toBe(true)
     expect(no.body.message).toMatch(/wasn't invoked this turn/)
     expect(no.body.fix).toBeTruthy()
-    await hook('skill', { tool_name: 'Skill', tool_input: { skill: 'emil-typography' } })
-    const yes = await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
+    ranSkill('emil-typography')
+    const yes = await report('s1', 'ran', 'scale ok')
     expect(yes.isError).toBe(false)
     expect(yes.body.left).toEqual(['s2 emil-color', 's3 break-ui'])
   })
 
   it('a skipped step needs a reason; then building is allowed', async () => {
-    await hook('skill', { tool_input: { skill: 'emil-typography' } })
-    await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
-    expect(
-      (await call('report_skill', { step: 's2', status: 'skipped', reason: ' ' })).isError,
-    ).toBe(true)
-    await call('report_skill', {
-      step: 's2',
-      status: 'skipped',
-      reason: 'no colors in this change',
-    })
-    expect(await hook('pre')).toBe('')
+    ranSkill('emil-typography')
+    await report('s1', 'ran', 'scale ok')
+    expect((await report('s2', 'skipped', ' ')).isError).toBe(true)
+    await report('s2', 'skipped', 'no colors in this change')
+    expect(await pre('create_objects')).toBe('')
   })
 
   it('stop is free when nothing was built; held once something was, until every step is reported', async () => {
     expect(await hook('stop', { stop_hook_active: false })).toBe('')
-    await hook('skill', { tool_input: { skill: 'emil-typography' } })
-    await call('report_skill', { step: 's1', status: 'ran', reason: 'ok' })
-    await call('report_skill', { step: 's2', status: 'skipped', reason: 'no colors' })
+    ranSkill('emil-typography')
+    await report('s1', 'ran', 'ok')
+    await report('s2', 'skipped', 'no colors')
     const made = await call('create_objects', {
       round: { name: 'Cards' },
       objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
@@ -169,18 +209,18 @@ describe('a turn that follows the flow', () => {
     expect(held.decision).toBe('block')
     expect(held.reason).toMatch(/s3 break-ui/)
     expect(held.reason).not.toMatch(/s4/) // a child waits for its parent
-    await hook('skill', { tool_input: { skill: 'break-ui' } })
-    await call('report_skill', { step: 's3', status: 'ran', reason: 'fixed 2 overflows' })
+    ranSkill('break-ui')
+    await report('s3', 'ran', 'fixed 2 overflows')
     expect(JSON.parse(await hook('stop')).reason).toMatch(/s4 verify/)
-    await hook('skill', { tool_input: { skill: '/verify' } })
-    await call('report_skill', { step: 's4', status: 'ran', reason: 'checked in the app' })
+    ranSkill('/verify')
+    await report('s4', 'ran', 'checked in the app')
     expect(await hook('stop')).toBe('')
   })
 
   it('a skipped parent drops its children, and the stop hold gives up after a few tries', async () => {
-    await hook('skill', { tool_input: { skill: 'emil-typography' } })
-    await call('report_skill', { step: 's1', status: 'ran', reason: 'ok' })
-    await call('report_skill', { step: 's2', status: 'skipped', reason: 'no colors' })
+    ranSkill('emil-typography')
+    await report('s1', 'ran', 'ok')
+    await report('s2', 'skipped', 'no colors')
     await call('create_objects', {
       round: { name: 'Cards' },
       objects: [{ name: 'Card 2', files: { 'index.html': '<h1>Hi</h1>' } }],
@@ -188,30 +228,126 @@ describe('a turn that follows the flow', () => {
     const blocks = []
     for (let i = 0; i < 6; i++) blocks.push(await hook('stop'))
     expect(blocks.filter(Boolean)).toHaveLength(4)
-    await call('report_skill', { step: 's3', status: 'skipped', reason: 'nothing visual changed' })
-    const r = await call('report_skill', { step: 's3', status: 'skipped', reason: 'again' })
+    await report('s3', 'skipped', 'nothing visual changed')
+    const r = await report('s3', 'skipped', 'again')
     expect(r.body.left).toEqual([])
   })
 
   it('a user-only skill is reported as user_only, never as ran', async () => {
     writeFlow([{ id: 'p1', skill: 'emil-product-thinking', phase: 'after' }])
     expect((await call('get_workspace')).body.flow.problems[0]).toMatch(/can only be run by you/)
-    expect(
-      (await call('report_skill', { step: 'p1', status: 'user_only', reason: 'asked the user' }))
-        .isError,
-    ).toBe(false)
+    expect((await report('p1', 'user_only', 'asked the user')).isError).toBe(false)
     writeFlow([{ id: 'b1', skill: 'break-ui', phase: 'after' }])
-    expect(
-      (await call('report_skill', { step: 'b1', status: 'user_only', reason: 'x' })).isError,
-    ).toBe(true)
+    expect((await report('b1', 'user_only', 'x')).isError).toBe(true)
   })
 
   it('no flow file: nothing in get_workspace and the hooks stay out of the way', async () => {
     rmSync(join(dir, '.canvas', 'flow.json'))
     expect((await call('get_workspace')).body.flow).toBeUndefined()
-    expect(await hook('pre')).toBe('')
+    expect(await pre('create_objects')).toBe('')
     expect(await hook('stop')).toBe('')
   })
+})
+
+describe('what an agent cannot do around the flow', () => {
+  const buildSteps = async () => {
+    ranSkill('emil-typography')
+    await report('s1', 'ran', 'ok')
+    await report('s2', 'skipped', 'no colors')
+  }
+  const make = () =>
+    call('create_objects', {
+      round: { name: 'Cards' },
+      objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
+    })
+  const post = (path: string, body: unknown = {}) =>
+    fetch(`${base}${path}`, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.status)
+
+  it('the old routes that forged a skill, reset the turn or used up the stop gate are gone', async () => {
+    expect(await post('/api/flow/invoked', { skill: 'emil-typography' })).toBe(403)
+    expect(await post('/api/flow/turn')).toBe(403)
+    expect((await fetch(`${base}/api/flow/hold?phase=after`)).status).toBe(404)
+    expect((await report('s1', 'ran', 'trust me')).isError).toBe(true)
+  })
+
+  it('"ran" needs the skill in this turn of this transcript, under the projects folder', async () => {
+    ranSkill('emil-typography')
+    await hook('prompt') // a new turn: the skill above was the last one's
+    expect((await report('s1', 'ran', 'ok')).isError).toBe(true)
+    const fake = join(dir, `${SESSION}.jsonl`)
+    said(`prompt-${prompt}`, fake)
+    ranSkill('emil-typography', fake)
+    expect((await report('s1', 'ran', 'ok', { transcript_path: fake })).isError).toBe(true)
+    // Text that mentions the Skill tool is not a call to it.
+    log({ type: 'user', message: { content: '{"type":"tool_use","name":"Skill"}' } })
+    expect((await report('s1', 'ran', 'ok')).isError).toBe(true)
+    ranSkill('emil-typography')
+    expect((await report('s1', 'ran', 'ok')).isError).toBe(false)
+  })
+
+  it('a subagent needs its own skill runs', async () => {
+    ranSkill('emil-typography')
+    const agent = join(transcripts, 'repo', SESSION, 'subagents', 'agent-a1.jsonl')
+    said(`prompt-${prompt}`, agent)
+    expect((await report('s1', 'ran', 'ok', { agent_id: 'a1' })).isError).toBe(true)
+    ranSkill('emil-typography', agent)
+    expect((await report('s1', 'ran', 'ok', { agent_id: 'a1' })).isError).toBe(false)
+  })
+
+  it("a second session neither clears the first one's turn nor borrows its reports", async () => {
+    await buildSteps()
+    expect(await pre('create_objects')).toBe('')
+    await make()
+    const other = { session_id: 'session-b', prompt_id: 'other' }
+    await hook('stop', other)
+    expect(await pre('create_objects', other)).toMatch(/s1 emil-typography/)
+    expect(await hook('stop', other)).toBe('')
+    expect(JSON.parse(await hook('stop')).reason).toMatch(/s3 break-ui/)
+  })
+
+  it('a build is refused when the canvas cannot be asked; the other hooks let Claude go', async () => {
+    const off = { CANVAS_PORT: '1' }
+    expect(await pre('create_objects', {}, off)).toMatch(/deny.*can't be checked/)
+    expect(await hook('stop', {}, off)).toBe('')
+    expect(await hook('guard', { tool_name: 'Bash', tool_input: { command: 'ls' } }, off)).toBe('')
+  })
+
+  it('canvas files and the server are reached through the canvas tools only', async () => {
+    const repo = 'C:\\work\\canvas-studio'
+    const url = `http://127.0.0.1:${port}`
+    const file = (file_path: string) => ({ tool_name: 'Write', tool_input: { file_path } })
+    const sh = (command: string) => ({ tool_name: 'Bash', tool_input: { command } })
+    const denied = [
+      file(`${repo}\\workspace\\objects\\object-001\\styles.css`),
+      file(`${repo}\\workspace\\.canvas\\flow.json`),
+      file('/home/me/My Work/workspace/workspace.json'),
+      sh(`curl -s -X POST ${url}/mcp -d '{}'`),
+      sh(`node -e "fetch('${url}/api/flow/hook',{method:'POST'})"`),
+      sh('echo "{}" > workspace/.canvas/flow.json'),
+      sh('cat a.css >> "C:/work/canvas-studio/workspace/objects/object-001/styles.css"'),
+      sh("sed -i 's/a/b/' workspace/objects/object-001/styles.css"),
+      sh('cd x && rm -rf workspace/objects/object-001'),
+      sh('cp /tmp/a.css workspace/objects/object-001/styles.css'),
+      sh(`python -c "open('workspace/objects/object-001/index.html','w').write('x')"`),
+      { ...sh('Set-Content workspace\\.canvas\\flow.json "{}"'), tool_name: 'PowerShell' },
+    ]
+    const allowed = [
+      file(`${repo}\\apps\\server\\src\\objects\\lint.ts`),
+      file(`${repo}\\apps\\canvas\\src\\canvas\\workspace.ts`),
+      sh(`curl -s ${url}/api/health`),
+      sh('curl -s http://127.0.0.1:1/mcp'),
+      sh('cat workspace/.canvas/flow.json | head -5 2>/dev/null > /tmp/out.txt'),
+      sh('cp workspace/objects/object-001/styles.css /tmp/a.css'),
+      sh('grep -rn "objects" apps/server/src; rm -rf /tmp/canvas-test/.canvas-old'),
+      sh('rm -rf node_modules && git commit -m "Lock /mcp and workspace/.canvas"'),
+      sh("sed -i 's/a/b/' apps/server/src/objects/lint.ts"),
+    ]
+    const run = (list: object[]) => Promise.all(list.map((i) => hook('guard', i)))
+    expect((await run(denied)).map((o, i) => (o.includes('deny') ? '' : denied[i]))).toEqual(
+      denied.map(() => ''),
+    )
+    expect(await run(allowed)).toEqual(allowed.map(() => ''))
+  }, 30_000)
 })
 
 describe('prompt steps', () => {
@@ -260,20 +396,18 @@ describe('prompt steps', () => {
     expect(ws.body.flow.steps[0]).toBe(
       'p1 [while building] prompt — follow it, nothing to report: Use our tokens only.\nNo new colours.',
     )
-    const r = await call('report_skill', { step: 'p1', status: 'skipped', reason: 'n/a' })
+    const r = await report('p1', 'skipped', 'n/a')
     expect(r.isError).toBe(true)
     expect(r.body.message).toMatch(/is a prompt/)
-    const held = (await fetch(`${base}/api/flow/hold?phase=build`).then((x) => x.json())) as {
-      reason: string
-    }
-    expect(held.reason).toMatch(/s1 emil-typography/)
-    expect(held.reason).not.toMatch(/p1/)
+    const held = await pre('create_objects')
+    expect(held).toMatch(/s1 emil-typography/)
+    expect(held).not.toMatch(/p1/)
   })
 
   it('save without a skill field, flag an empty one and a set too long to see', async () => {
     const saved = await fetch(`${base}/api/flow`, {
       method: 'PUT',
-      headers: { 'content-type': 'application/json', origin: base },
+      headers: { 'content-type': 'application/json', cookie: cookie(), origin: base },
       body: JSON.stringify({
         steps: [
           { id: 'p1', kind: 'prompt', phase: 'build', text: '' },
@@ -298,7 +432,7 @@ describe('the flow in the app', () => {
   const put = (body: unknown) =>
     api('/api/flow', {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: cookie() },
       body: JSON.stringify(body),
     })
 
@@ -330,15 +464,15 @@ describe('the flow in the app', () => {
   })
 
   it('remembers what the last build reported, live until the next prompt', async () => {
-    await hook('skill', { tool_input: { skill: 'emil-typography' } })
-    await call('report_skill', { step: 's1', status: 'ran', reason: 'scale ok' })
-    await call('report_skill', { step: 's2', status: 'skipped', reason: 'no colors' })
+    ranSkill('emil-typography')
+    await report('s1', 'ran', 'scale ok')
+    await report('s2', 'skipped', 'no colors')
     await call('create_objects', {
       round: { name: 'Run record' },
       objects: [{ name: 'Card', files: { 'index.html': '<h1>Hi</h1>' } }],
     })
-    await hook('skill', { tool_input: { skill: 'break-ui' } })
-    await call('report_skill', { step: 's3', status: 'ran', reason: 'fixed 2 overflows' })
+    ranSkill('break-ui')
+    await report('s3', 'ran', 'fixed 2 overflows')
     const run = (await api('/api/flow')).body.run
     expect(run.live).toBe(true)
     expect(run.reports).toEqual({
@@ -367,7 +501,7 @@ describe('flow templates', () => {
   const req = (method: string, path: string, body?: unknown) =>
     fetch(`${base}/api/flow/templates${path}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', cookie: cookie() },
       ...(body ? { body: JSON.stringify(body) } : {}),
     }).then(async (r) => ({
       status: r.status,

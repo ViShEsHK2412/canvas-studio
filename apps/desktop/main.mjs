@@ -29,7 +29,6 @@ const workspaceDir = resolve(
     (packaged ? join(app.getPath('documents'), 'Canvas Studio') : join(repo, 'workspace')),
 )
 const port = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
-const origin = `http://127.0.0.1:${port}`
 const log = (m) => console.error(`[desktop] ${m}`)
 
 // A covered window must keep painting, or captures stall (Phase 6 must-handle 3).
@@ -146,7 +145,7 @@ function startServer() {
       server?.on('message', (m) => {
         if (m?.t === 'ready' && !ready) {
           ready = true
-          fn()
+          fn(m.url)
         }
       }),
   }
@@ -359,7 +358,8 @@ async function shootIn(r, slot) {
 }
 
 // --- window ------------------------------------------------------------------------------------
-function openWindow() {
+/** @param {string} url the server's launch address: it signs this window in, once */
+function openWindow(url) {
   win = new BrowserWindow({
     width: 1600,
     height: 1000,
@@ -392,7 +392,7 @@ function openWindow() {
     win = null
     void quit()
   })
-  void win.loadURL(`${origin}/`)
+  void win.loadURL(url)
 }
 
 function start() {

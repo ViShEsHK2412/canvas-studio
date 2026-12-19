@@ -24,7 +24,7 @@ let shootMs = 0
 const api = async (path: string, method = 'GET', body?: unknown): Promise<any> => {
   const r = await fetch(`${base}${path}`, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', cookie: srv.appCookie() },
     ...(body ? { body: JSON.stringify(body) } : {}),
   })
   return { status: r.status, ...((await r.json()) as object) }

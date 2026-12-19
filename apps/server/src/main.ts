@@ -55,13 +55,13 @@ try {
   if (shell) {
     server.setWindow(shell.window)
     shell.onStop(() => void shutdown())
-    shell.ready(server.appOrigin)
+    shell.ready(server.launchUrl())
   }
 
   if (values.open && !shell) {
     // Closing the app window stops the server (one app, one lifetime).
     const w = await openAppWindow({
-      url: `${server.appOrigin}/`,
+      url: server.launchUrl(),
       profileDir: resolve(workspaceDir, '.canvas/chrome-profile'),
       onExit: () => {
         log('app window closed')
@@ -70,7 +70,7 @@ try {
       log,
     }).catch((e) => {
       log(
-        `could not open the app window: ${(e as Error).message}. Open ${server.appOrigin} yourself.`,
+        `could not open the app window: ${(e as Error).message}. Open ${server.launchUrl()} yourself within a minute.`,
       )
       return null
     })

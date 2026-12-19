@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { stubTag } from '@canvas/runtime'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { Activity } from './activity.ts'
+import { AppKey } from './app-key.ts'
 import {
   type CaptureRole,
   type Comment,
@@ -29,6 +30,7 @@ import { classifyHost, isAppOrigin } from './security.ts'
 import { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
 import { Taste } from './taste.ts'
+import { skillsInvoked, transcriptFile } from './transcript.ts'
 import { watchObjects } from './watcher.ts'
 
 export interface ServerOptions {
@@ -49,6 +51,8 @@ export interface ServerOptions {
   skillDirs?: string[]
   /** The user's skill-flow templates, shared by every workspace. */
   templatesFile?: string
+  /** Claude Code's transcripts: the proof that a skill really ran. */
+  transcriptsDir?: string
 }
 
 /** What the app tells the server about the user's view, for get_workspace (planning/04). */
@@ -77,6 +81,8 @@ const CAPTURE_EDGE = 1456
 const MAX_GROUP_CROPS = 4
 /** Send waits this long for comment pictures still rendering. */
 const SEND_WAIT_MS = 5000
+/** Tools that wait for the flow's "while building" steps. Deleting and arranging design nothing. */
+const BUILD_TOOLS = new Set(['create_objects', 'update_objects', 'set_style'])
 
 export async function startServer({
   workspaceDir,
@@ -92,6 +98,7 @@ export async function startServer({
     resolve(import.meta.dirname, '../../../.claude/skills'),
   ],
   templatesFile = join(homedir(), '.canvas-studio', 'flow-templates.json'),
+  transcriptsDir = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects'),
 }: ServerOptions) {
   const store = new Store(workspaceDir)
   const flow = new Flow(workspaceDir, skillDirs)
@@ -101,6 +108,7 @@ export async function startServer({
   const thumbsDir = join(store.canvasDir, 'thumbs')
   const appOrigin = `http://127.0.0.1:${port}`
   const appOrigins = new Set([appOrigin])
+  const appKey = new AppKey(port)
   // The packaged desktop app ships these two files beside its server bundle (desktop-build.mjs).
   const runtimeFile = (f: string) =>
     process.env.CANVAS_RUNTIME_DIR
@@ -350,6 +358,51 @@ export async function startServer({
     }
   }
 
+  // --- skill-flow hooks (scripts/flow-hook.mjs) ------------------------------------------------
+  /** Claude Code's hook input, as sent by the hook. Nothing here is taken as proof of a skill. */
+  // biome-ignore lint/suspicious/noExplicitAny: checked field by field
+  const flowHook = async (b: any) => {
+    const str = (v: unknown) => (typeof v === 'string' && v.length <= 200 ? v : '')
+    const session = str(b.session_id)
+    const prompt = str(b.prompt_id)
+    const event = str(b.hook_event_name)
+    if (!session || !event)
+      throw new StoreError('invalid', "Expected Claude Code's hook input (session_id, event)")
+    const withPrompts = () => {
+      const prompts = flow.prompts()
+      return prompts ? { prompts } : {}
+    }
+    // After compaction or /clear: the prompts again, nothing reset.
+    if (event === 'SessionStart') return withPrompts()
+    const turn = `${session}:${prompt}`
+    flow.use(turn)
+    if (event === 'UserPromptSubmit') return withPrompts()
+    if (event === 'Stop') {
+      const reason = flow.hold('after')
+      return reason ? { reason } : {}
+    }
+    if (event !== 'PreToolUse') return {}
+    const tool = str(b.tool_name).replace(/^mcp__canvas__/, '')
+    if (BUILD_TOOLS.has(tool)) {
+      const reason = flow.hold('build')
+      return reason ? { reason } : {}
+    }
+    const skill =
+      tool === 'report_skill' && flow.needsProof(b.tool_input?.step, b.tool_input?.status)
+    const file =
+      skill && transcriptFile(transcriptsDir, session, b.transcript_path, str(b.agent_id))
+    // Claude Code writes the transcript a moment behind, so look a few times before giving up.
+    for (let i = 0; file && i < 8; i++) {
+      if (i) await new Promise((ok) => setTimeout(ok, 200))
+      const ran = await skillsInvoked(file, prompt)
+      // Another session's hook may have come in while this one read.
+      flow.use(turn)
+      for (const s of ran) flow.invoked(s)
+      if (!flow.needsProof(b.tool_input.step, b.tool_input.status)) break
+    }
+    return {}
+  }
+
   // --- routes --------------------------------------------------------------------------------
   async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const parts = url.pathname.split('/').filter(Boolean) // ['api', …]
@@ -425,8 +478,6 @@ export async function startServer({
           const b = comments.undelivered()
           if (!b.length) return false
           comments.markDelivered(b)
-          // A woken Claude starts a new turn: the skill flow is checked afresh.
-          flow.newTurn()
           json(res, 200, { text: wakeText(b) })
           return true
         }
@@ -456,8 +507,6 @@ export async function startServer({
     }
     if (parts[1] === 'skills' && m === 'GET') return json(res, 200, { skills: flow.skills() })
     if (parts[1] === 'flow') {
-      // scripts/flow-hook.mjs (planning 14): turn = a prompt was typed; invoked = the Skill tool ran;
-      // hold = should the hook stop Claude (build: before a build tool; after: before it stops).
       if (!parts[2] && m === 'GET') return json(res, 200, { ...flow.load(), run: flow.run() })
       if (!parts[2] && m === 'PUT') {
         try {
@@ -477,27 +526,8 @@ export async function startServer({
           return json(res, 400, { error: 'bad_template', message: (e as Error).message })
         }
       }
-      // A new turn also returns the prompt steps, which the hook hands Claude with the user's prompt.
-      if (parts[2] === 'turn' && m === 'POST') {
-        flow.newTurn()
-        const prompts = flow.prompts()
-        return json(res, 200, { ok: true, ...(prompts ? { prompts } : {}) })
-      }
-      // After compaction or /clear (SessionStart hook): the prompts again, nothing reset.
-      if (parts[2] === 'prompts' && m === 'GET') {
-        const prompts = flow.prompts()
-        return json(res, 200, prompts ? { prompts } : {})
-      }
-      if (parts[2] === 'invoked' && m === 'POST') {
-        const b = await readBody(req)
-        if (typeof b.skill === 'string' && b.skill) flow.invoked(b.skill)
-        return json(res, 200, { ok: true })
-      }
-      if (parts[2] === 'hold' && m === 'GET') {
-        const phase = url.searchParams.get('phase') === 'build' ? 'build' : 'after'
-        const reason = flow.hold(phase)
-        return json(res, 200, reason ? { reason } : {})
-      }
+      if (parts[2] === 'hook' && m === 'POST')
+        return json(res, 200, await flowHook(await readBody(req)))
     }
     if (parts[1] === 'camera' && m === 'POST') {
       store.setCamera(await readBody(req))
@@ -752,7 +782,25 @@ export async function startServer({
     if (url.pathname.startsWith('/api/')) {
       if (!isAppOrigin(req.headers.origin, appOrigins))
         return json(res, 403, { error: 'forbidden_origin' })
+      // Writes are the app's alone. The hook's route only reads the flow and the transcript.
+      const reads = req.method === 'GET' || req.method === 'HEAD'
+      if (!reads && url.pathname !== '/api/flow/hook' && !appKey.matches(req.headers.cookie))
+        return json(res, 403, {
+          error: 'app_only',
+          message:
+            'Only the Canvas Studio window can change things here. Agents use the canvas MCP tools.',
+        })
       return void api(req, res, url).catch((e) => fail(res, e))
+    }
+    const launch = url.pathname === '/' ? url.searchParams.get('launch') : null
+    if (launch !== null) {
+      const cookie = appKey.redeem(launch)
+      res.writeHead(302, {
+        location: '/',
+        'cache-control': 'no-store',
+        ...(cookie ? { 'set-cookie': cookie } : {}),
+      })
+      return void res.end()
     }
     for (const [prefix, dir] of Object.entries(staticDirs)) {
       if (url.pathname.startsWith(prefix)) return void serveStatic(prefix, dir, req, res)
@@ -803,6 +851,10 @@ export async function startServer({
     session,
     errors,
     appOrigin,
+    /** The address that opens the app with its key: one window, once, within a minute. */
+    launchUrl: () => `${appOrigin}${appKey.launchPath()}`,
+    /** The Cookie header the app window sends, for tests. */
+    appCookie: () => `${appKey.cookie}=${appKey.value}`,
     setWindow(w: AppWindow | null) {
       appWindow = w
     },

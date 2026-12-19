@@ -55,7 +55,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__canvas__(create_objects|update_objects?|set_style)",
+        "matcher": "^mcp__canvas__",
         "hooks": [
           {
             "type": "command",
@@ -64,21 +64,20 @@
               "${CLAUDE_PROJECT_DIR}/scripts/flow-hook.mjs",
               "pre"
             ],
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
-      }
-    ],
-    "PostToolUse": [
+      },
       {
-        "matcher": "^Skill$",
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell)$",
         "hooks": [
           {
             "type": "command",
             "command": "node",
             "args": [
               "${CLAUDE_PROJECT_DIR}/scripts/flow-hook.mjs",
-              "skill"
+              "guard"
             ],
             "timeout": 10
           }
