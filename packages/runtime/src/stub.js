@@ -74,11 +74,45 @@
   // Callbacks that fired while paused, keyed by function so a ticking interval is held once.
   const held = new Map()
   const raf = window.requestAnimationFrame.bind(window)
-  window.requestAnimationFrame = (cb) =>
-    raf((t) => {
-      if (paused) held.set(cb, [])
-      else cb(t)
-    })
+  // Object pages share one renderer, and it runs every page's animation callbacks whenever any of
+  // them draws: with 3 pages, about 3 times per screen frame with the same time (planning 21).
+  // So the page's callbacks wait here and run once for each new frame time.
+  const frames = new Map()
+  let frameId = 0
+  let asked = false
+  let lastFrame = -1
+  const ask = () => {
+    if (asked || paused || !frames.size) return
+    asked = true
+    raf(onFrame)
+  }
+  const onFrame = (t) => {
+    asked = false
+    if (!paused && t !== lastFrame) {
+      lastFrame = t
+      // Only what was waiting when the frame began; one callback may cancel a later one.
+      for (const id of [...frames.keys()]) {
+        const cb = frames.get(id)
+        if (!frames.delete(id)) continue
+        try {
+          cb(t)
+        } catch (e) {
+          reportError(e)
+        }
+      }
+    }
+    ask()
+  }
+  window.requestAnimationFrame = (cb) => {
+    // Let the browser throw its own error for a bad argument.
+    if (typeof cb !== 'function') return raf(cb)
+    frames.set(++frameId, cb)
+    ask()
+    return frameId
+  }
+  window.cancelAnimationFrame = (id) => {
+    frames.delete(Number(id))
+  }
   const wrapTimer =
     (orig) =>
     (fn, ms, ...rest) => {
@@ -113,11 +147,12 @@
     for (const m of pausedMedia) m.play().catch(() => {})
     pausedAnims = []
     pausedMedia = []
-    // Run each held callback once, on the next frame (a rAF callback gets the frame time).
+    ask()
+    // Run each held timer once, on the next frame.
     const run = [...held]
     held.clear()
-    raf((t) => {
-      for (const [cb, args] of run) cb(...(args.length ? args : [t]))
+    raf(() => {
+      for (const [cb, args] of run) cb(...args)
     })
     send({ type: 'resumed' })
   }
@@ -190,7 +225,7 @@
     (e) => {
       pointerAt = { x: e.clientX, y: e.clientY, shift: e.shiftKey }
       if (pointerFrame) return
-      pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = raf(() => {
         pointerFrame = 0
         if (pointerAt) send({ type: 'pointer', ...pointerAt })
       })

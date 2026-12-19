@@ -1,0 +1,95 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import vm from 'node:vm'
+import { expect, test } from 'vitest'
+
+type Cb = (t: number) => void
+
+/** The stub in a bare window whose animation frames are fired by hand. */
+function page() {
+  let native: Cb[] = []
+  const errors: unknown[] = []
+  const win: Record<string, unknown> = {
+    requestAnimationFrame: (cb: Cb) => native.push(cb),
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    addEventListener: () => {},
+    reportError: (e: unknown) => errors.push(e),
+    document: { getAnimations: () => [], querySelectorAll: () => [] },
+    console: { log() {}, info() {}, warn() {}, error() {} },
+  }
+  win.window = win
+  vm.runInNewContext(
+    readFileSync(join(import.meta.dirname, '../../../packages/runtime/src/stub.js'), 'utf8'),
+    win,
+  )
+  return {
+    raf: win.requestAnimationFrame as (cb: Cb) => number,
+    cancel: win.cancelAnimationFrame as (id: number) => void,
+    stub: win.__canvasStub as { pause(): void; resume(): void },
+    errors,
+    /** What the browser does: run everything asked for so far with this frame time. */
+    fire(t: number) {
+      const now = native
+      native = []
+      for (const cb of now) cb(t)
+    },
+  }
+}
+
+test('a loop runs once for each frame time, however often the browser calls back', () => {
+  const p = page()
+  const seen: number[] = []
+  const loop: Cb = (t) => {
+    seen.push(t)
+    p.raf(loop)
+  }
+  p.raf(loop)
+  for (const t of [1, 1, 1, 2, 2, 3]) p.fire(t)
+  expect(seen).toEqual([1, 2, 3])
+})
+
+test('callbacks keep their order, and one can cancel a later one', () => {
+  const p = page()
+  const seen: string[] = []
+  p.raf(() => {
+    seen.push('a')
+    p.cancel(b)
+  })
+  const b = p.raf(() => seen.push('b'))
+  p.raf(() => seen.push('c'))
+  p.fire(1)
+  expect(seen).toEqual(['a', 'c'])
+})
+
+test('an error in one callback is reported and the others still run', () => {
+  const p = page()
+  const seen: string[] = []
+  p.raf(() => {
+    throw new Error('broken')
+  })
+  p.raf(() => seen.push('after'))
+  p.fire(1)
+  expect(seen).toEqual(['after'])
+  expect(p.errors.map(String)).toEqual(['Error: broken'])
+})
+
+test('nothing runs while paused, and the loop goes on after resume', () => {
+  const p = page()
+  const seen: number[] = []
+  const loop: Cb = (t) => {
+    seen.push(t)
+    p.raf(loop)
+  }
+  p.raf(loop)
+  p.fire(1)
+  p.stub.pause()
+  p.fire(2)
+  p.fire(3)
+  expect(seen).toEqual([1])
+  p.stub.resume()
+  p.fire(4)
+  p.fire(5)
+  expect(seen).toEqual([1, 4, 5])
+})
