@@ -301,10 +301,25 @@
     right: 0;
     bottom: calc(100% + var(--space-8));
     z-index: var(--z-menu);
+    /* Same inset as the Segmented control (controls.module.css): --b lands on whole device pixels at
+       each Windows scale, so the 28px buttons sit evenly in the track: 2 + 35 + 2 at 125%,
+       3 + 49 + 3 at 175%. A flat 2px is 2.5 device px at 125% and rounds unevenly. */
+    --b: 2px;
     display: flex;
-    padding: 2px;
+    gap: var(--b);
+    padding: var(--b);
     background: var(--surface-raised);
     box-shadow: var(--shadow-popover);
+  }
+  @media (resolution: 1.25dppx) {
+    .toolbar {
+      --b: 1.6px;
+    }
+  }
+  @media (resolution: 1.75dppx) {
+    .toolbar {
+      --b: calc(3px / 1.75);
+    }
   }
   /* Bridges the gap to the card so the pointer keeps the hover on its way up. */
   .toolbar::after {
