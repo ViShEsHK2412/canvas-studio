@@ -70,6 +70,8 @@ export function SkillFlow({
 
   const asks = data.state === 'ready' ? data.flow.asks.length : 0
   const count = data.state === 'ready' ? data.flow.steps.length : null
+  const run = data.state === 'ready' ? data.flow.run : null
+  const unfinished = !open && !run?.live && !!run?.incomplete
   const close = () => {
     setOpen(false)
     button.current?.focus()
@@ -94,6 +96,8 @@ export function SkillFlow({
         Skill flow
         {asks ? (
           <span className={`num ${s.waiting}`}>{asks} to answer</span>
+        ) : unfinished ? (
+          <span className={s.waiting}>Not finished</span>
         ) : (
           count !== null && <span className={`num ${s.count}`}>{count}</span>
         )}
@@ -110,6 +114,15 @@ export function SkillFlow({
                 .then((flow) => setData((d) => (d.state === 'ready' ? { ...d, flow } : d)))
                 .catch((e: Error) => {
                   notify('error', `Couldn't answer the skip: ${e.message}`)
+                  load()
+                })
+            }
+            onHold={(rule) =>
+              api
+                .holdRule(rule)
+                .then((flow) => setData((d) => (d.state === 'ready' ? { ...d, flow } : d)))
+                .catch((e: Error) => {
+                  notify('error', `Couldn't change the rule: ${e.message}`)
                   load()
                 })
             }

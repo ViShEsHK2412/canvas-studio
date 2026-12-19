@@ -114,7 +114,8 @@ describe('what an edit to app code designs', () => {
   })
 })
 
-describe('around the flow, for real', () => {
+// Each test starts about ten real node and git processes, which a full parallel run slows down.
+describe('around the flow, for real', { timeout: 30_000 }, () => {
   const port = 4900 + Math.floor(Math.random() * 60)
   const hookScript = resolve(import.meta.dirname, '../../../scripts/flow-hook.mjs')
   let root: string

@@ -137,7 +137,15 @@ const ready = (
   skills = SKILLS,
 ): FlowData => ({
   state: 'ready',
-  flow: { steps, run, problems, asks: [], runsOn: {} },
+  flow: {
+    steps,
+    run,
+    problems,
+    asks: [],
+    runsOn: {},
+    softened: [],
+    score: { turns: run ? 24 : 0, clean: 21 },
+  },
   skills,
 })
 const FIXTURES: Record<string, () => FlowData> = {
@@ -184,6 +192,41 @@ const FIXTURES: Record<string, () => FlowData> = {
     ]
     return d
   },
+  'not-finished': () => {
+    const d = ready(REAL, {
+      ...RUN,
+      reports: pick('s1', 's2', 's3'),
+      incomplete: [
+        's4 break-ui',
+        's5 emil-ui-review',
+        W
+          ? 'f1 object-1284 .checkout-summary > .line-item[data-kind="subscription"] .price: 3.1:1, needs 4.5:1. Darken it.'
+          : 'f1 object-12 .price: 3.1:1, needs 4.5:1. Darken it.',
+      ],
+      tampered: ['the flow hooks were turned off during the turn'],
+    })
+    if (d.state === 'ready')
+      d.flow.score = { turns: W ? 1284 : 24, clean: 21, edited: ['2026-12-12.jsonl:4'] }
+    return d
+  },
+  'rules-softened': () => {
+    const d = ready(REAL, RUN)
+    if (d.state === 'ready')
+      d.flow.softened = [
+        {
+          rule: 'contrast',
+          reasons: W
+            ? [
+                'The disabled price has to look disabled, and the enabled one right beside it carries the same number in full contrast',
+                'Decorative',
+                'https://github.com/ViShEsHK2412/canvas-studio/blob/main/DESIGN.md#content-disabled-is-exempt',
+              ]
+            : ['A disabled price', 'A watermark behind the chart'],
+        },
+        { rule: 'no-raw-colors', reasons: ['The swatches are the data'] },
+      ]
+    return d
+  },
   'parent-skipped': () =>
     ready(REAL, {
       ...RUN,
@@ -211,6 +254,8 @@ const FIXTURES: Record<string, () => FlowData> = {
         run: null,
         asks: [],
         runsOn: {},
+        softened: [],
+        score: { turns: 0, clean: 0 },
         problems: [".canvas/flow.json can't be read: Unexpected token } in JSON at position 412"],
         broken: 'Unexpected token } in JSON at position 412',
       },
@@ -253,7 +298,14 @@ const TEMPLATES: FlowTemplate[] = [
 
 const GROUPS: Record<string, string[]> = {
   Data: ['loading', 'load-failed', 'no-flow', 'one-step', 'never-built', 'last-build', 'long'],
-  'Last build': ['building-now', 'skip-asked', 'parent-skipped', 'added-after-build'],
+  'Last build': [
+    'building-now',
+    'skip-asked',
+    'not-finished',
+    'rules-softened',
+    'parent-skipped',
+    'added-after-build',
+  ],
   Problems: ['unknown-skill', 'user-only-step', 'file-unreadable'],
   Editing: ['step-selected', 'picker-open', 'picker-no-skills'],
   Templates: ['templates', 'templates-none', 'templates-ask', 'templates-empty-flow'],
@@ -290,10 +342,12 @@ function Workbench() {
           setData((d) => (d.state === 'ready' ? { ...d, flow: { ...d.flow, steps } } : d))
         }
         loadRules={async (step) => {
-          if (step === 's1') return { file: '', rules: [] }
+          const week = { ran: W ? 1284 : 9, skipped: 2, fixed: 4, waived: 1, made: 12, kept: 7 }
+          if (step === 's1') return { file: '', rules: [], week }
           if (step === 's2') throw new Error('Failed to fetch')
           return {
             file: '',
+            week,
             rules: Array.from({ length: 22 }, (_, i) => ({
               id: `r${i}`,
               kind: 'never' as const,
@@ -314,6 +368,16 @@ function Workbench() {
               : d,
           )
         }}
+        onHold={(rule) =>
+          setData((d) =>
+            d.state === 'ready'
+              ? {
+                  ...d,
+                  flow: { ...d.flow, softened: d.flow.softened?.filter((x) => x.rule !== rule) },
+                }
+              : d,
+          )
+        }
         onRemoved={(m) => setToast(m)}
         templates={templates}
         onSaveTemplate={async (name, steps) => {

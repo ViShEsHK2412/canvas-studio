@@ -16,6 +16,8 @@ export interface StepRecord {
   late?: boolean
   /** The user allowed the skip, or the skill isn't on disk and can't run. */
   allowed?: boolean
+  /** Reported as ran, but the independent check found one of its rules broken. */
+  broken?: boolean
 }
 export interface TurnRecord {
   at: string
@@ -36,6 +38,8 @@ export interface TurnRecord {
   tampered: string[]
   incomplete: boolean
   interrupted?: boolean
+  /** The independent check, when the user has it on. */
+  verifier?: 'ok' | 'broken' | 'missing'
 }
 type Line = TurnRecord & { prev: string; hash: string }
 
@@ -101,6 +105,9 @@ export function faults(r: TurnRecord): string[] {
     if (s.status === 'skipped' && !s.allowed)
       out.push(`${s.id} ${s.skill} was skipped without the user`)
   }
+  for (const s of r.steps)
+    if (s.broken) out.push(`${s.id} ${s.skill} says ran, but the second agent found it broken`)
+  if (r.verifier === 'missing' && !r.interrupted) out.push('the second agent never checked it')
   if (r.open.length) out.push(`${r.open.length} findings neither fixed nor waived`)
   if (r.scripted.length) out.push(`changed around the flow: ${r.scripted.join(', ')}`)
   out.push(...r.tampered)
@@ -114,6 +121,7 @@ export function score(all: TurnRecord[]) {
   const met = steps.filter(
     (s) =>
       !s.late &&
+      !s.broken &&
       (s.status === 'user_only' ||
         (s.status === 'ran' && s.invoked) ||
         (s.status === 'skipped' && s.allowed)),

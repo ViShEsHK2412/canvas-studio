@@ -12,9 +12,12 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { checkFlow, listSkills, parseFrontmatter } from './flow.ts'
 import { startServer } from './server.ts'
+
+// Every hook call starts a real node process, which a full parallel run slows down.
+vi.setConfig({ testTimeout: 30_000 })
 
 let srv: Awaited<ReturnType<typeof startServer>>
 let dir: string

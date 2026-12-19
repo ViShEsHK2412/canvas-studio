@@ -133,6 +133,10 @@ export interface FlowFile {
   broken?: string
   /** Which app files the flow holds for; absent = CODE_PATHS, empty = none. */
   codePaths?: string[]
+  /** Rules that keep holding a turn however often they were waived. */
+  strictRules?: string[]
+  /** A second agent checks each build against the rules of the steps that ran. */
+  verify?: boolean
 }
 
 export function checkFlow(steps: readonly FlowStep[], skills: readonly SkillInfo[]): string[] {
@@ -258,6 +262,23 @@ export interface Found {
 /** Findings named at once, and how often they alone may hold a turn. */
 const MAX_FOUND = 5
 const MAX_FOUND_BLOCKS = 2
+/** A rule waived on this many objects the user kept only warns from then on (planning 20 C5). */
+const SOFT_AFTER = 3
+/** Independent checks per turn: one, and one more after its findings were fixed. */
+const MAX_VERDICTS = 2
+const VERIFY = 'verify'
+const WEEK_MS = 7 * 24 * 60 * 60_000
+
+/** What a step did over the last week, read from the log. */
+export interface StepWeek {
+  ran: number
+  skipped: number
+  /** Findings of its rules that were there after one build and gone after a later one. */
+  fixed: number
+  waived: number
+  made: number
+  kept: number
+}
 
 interface Turn {
   key: string
@@ -302,6 +323,10 @@ interface Turn {
   /** The app code when the turn began, as the hook read it; given back to it at the end. */
   start?: unknown
   tampered: Set<string>
+  /** The independent check: its last answer, and the build it looked at. */
+  verdict?: { builds: number; broken: string[]; told: boolean }
+  verdicts: number
+  verifyAsks: number
   /** What the turn before this one left open. */
   carried: string[]
   /** Claude ended it, or the user stopped it. */
@@ -339,6 +364,8 @@ const freshTurn = (key: string, hooked: boolean): Turn => ({
   code: new Set(),
   scripted: new Set(),
   tampered: new Set(),
+  verdicts: 0,
+  verifyAsks: 0,
   carried: [],
   ended: false,
   interrupted: false,
@@ -375,6 +402,8 @@ export class Flow {
   private past: ReturnType<TurnLog['read']> | null = null
   /** Called whenever what the app shows changes: the file was saved, a build started, a step was reported. */
   onChange: () => void = () => {}
+  /** Whether an object is still on the canvas: the user kept it. */
+  exists: (object: string) => boolean = () => true
 
   constructor(workspaceDir: string, skillDirs: readonly string[]) {
     this.skillDirs = skillDirs
@@ -440,8 +469,17 @@ export class Flow {
     const steps = parseSteps(raw)
     if (new Set(steps.map((s) => s.id)).size !== steps.length)
       throw new Error('Two steps share an id')
+    const given = raw as { verify?: unknown; strictRules?: unknown }
     const { codePaths } = now
-    const file = { version: 1, ...(codePaths ? { codePaths } : {}), steps: forFile(steps) }
+    const strictRules = Array.isArray(given.strictRules) ? given.strictRules : now.strictRules
+    const verify = typeof given.verify === 'boolean' ? given.verify : now.verify
+    const file = {
+      version: 1,
+      ...(codePaths ? { codePaths } : {}),
+      ...(strictRules?.length ? { strictRules } : {}),
+      ...(verify ? { verify } : {}),
+      steps: forFile(steps),
+    }
     this.write(`${JSON.stringify(file, null, 2)}\n`)
     this.notice = null
     this.onChange()
@@ -467,16 +505,41 @@ export class Flow {
     const runsOn = Object.fromEntries(
       flow.steps.filter((s) => !isPrompt(s)).map((s) => [s.id, stepKinds(s)]),
     )
-    this.past ??= this.log.read()
-    const { turns, broken } = this.past
+    const { turns, broken } = this.history()
     return {
       ...flow,
       problems: [...(this.notice ? [this.notice] : []), ...flow.problems],
       run: this.run(),
       asks: this.asks(),
       runsOn,
+      softened: [...this.softened()].map(([rule, reasons]) => ({ rule, reasons })),
       score: { ...score(turns), ...(broken.length ? { edited: broken } : {}) },
     }
+  }
+  private history() {
+    this.past ??= this.log.read()
+    return this.past
+  }
+
+  /** Rules the user keeps living with: waived on objects still on the canvas, with the reasons. */
+  private softened(): Map<string, string[]> {
+    const by = new Map<string, Map<string, string>>()
+    for (const { waived } of this.history().turns)
+      for (const { rule, object, reason } of waived)
+        if (this.exists(object)) by.set(rule, (by.get(rule) ?? new Map()).set(object, reason))
+    const strict = new Set(this.load().strictRules)
+    return new Map(
+      [...by]
+        .filter(([rule, on]) => on.size >= SOFT_AFTER && !strict.has(rule))
+        .map(([rule, on]) => [rule, [...new Set(on.values())]]),
+    )
+  }
+  /** The user wants a softened rule to hold again. */
+  holdAgain(rule: unknown) {
+    const { steps, strictRules = [] } = this.load()
+    if (typeof rule !== 'string' || !this.softened().has(rule))
+      throw new Error('That rule already holds')
+    this.save({ steps, strictRules: [...strictRules, rule] })
   }
 
   /** Read again after two seconds: one request asks several times, and there can be hundreds. */
@@ -502,6 +565,10 @@ export class Flow {
         ...(Array.isArray(raw.codePaths)
           ? { codePaths: raw.codePaths.filter((p: unknown) => typeof p === 'string') }
           : {}),
+        ...(Array.isArray(raw.strictRules)
+          ? { strictRules: raw.strictRules.filter((r: unknown) => typeof r === 'string') }
+          : {}),
+        ...(raw.verify === true ? { verify: true } : {}),
       }
     } catch (e) {
       const broken = (e as Error).message
@@ -599,7 +666,10 @@ export class Flow {
     turn.ended = false
     turn.builds++
     if (turn.builds === 1) for (const s of this.pending('build')) turn.late.add(s.id)
-    if (turn.run) delete turn.run.incomplete
+    if (turn.run) {
+      delete turn.run.incomplete
+      turn.run.live = true
+    }
     if (turn.built) return
     this.turn.built = true
     // Steps reported before the first build tool (the "while building" ones) belong to this run too.
@@ -625,6 +695,7 @@ export class Flow {
 
   /** A step's skill, for a client without the Skill tool. Reading it here is its proof (T7). */
   read(stepId: string): string {
+    if (stepId === VERIFY) return this.packet()
     const step = this.step(stepId)
     const skill = this.skill(step.skill)
     if (!skill) throw new Error(`${step.skill} isn't in the skills folders. Tell the user.`)
@@ -632,6 +703,18 @@ export class Flow {
     if (!this.turn.hooked) this.invoked(step.skill)
     const text = readFileSync(skill.path, 'utf8')
     return step.note ? `${noteRule(step.note)}\n\n${text}` : text
+  }
+
+  /** The skills a client can read over MCP (planning 20 C7): the flow's own, as files. */
+  served(): { name: string; dir: string }[] {
+    const names = new Set(this.load().steps.map((s) => s.skill))
+    return this.skills()
+      .filter((s) => names.has(s.name) && !s.userOnly)
+      .map((s) => ({ name: s.name, dir: dirname(s.path) }))
+  }
+  /** A client read a skill's SKILL.md. Claude Code has the Skill tool, and its transcript. */
+  servedTo(name: string) {
+    if (!this.turn.hooked) this.invoked(name)
   }
 
   private step(id: string): FlowStep {
@@ -663,6 +746,7 @@ export class Flow {
 
   /** Claude reports a step. `ran` only counts once the skill was really invoked this turn. */
   report(stepId: string, status: StepStatus, reason: string) {
+    if (stepId === VERIFY) return this.judged(reason)
     const step = this.step(stepId)
     const { turn } = this
     const skill = this.skill(step.skill)
@@ -743,9 +827,36 @@ export class Flow {
     const file = this.skill(name)?.path ?? ''
     return { file, rules: file ? this.rulesIn(file, name) : [] }
   }
+  /**
+   * What a step did in the last week (planning 20 C9). A fix is the step's only when the canvas saw
+   * a finding of one of its rules and saw it gone later in the same turn, with the skill run.
+   */
+  week(stepId: string): StepWeek {
+    const { skill } = this.step(stepId)
+    const mine = new Set(this.rules(stepId).rules.flatMap((r) => r.check?.split(':')[1] ?? []))
+    const out: StepWeek = { ran: 0, skipped: 0, fixed: 0, waived: 0, made: 0, kept: 0 }
+    for (const t of this.history().turns) {
+      if (Date.now() - Date.parse(t.at) > WEEK_MS) continue
+      const did = t.steps.find((s) => s.id === stepId && s.skill === skill)
+      if (did?.status === 'skipped') out.skipped++
+      if (did?.status !== 'ran' || !did.invoked) continue
+      out.ran++
+      out.fixed += t.fixed.filter((r) => mine.has(r)).length
+      out.waived += t.waived.filter((w) => mine.has(w.rule)).length
+      out.made += t.objects.length
+      out.kept += t.objects.filter((o) => this.exists(o)).length
+    }
+    return out
+  }
   /** The project's DESIGN.md comes before every skill: its Do's and Don'ts. */
   private designRules(): Rule[] {
     return this.rulesIn(this.designFile, 'DESIGN.md')
+  }
+
+  /** Whether a rule says something about this kind of work. */
+  private about(kinds: ReadonlySet<TaskKind | 'unknown'>) {
+    const wide = kinds.has('unknown') || START.some((k) => kinds.has(k))
+    return (r: Rule) => wide || WHEN.some(([k, re]) => kinds.has(k) && re.test(r.text))
   }
 
   /**
@@ -757,8 +868,7 @@ export class Flow {
     const { turn } = this
     if (![...turn.kinds].some((k) => !turn.handedFor.has(k))) return null
     for (const k of turn.kinds) turn.handedFor.add(k)
-    const wide = turn.kinds.has('unknown') || START.some((k) => turn.kinds.has(k))
-    const about = (r: Rule) => wide || WHEN.some(([k, re]) => turn.kinds.has(k) && re.test(r.text))
+    const about = this.about(turn.kinds)
     const ran = this.load().steps.filter(
       (s) => s.phase === 'build' && !isPrompt(s) && turn.reported.get(s.id)?.status === 'ran',
     )
@@ -833,10 +943,11 @@ export class Flow {
   /** What is neither fixed nor waived, each with its short name. */
   private findings(exists: (object: string) => boolean = () => true): string[] {
     const { turn } = this
+    const soft = this.softened()
     return [...turn.found]
       .filter(([object]) => exists(object))
       .flatMap(([object, { list }]) => list.map((f) => ({ key: `${object}|${f.key}`, object, f })))
-      .filter(({ key }) => !turn.waived.has(key))
+      .filter(({ key, f }) => !turn.waived.has(key) && !soft.has(f.rule ?? ''))
       .map(({ key, object, f }) => {
         const name = turn.names.get(key) ?? `f${turn.names.size + 1}`
         turn.names.set(key, name)
@@ -855,6 +966,87 @@ export class Flow {
     }
     for (const { rule, reason } of list) turn.waived.set(byName.get(rule) as string, reason.trim())
     return { waived: list.map((w) => w.rule), open: this.findings() }
+  }
+
+  // --- the independent check (planning 22 L6) ------------------------------------------------------
+  /** What a second agent judges: the steps that ran, the user's notes and the rules nothing measures. */
+  private judgeable(turn: Turn) {
+    const about = this.about(turn.kinds)
+    return this.load()
+      .steps.filter((s) => !isPrompt(s) && turn.reported.get(s.id)?.status === 'ran')
+      .map((s) => ({
+        s,
+        rules: this.rules(s.id)
+          .rules.filter((r) => !r.check && about(r))
+          .sort((a, b) => Number(b.kind === 'end-check') - Number(a.kind === 'end-check'))
+          .slice(0, MAX_RULES),
+      }))
+      .filter(({ s, rules }) => s.note || rules.length)
+  }
+  /** The turn a subagent works for; itself it must not have built what it judges. */
+  private checked(): Turn {
+    const [session, prompt, agent] = this.turn.key.split(':')
+    const main = this.turns.get(`${session}:${prompt}`)
+    if (!this.turn.hooked || !agent || this.turn.built)
+      throw new Error(
+        'A separate agent does this check: start one with the Agent tool. It must not have built anything here.',
+      )
+    if (!main?.built) throw new Error('Nothing was built in this turn.')
+    return main
+  }
+  /** Written by the server. What the builder said about its own work is left out: it sways a judge. */
+  private packet(): string {
+    const turn = this.checked()
+    const objects = new Set([...turn.made, ...turn.found.keys()])
+    const code = [...turn.code, ...turn.scripted]
+    return [
+      'Check work another agent just did, against the rules below. Change nothing, run no skill, and judge only what you see yourself.',
+      ...(objects.size
+        ? [
+            `Objects: ${[...objects].join(', ')}. Use get_object, inspect { quality: true } and capture.`,
+          ]
+        : []),
+      ...(code.length ? [`App files: ${code.join(', ')}. Read them, and their git diff.`] : []),
+      ...this.judgeable(turn).map(({ s, rules }) =>
+        [
+          `${s.id} ${s.skill}${s.note ? `. ${noteRule(s.note)}` : ''}`,
+          ...rules.map((r) => r.text),
+        ].join('\n- '),
+      ),
+      `Then report_skill { step: "${VERIFY}", status: "ran", reason }. reason is "ok", or one line for each rule that is clearly broken: the step id, the rule, and where you saw it. Leave out anything you are not sure of.`,
+    ].join('\n\n')
+  }
+  private judged(reason: string) {
+    const turn = this.checked()
+    const broken = /^\s*ok\b/i.test(reason)
+      ? []
+      : reason
+          .split('\n')
+          .map((l) => l.replace(/^[\s*-]+/, '').trim())
+          .filter(Boolean)
+    if (turn.verdicts >= MAX_VERDICTS) throw new Error('This turn was already checked twice.')
+    turn.verdicts++
+    turn.verdict = { builds: turn.builds, broken, told: false }
+    return { step: VERIFY, status: 'ran' as const, left: [], broken: broken.length }
+  }
+  private holdVerify(): string | null {
+    const { turn } = this
+    const { verdict } = turn
+    const due = this.load().verify && turn.hooked && turn.key.split(':').length === 2
+    if (!due || !this.judgeable(turn).length) return null
+    if (verdict?.builds === turn.builds) {
+      if (!verdict.broken.length || verdict.told) return null
+      verdict.told = true
+      return [
+        'An independent check of what you built found:',
+        ...verdict.broken.slice(0, MAX_FOUND * 2),
+      ]
+        .join('\n- ')
+        .concat('\nFix what is right. Tell the user about anything you leave, and why.')
+    }
+    if (turn.verdicts >= MAX_VERDICTS || turn.verifyAsks >= MAX_VERDICTS) return null
+    turn.verifyAsks++
+    return `The user wants a second agent to check this build. Start one subagent with the Agent tool and exactly this prompt: "Call guide { topic: "flow", step: "${VERIFY}" } on the canvas MCP server and do what it says." Don't tell it what you did or think. Stop again when it is done.`
   }
 
   // --- what the agent is told ------------------------------------------------------------------
@@ -945,6 +1137,9 @@ export class Flow {
     const { turn } = this
     if (turn.built && turn.stopBlocks < MAX_STOP_BLOCKS) {
       const why = [this.holdSteps(), this.holdFound(exists)].filter((w) => w !== null)
+      // Last, so it looks at the finished work.
+      const check = why.length ? null : this.holdVerify()
+      if (check) why.push(check)
       if (why.length) {
         turn.stopBlocks++
         return why.join('\n\n')
@@ -971,9 +1166,13 @@ export class Flow {
               .filter((s) => !turn.asks.has(s.id) || turn.asks.get(s.id)?.no)
               .map((s) => `${s.id} ${s.skill}`),
             ...(this.load().steps.length ? this.findings(exists) : []),
+            ...(turn.verdict?.builds === turn.builds ? turn.verdict.broken : []),
           ]
         : []
-      if (turn.run && owed.length) turn.run.incomplete = owed
+      if (turn.run) {
+        turn.run.live = false
+        if (owed.length) turn.run.incomplete = owed
+      }
       // A turn that only read or talked has nothing to show.
       if (!turn.built && !turn.refused && !turn.tampered.size) return
       try {
@@ -1000,7 +1199,8 @@ export class Flow {
       list.map((f) => ({ key: `${object}|${f.key}`, object, rule: f.rule ?? f.key })),
     )
     const ruleOf = new Map(found.map((f) => [f.key, f.rule]))
-    const { steps } = this.load()
+    const soft = this.softened()
+    const { steps, verify } = this.load()
     const parent = parentsOf(steps)
     return {
       at: new Date().toISOString(),
@@ -1025,6 +1225,9 @@ export class Flow {
             status,
             ...(turn.invoked.has(s.skill) ? { invoked: true } : {}),
             ...(turn.late.has(s.id) ? { late: true } : {}),
+            ...(turn.verdict?.broken.some((b) => b.split(/[^\w-]/)[0] === s.id)
+              ? { broken: true }
+              : {}),
             ...(status === 'skipped' && (turn.allowed.has(s.id) || !this.skill(s.skill))
               ? { allowed: true }
               : {}),
@@ -1035,7 +1238,9 @@ export class Flow {
       objects: [...turn.made],
       code: [...turn.code],
       scripted: [...turn.scripted],
-      open: found.filter((f) => !turn.waived.has(f.key) && exists(f.object)).map((f) => f.rule),
+      open: found
+        .filter((f) => !turn.waived.has(f.key) && exists(f.object) && !soft.has(f.rule))
+        .map((f) => f.rule),
       fixed: turn.fixed,
       waived: [...turn.waived].map(([key, reason]) => {
         const [object = '', rule = ''] = key.split('|')
@@ -1043,6 +1248,16 @@ export class Flow {
       }),
       tampered: [...turn.tampered],
       incomplete,
+      ...(verify && turn.built
+        ? {
+            verifier:
+              turn.verdict?.builds !== turn.builds
+                ? ('missing' as const)
+                : turn.verdict.broken.length
+                  ? ('broken' as const)
+                  : ('ok' as const),
+          }
+        : {}),
       ...(turn.interrupted ? { interrupted: true } : {}),
     }
   }
@@ -1116,6 +1331,13 @@ export class Flow {
   context(): string | null {
     const { turn } = this
     const parts = [this.prompts()]
+    const open = turn.built ? this.findings(this.exists) : []
+    if (open.length)
+      parts.push(
+        ['The canvas checked what you built. Still open:', ...open.slice(0, MAX_FOUND)].join(
+          '\n- ',
+        ),
+      )
     if (turn.carried.length)
       parts.push(
         [
@@ -1144,6 +1366,13 @@ export class Flow {
     // Past 10,000 characters Claude Code shows only a preview; the gate names the steps anyway.
     const text = parts.filter(Boolean).join('\n\n')
     return text.length > 9900 ? parts[0] || null : text || null
+  }
+
+  /** After compaction: what is still to do, and the next build brings its rules again. */
+  resend(): string | null {
+    this.turn.handed.clear()
+    this.turn.handedFor.clear()
+    return this.context()
   }
 
   /** The prompt steps as one block of context, or null when the flow has none. */

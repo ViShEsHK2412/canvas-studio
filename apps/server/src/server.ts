@@ -309,6 +309,7 @@ export async function startServer({
   }
   comments.on('change', (list) => broadcast({ type: 'comments', comments: list }))
   flow.onChange = () => broadcast({ type: 'flow' })
+  flow.exists = (id) => store.has(id)
   store.on('change', (e) => {
     broadcast({ type: 'store', event: e })
     if (!thumbsEnabled) return
@@ -370,14 +371,17 @@ export async function startServer({
     const event = str(b.hook_event_name)
     if (!session || !event)
       throw new StoreError('invalid', "Expected Claude Code's hook input (session_id, event)")
-    const context = (key: string) => {
-      const text = flow.within(key, () => flow.context())
+    const context = (key: string, again = false) => {
+      const text = flow.within(key, () => (again ? flow.resend() : flow.context()))
       return text ? { context: text } : {}
     }
     const agent = str(b.agent_id)
     // After compaction or /clear: what is still to do, nothing reset.
     if (event === 'SessionStart')
-      return context(prompt ? `${session}:${prompt}` : (flow.latest(session) ?? `${session}:`))
+      return context(
+        prompt ? `${session}:${prompt}` : (flow.latest(session) ?? `${session}:`),
+        true,
+      )
     const main = `${session}:${prompt}`
     if (event === 'ConfigChange') {
       flow.hooksOff(session)
@@ -589,9 +593,18 @@ export async function startServer({
       }
       if (parts[2] === 'rules' && parts[3] && m === 'GET') {
         try {
-          return json(res, 200, flow.rules(decodeURIComponent(parts[3])))
+          const step = decodeURIComponent(parts[3])
+          return json(res, 200, { ...flow.rules(step), week: flow.week(step) })
         } catch (e) {
           return json(res, 404, { error: 'no_step', message: (e as Error).message })
+        }
+      }
+      if (parts[2] === 'hold' && m === 'POST') {
+        try {
+          flow.holdAgain((await readBody(req)).rule)
+          return json(res, 200, flow.view())
+        } catch (e) {
+          return json(res, 409, { error: 'closed', message: (e as Error).message })
         }
       }
       // The user's answer to a skip the agent asked for. Behind the app's key, like every write.

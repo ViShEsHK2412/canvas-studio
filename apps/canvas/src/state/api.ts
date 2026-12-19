@@ -148,6 +148,10 @@ export interface FlowRun {
   reports: Record<string, { status: StepStatus; reason: string }>
   /** The steps this build needed. */
   matched: string[]
+  /** Set when the build ended with work open: the steps ("s1 color") and findings not done. */
+  incomplete?: string[]
+  /** What was done to the flow itself during the build. */
+  tampered?: string[]
 }
 /** A skip Claude asked for; only the user can allow it. */
 export interface SkipAsk {
@@ -164,6 +168,15 @@ export interface SkillRule {
   /** The canvas checks it on every build. */
   check?: string
 }
+/** What a step did in the last seven days. */
+export interface StepWeek {
+  ran: number
+  skipped: number
+  fixed: number
+  waived: number
+  made: number
+  kept: number
+}
 export interface FlowView {
   steps: FlowStep[]
   problems: string[]
@@ -171,6 +184,13 @@ export interface FlowView {
   asks: SkipAsk[]
   /** Per step: the kinds of work it runs on, null = every build. */
   runsOn: Record<string, TaskKind[] | null>
+  /**
+   * Rules waived so often that they only warn now, with the reasons given. This and `score` are
+   * missing while `npm run dev` hot-reloads a newer app onto a server that was not restarted.
+   */
+  softened?: { rule: string; reasons: string[] }[]
+  /** Builds in the log, and those that did every step; `edited` names log lines changed by hand. */
+  score?: { turns: number; clean: number; edited?: string[] }
   /** Set when .canvas/flow.json can't be read: the parse error. The app doesn't edit it then. */
   broken?: string
 }
@@ -310,8 +330,9 @@ export const api = {
   /** The user's answer to a skip; 409 when it is no longer waiting. */
   answerSkip: (ask: SkipAsk, allow: boolean) =>
     call<FlowView>('POST', '/api/flow/skip', { turn: ask.turn, step: ask.step, allow }),
+  holdRule: (rule: string) => call<FlowView>('POST', '/api/flow/hold', { rule }),
   flowRules: (step: string) =>
-    call<{ file: string; rules: SkillRule[] }>(
+    call<{ file: string; rules: SkillRule[]; week: StepWeek }>(
       'GET',
       `/api/flow/rules/${encodeURIComponent(step)}`,
     ),

@@ -41,6 +41,7 @@ import {
 import { type Signature, signatureScript } from './quality/signature.ts'
 import { STRESS, type Stress, stressReport, stressScript } from './quality/stress.ts'
 import { systemDigest, systemUse } from './quality/system.ts'
+import { serveSkills } from './skills-serve.ts'
 import type { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
 import type { Taste } from './taste.ts'
@@ -671,6 +672,7 @@ export function createMcp(deps: McpDeps) {
       { name: 'canvas', version: '0.3.0' },
       { instructions: INSTRUCTIONS },
     )
+    if (deps.flow) serveSkills(deps.flow, deps.log).attach(server)
     const write = deps.callLog ?? (() => {})
     {
       const register = server.registerTool.bind(server)

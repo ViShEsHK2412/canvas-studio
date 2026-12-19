@@ -41,6 +41,7 @@ import type {
   SkillInfo,
   SkillRule,
   SkipAsk,
+  StepWeek,
   TaskKind,
 } from '../state/api.ts'
 import s from './flow.module.css'
@@ -88,10 +89,12 @@ export type FlowData =
   | { state: 'ready'; flow: FlowView; skills: SkillInfo[] }
 
 export interface SkillFlowPanelProps {
+  /** Makes a rule that only warns hold a build again. */
+  onHold: (rule: string) => void
   data: FlowData
   onChange: (steps: FlowStep[]) => void
   /** The rules the canvas read from a step's skill. */
-  loadRules: (step: string) => Promise<{ file: string; rules: SkillRule[] }>
+  loadRules: (step: string) => Promise<{ file: string; rules: SkillRule[]; week: StepWeek }>
   /** The user's answer to a skip Claude asked for. */
   onSkip: (ask: SkipAsk, allow: boolean) => void
   /** Steps were removed or replaced: the host offers Undo (puts `before` back). */
@@ -176,6 +179,7 @@ export function SkillFlowPanel({
   onChange,
   loadRules,
   onSkip,
+  onHold,
   onRemoved,
   templates,
   onSaveTemplate,
@@ -200,6 +204,7 @@ export function SkillFlowPanel({
   const [rulesFor, setRulesFor] = useState<{
     skill: string
     rules: SkillRule[] | null
+    week?: StepWeek
     error?: string
   } | null>(null)
   const openRules = (step: FlowStep, el: HTMLElement) => {
@@ -207,10 +212,10 @@ export function SkillFlowPanel({
     const mine = { skill: step.skill, rules: null }
     setRulesFor(mine)
     // A slow answer must not replace what was opened, or closed, since.
-    const set = (next: { rules: SkillRule[] | null; error?: string }) =>
+    const set = (next: { rules: SkillRule[] | null; week?: StepWeek; error?: string }) =>
       setRulesFor((cur) => (cur === mine ? { ...mine, ...next } : cur))
     loadRules(step.id).then(
-      ({ rules }) => set({ rules }),
+      ({ rules, week }) => set({ rules, week }),
       (e: Error) => set({ rules: null, error: e.message }),
     )
   }
@@ -238,6 +243,26 @@ export function SkillFlowPanel({
   const statusOf = (step: FlowStep) => stepStatus(steps, run, known, step, ready?.flow.asks)
   const kindsStep = steps.find((x) => x.id === kindsFor)
   const runsOn = (step: FlowStep) => kindsOf(step, ready?.flow.runsOn[step.id])
+
+  /** What no card shows: problems with the flow, and what the last build left open. */
+  const notes = ready
+    ? [
+        ...ready.flow.problems.filter((p) => !onCard(p)),
+        ...(ready.flow.score?.edited?.length
+          ? [`The log was changed by hand: ${ready.flow.score.edited.join(', ')}`]
+          : []),
+        ...(run && !run.live
+          ? [
+              ...(run.tampered ?? [])
+                .filter((t) => !t.startsWith('the flow file'))
+                .map((t) => `Last build: ${t}`),
+              ...(run.incomplete ?? [])
+                .filter((x) => !steps.some((st) => x === `${st.id} ${st.skill}`))
+                .map((x) => `Left open: ${x.replace(/^f\d+ /, '')}`),
+            ]
+          : []),
+      ]
+    : []
 
   const focusStep = (id: string) =>
     requestAnimationFrame(() =>
@@ -482,7 +507,9 @@ export function SkillFlowPanel({
           <X size={14} aria-hidden />
         </IconButton>
       </header>
-      {ready && !broken && <Summary steps={steps} run={run} now={now} statusOf={statusOf} />}
+      {ready && !broken && (
+        <Summary steps={steps} run={run} score={ready.flow.score} now={now} statusOf={statusOf} />
+      )}
       {data.state === 'loading' ? (
         <p className={s.note} role="status">
           Reading the skill flow…
@@ -515,13 +542,32 @@ export function SkillFlowPanel({
             if (!(e.target as HTMLElement).closest('[data-step]') && !e.shiftKey) setSel(null)
           }}
         >
-          {ready?.flow.problems.some((p) => !onCard(p)) && (
+          {notes.length > 0 && (
             <ul className={s.problems}>
-              {ready.flow.problems
-                .filter((p) => !onCard(p))
-                .map((p) => (
-                  <li key={p}>{p}</li>
-                ))}
+              {notes.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
+          {!!ready?.flow.softened?.length && (
+            <ul className={s.softened} aria-label="Rules that only warn">
+              {ready.flow.softened.map(({ rule, reasons }) => (
+                <li key={rule}>
+                  <div>
+                    <p>
+                      <code>{rule}</code> only warns now
+                    </p>
+                    {reasons.slice(-3).map((r) => (
+                      <p key={r} className={s.ruleMeta}>
+                        {r}
+                      </p>
+                    ))}
+                  </div>
+                  <Button aria-label={`Hold again: ${rule}`} onClick={() => onHold(rule)}>
+                    Hold again
+                  </Button>
+                </li>
+              ))}
             </ul>
           )}
           <div className={s.flow}>{PHASES.map(({ id, name }) => phase(id, name))}</div>
@@ -560,6 +606,7 @@ export function SkillFlowPanel({
         {/* One box through loading and the list, so focus goes in at once and stays. */}
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scroller the keyboard has to reach */}
         <div className={s.rules} tabIndex={0} data-autofocus>
+          {rulesFor?.week && <Week week={rulesFor.week} />}
           {rulesFor?.rules?.length ? (
             <ul>
               {rulesFor.rules.map((r) => (
@@ -646,14 +693,29 @@ export function SkillFlowPanel({
   )
 }
 
+/** A step's last seven days. Nothing for a step that had no build to run in. */
+function Week({ week: w }: { week: StepWeek }) {
+  if (!w.ran && !w.skipped) return null
+  const parts = [
+    `ran ${w.ran}`,
+    w.skipped && `skipped ${w.skipped}`,
+    w.fixed && `fixed ${w.fixed}`,
+    w.waived && `waived ${w.waived}`,
+    w.made && `kept ${w.kept} of ${w.made} designs`,
+  ].filter(Boolean)
+  return <p className={`num ${s.week}`}>Last 7 days: {parts.join(' · ')}</p>
+}
+
 function Summary({
   steps,
   run,
+  score,
   now,
   statusOf,
 }: {
   steps: FlowStep[]
   run: FlowRun | null
+  score: FlowView['score']
   now: number
   statusOf: (step: FlowStep) => { status: Status }
 }) {
@@ -678,10 +740,23 @@ function Summary({
     .map(([n, l]) => `${n} ${l}`)
     .join(' · ')
   return (
-    <p className={s.sub}>
-      <span>{run.live ? 'Building now' : `Last build · ${ago(run.at, now)}`}</span>
-      <span className="num">{parts}</span>
-    </p>
+    <div className={s.sub}>
+      <p>
+        <span>
+          {run.live ? 'Building now' : `Last build · ${ago(run.at, now)}`}
+          {!run.live && run.incomplete && <span className={s.waiting}> · Not finished</span>}
+        </span>
+        <span className="num">{parts}</span>
+      </p>
+      {!!score?.turns && (
+        <p>
+          <span>Builds that did every step</span>
+          <span className="num">
+            {score.clean.toLocaleString('en')} of {score.turns.toLocaleString('en')}
+          </span>
+        </p>
+      )}
+    </div>
   )
 }
 
