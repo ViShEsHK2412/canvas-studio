@@ -547,7 +547,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     return b
   }
 
-  private newRound(name: string, prompt?: string): Round {
+  private newRound(name: string, prompt?: string, must: string[] = []): Round {
     const id = `round-${String(this.ws.nextRound++).padStart(3, '0')}`
     const b = this.bottom()
     const round: Round = {
@@ -558,6 +558,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       collapsed: false,
     }
     if (prompt) round.prompt = prompt.slice(0, 2000)
+    if (must.length) round.brief = { must }
     this.ws.rounds.push(round)
     return round
   }
@@ -646,7 +647,9 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
   /** Create one or more objects, all or nothing (planning/04 create_objects). */
   createObjects(
     input: {
-      round: { name: string; prompt?: string | undefined } | { id: string }
+      round:
+        | { name: string; prompt?: string | undefined; brief?: { must: string[] } | undefined }
+        | { id: string }
       objects: NewObject[]
     },
     by: Author,
@@ -671,7 +674,11 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     } else {
       if (typeof input.round.name !== 'string' || !input.round.name.trim())
         throw new StoreError('invalid', 'round.name is required')
-      round = this.newRound(input.round.name.trim(), input.round.prompt)
+      round = this.newRound(
+        input.round.name.trim(),
+        input.round.prompt,
+        input.round.brief?.must.map((m) => m.trim()).filter(Boolean),
+      )
     }
     // Stage every folder first, then move them in, so a failure leaves nothing behind.
     const staging = join(this.canvasDir, 'staging', String(Date.now()))

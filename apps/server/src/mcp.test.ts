@@ -629,13 +629,31 @@ describe("step 8: guidance on demand and the user's taste", () => {
   it('keeps the instructions short and serves each topic', async () => {
     const { INSTRUCTIONS } = await import('./mcp.ts')
     expect(INSTRUCTIONS.length).toBeLessThan(1500)
-    for (const topic of ['build', 'edit', 'comments', 'flow', 'review']) {
+    for (const topic of ['design', 'build', 'edit', 'comments', 'flow', 'review']) {
       const r = await client.callTool({ name: 'guide', arguments: { topic } })
       const t = (r.content as { text: string }[])[0]?.text ?? ''
       expect(t.length, topic).toBeGreaterThan(200)
     }
     const review = await client.callTool({ name: 'guide', arguments: { topic: 'review' } })
+    // Read before every new design, so it stays short.
+    const design = await client.callTool({ name: 'guide', arguments: { topic: 'design' } })
+    expect((design.content as { text: string }[])[0]?.text.length).toBeLessThan(2000)
     expect((review.content as { text: string }[])[0]?.text).toContain('separate agent')
+  })
+
+  it("keeps a round's brief and says what it could not check", async () => {
+    const made = await call('create_objects', {
+      round: { name: 'Briefed', brief: { must: ['button "Upgrade"', '  ', 'feels calm'] } },
+      objects: [{ name: 'A', files: { 'index.html': '<button>Upgrade</button>' } }],
+    })
+    // This server has no renderer: it says so rather than passing the item.
+    expect(made.brief).toEqual({
+      missing: [],
+      unchecked: [made.objects[0].id],
+      for_review: ['feels calm'],
+    })
+    const ws = await call('get_workspace', { round: made.round })
+    expect(ws.rounds[0].brief).toEqual({ must: ['button "Upgrade"', 'feels calm'] })
   })
 
   it('learns which variants the user kept when they delete the others', async () => {

@@ -3,7 +3,7 @@
 //   packaged app), 3. a stage folder Electron runs from, 4. electron-builder → NSIS per-user installer.
 //   node scripts/desktop-build.mjs [--dir]   (--dir: unpacked app only, no installer)
 import { execSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { build as electronBuild } from 'electron-builder'
 import { build } from 'esbuild'
@@ -43,6 +43,11 @@ await build({
 // The server reads the object stub and inspector at run time (CANVAS_RUNTIME_DIR, set by main.mjs).
 for (const f of ['stub.js', 'inspect.js'])
   cpSync(join(repo, 'packages/runtime/src', f), join(stage, 'server/runtime', f))
+// Page scripts the bundle reads from its own folder at startup.
+for (const dir of ['objects', 'quality'])
+  for (const f of readdirSync(join(repo, 'apps/server/src', dir)))
+    if (f.endsWith('-page.js'))
+      cpSync(join(repo, 'apps/server/src', dir, f), join(stage, 'server', f))
 
 console.log('3/4 stage')
 cpSync(join(repo, 'apps/desktop/main.mjs'), join(stage, 'main.mjs'))

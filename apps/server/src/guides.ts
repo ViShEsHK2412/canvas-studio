@@ -2,10 +2,24 @@
 // the server instructions on every turn. Claude Code cuts server instructions at 4,096 characters, and
 // Figma and Pencil moved theirs into on-demand skills for the same reason.
 
-export const TOPICS = ['build', 'edit', 'comments', 'flow', 'review', 'taste'] as const
+export const TOPICS = ['design', 'build', 'edit', 'comments', 'flow', 'review', 'taste'] as const
 export type Topic = (typeof TOPICS)[number]
 
 const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
+  design: `Designing something new
+1. Read first: guide taste, the round or project it belongs to, and DESIGN.md if there is one. Its colours, type and spacing are decided: design with them, and choose only what it leaves open.
+2. Write the brief: create_objects round.brief.must, one line per thing the user asked for. Quote exact words and name the control, e.g. button "Start free trial": the server checks those and answers with what is missing. The rest is for the reviewer.
+3. Commit to one idea that comes from the subject, its users and their setting. If it would suit any other product unchanged, it is a default: pick again. Variants differ in layout or density, not only in colour.
+4. Build it with:
+- One clear first thing to see, at least 1.6 times body size, and one primary action.
+- Type that contrasts: far apart in size or weight, never two steps that look alike.
+- One dominant colour and a sharp accent with one meaning; text at 4.5:1 or more.
+- Spacing from one scale: tight inside a group, at least double between groups.
+- Motion only where it explains a change; on a page, at most one entrance. Respect reduced motion.
+- Real content at its worst: long names, big numbers, an empty list. Plain, specific words.
+5. Check lint and brief in the answer, then inspect (it checks the brief again), then capture. Fix what they name. Refine at most twice, and undo an edit that made it worse (restore_version).
+6. Then guide review, in a separate agent.`,
+
   build: `Building objects
 - One request = one new round: create_objects with round.name taken from the prompt, short (e.g. "Pricing card variants"). Append to an existing round only when asked.
 - Each object is self-contained: index.html, optional styles.css, script.js, assets/. No build step, no external network calls unless asked. Inline SVG or put files under assets/.
@@ -40,7 +54,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 
   review: `Reviewing your work (before saying done)
 Run the review in a separate agent with a fresh context (the Agent tool), not yourself: agents grade their own work too kindly. Give it the object ids, the user's request word for word, and this checklist. It calls inspect and capture itself and answers pass or fail per item with evidence (file:line, an inspect flag, or what a picture shows), then names the 3 weakest points even when all pass.
-1. Request: every part of what the user asked is there, and nothing they did not ask for.
+1. Request: every part of what the user asked is there, and nothing they did not ask for. get_workspace { round } has the brief: check each must item, and take what inspect found as given.
 2. Layout: inspect shows no overflow, clipping, overlap or zero-size element; nothing spills past the viewport.
 3. Hierarchy: one clear first thing to look at; one primary action per view.
 4. Spacing: values come from one scale; related items sit closer than unrelated ones.

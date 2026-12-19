@@ -26,6 +26,8 @@ export interface Round {
   id: string
   name: string
   prompt?: string
+  /** What the designs in it must have (planning 19 step 2). */
+  brief?: { must: string[] }
   createdAt: string
   origin: { x: number; y: number }
   collapsed: boolean
