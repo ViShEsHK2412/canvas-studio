@@ -56,10 +56,13 @@ import { Overlay, type OverlayFrame } from './overlay.ts'
 import type { RoundSpan } from './roundStrip.ts'
 import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
-export const LIVE_CAP = 12
-export const PAUSED_CAP = 16
-export const LIVE_ENTER_PX = 240
-export const LIVE_STAY_PX = 200
+/** Pages that run at once. Far more than the renderer can draw at full speed when they are heavy:
+ * then the ones not looked at slow down (frames/pace.ts). */
+export const LIVE_CAP = 24
+/** Paused pages kept on top of that, so going back to them is instant. 28 in memory in all. */
+export const PAUSED_CAP = 4
+export const LIVE_ENTER_PX = 160
+export const LIVE_STAY_PX = 130
 const SETTLE_MS = 150
 /** Hang guard: every live page is pinged this often, and one silent for HANG_MS has stopped. */
 const PING_MS = 1000

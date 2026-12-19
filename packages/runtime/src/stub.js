@@ -84,38 +84,30 @@
   // Set while the canvas has too much to draw and this page is not the one looked at: the page's
   // callbacks and its endless CSS animations then run once per `gap` ms. 0 is full speed.
   let gap = 0
-  let ranAt = 0
-  let waiting = 0
   const later = window.setTimeout.bind(window)
-  const every = window.setInterval.bind(window)
   const ask = () => {
-    if (asked || paused || !frames.size) return
+    if (asked || paused || gap || !frames.size) return
     asked = true
-    const wait = gap && gap - (performance.now() - ranAt)
-    if (wait > 4) {
-      waiting = later(() => {
-        waiting = 0
-        raf(onFrame)
-      }, wait - 4)
-    } else raf(onFrame)
+    raf(onFrame)
   }
   const onFrame = (t) => {
     asked = false
-    if (!paused && t !== lastFrame) {
-      lastFrame = t
-      ranAt = performance.now()
-      // Only what was waiting when the frame began; one callback may cancel a later one.
-      for (const id of [...frames.keys()]) {
-        const cb = frames.get(id)
-        if (!frames.delete(id)) continue
-        try {
-          cb(t)
-        } catch (e) {
-          reportError(e)
-        }
+    if (!paused && !gap) runFrames(t)
+    ask()
+  }
+  const runFrames = (t) => {
+    if (t === lastFrame) return
+    lastFrame = t
+    // Only what was waiting when the frame began; one callback may cancel a later one.
+    for (const id of [...frames.keys()]) {
+      const cb = frames.get(id)
+      if (!frames.delete(id)) continue
+      try {
+        cb(t)
+      } catch (e) {
+        reportError(e)
       }
     }
-    ask()
   }
   window.requestAnimationFrame = (cb) => {
     // Let the browser throw its own error for a bad argument.
@@ -148,7 +140,6 @@
   // Endless animations moved by hand while slowed. One that ends is left alone: the page may wait
   // for its end.
   const stepped = new Set()
-  let stepper = 0
   let steppedAt = 0
   const step = () => {
     const now = performance.now()
@@ -166,24 +157,38 @@
         a.currentTime = Number(a.currentTime) + by * a.playbackRate
     }
   }
+  // The slowed page's one clock: its animations and callbacks move in the same frame, so it is drawn
+  // once per beat.
+  let beatTimer = 0
+  let beatId = 0
+  const beat = () => {
+    const id = beatId
+    const from = performance.now()
+    const next = () => {
+      beatTimer = later(beat, Math.max(0, gap - 4 - (performance.now() - from)))
+    }
+    if (paused) return next()
+    raf((t) => {
+      if (id !== beatId) return
+      step()
+      if (!paused) runFrames(t)
+      next()
+    })
+  }
   const pace = (hz) => {
     const next = hz > 0 ? 1000 / hz : 0
     if (next === gap) return
     gap = next
-    clearInterval(stepper)
+    beatId++
+    clearTimeout(beatTimer)
     if (gap) {
       steppedAt = performance.now()
-      stepper = every(step, gap)
-    } else {
-      if (paused) pausedAnims.push(...stepped)
-      else for (const a of stepped) a.play()
-      stepped.clear()
+      beat()
+      return
     }
-    if (waiting) {
-      clearTimeout(waiting)
-      waiting = 0
-      asked = false
-    }
+    if (paused) pausedAnims.push(...stepped)
+    else for (const a of stepped) a.play()
+    stepped.clear()
     ask()
   }
   // How many frames a second the shared renderer manages, from a few frames at full speed.
