@@ -29,7 +29,8 @@
     "ds:baseline": "node scripts/ds-validate.ts --baseline",
     "mcp:bench": "node scripts/mcp-bench.ts",
     "mcp:log": "node scripts/mcp-log-report.mjs",
-    "quality": "node scripts/quality-report.ts"
+    "quality": "node scripts/quality-report.ts",
+    "quality:admit": "node scripts/quality-admit.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",

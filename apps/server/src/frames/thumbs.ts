@@ -415,6 +415,8 @@ export class ThumbRenderer {
     id: string,
     script: string,
     waitMs = SETTLE_MS,
+    /** Another viewport width than the object's own. */
+    width?: number,
   ): Promise<{ result: unknown; errors: string[] }> {
     return this.exclusive(0, async () => {
       if (this.closed) throw new Error('Renderer closed')
@@ -424,7 +426,7 @@ export class ThumbRenderer {
       try {
         const { result, errors } = await this.shooter.shoot({
           url: this.url(id),
-          width: t.width,
+          width: width ?? t.width,
           height: t.height,
           waitMs: Math.min(10_000, Math.max(0, waitMs)),
           format: 'png',

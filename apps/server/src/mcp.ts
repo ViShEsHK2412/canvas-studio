@@ -23,6 +23,14 @@ import {
 import { cascadeView, cssOutline, inspectScript } from './objects/outline.ts'
 import { applyStyle } from './objects/style.ts'
 import { BRIEF_LIMITS, briefMissing, briefScript, parseBrief, type Seen } from './quality/brief.ts'
+import {
+  atWidths,
+  type Facts,
+  judge,
+  measureScript,
+  type QualityFinding,
+  qualityReport,
+} from './quality/measure.ts'
 import type { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
 import type { Taste } from './taste.ts'
@@ -1210,16 +1218,33 @@ export function createMcp(deps: McpDeps) {
             .describe(
               'Also run the design lint over its CSS and HTML: raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion',
             ),
+          quality: z
+            .boolean()
+            .optional()
+            .describe(
+              'Also measure the design: cut text, contrast, type, hierarchy, data. Fix gates; hints are advice',
+            ),
+          widths: z
+            .array(z.number().int().min(240).max(2560))
+            .max(4)
+            .optional()
+            .describe('With quality: check layout here too, e.g. [375, 768]'),
           wait_ms: WAIT,
         }),
         annotations: { readOnlyHint: true },
       },
-      async ({ id, selectors, depth, spacing, lint: wantLint, wait_ms }) => {
+      async ({ id, selectors, depth, spacing, lint: wantLint, quality, widths, wait_ms }) => {
         try {
           const b = briefOf(store.manifest(id).round)
           const layout = inspectScript({ selectors, depth, maxBytes: 24_000 })
-          const tree = b?.checks.length
-            ? `(() => { const t = ${layout}; t.brief = ${briefScript(b.checks)}; return t })()`
+          const design = deps.lintOptions?.().design
+          // Measuring finishes animations, so it goes last.
+          const extra = [
+            ...(b?.checks.length ? [`t.brief = ${briefScript(b.checks)}`] : []),
+            ...(quality ? [`t.quality = ${measureScript(design)}`] : []),
+          ]
+          const tree = extra.length
+            ? `(() => { const t = ${layout}; ${extra.join('; ')}; return t })()`
             : layout
           const lint = spacing && deps.inspectSource
           const script = lint
@@ -1235,10 +1260,23 @@ export function createMcp(deps: McpDeps) {
           delete r.spacing
           const missing = b && r.brief ? briefMissing(b.must, b.checks, r.brief as Seen[]) : []
           delete r.brief
+          let measured: ReturnType<typeof qualityReport> | undefined
+          if (quality) {
+            const facts = r.quality as Facts
+            const found = judge(facts, design)
+            const others: [number, QualityFinding[]][] = []
+            for (const w of widths ?? []) {
+              const at = await thumbs.evaluate(id, measureScript(design), wait_ms, w)
+              others.push([w, judge(at.result as Facts, design)])
+            }
+            measured = qualityReport([...found, ...atWidths(found, others)], facts)
+          }
+          delete r.quality
           return text({
             id,
             ...r,
             ...(missing.length ? { brief_missing: missing } : {}),
+            ...(measured ? { quality: measured } : {}),
             ...(report ? { spacing: report } : {}),
             ...(wantLint
               ? {

@@ -17,7 +17,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Spacing from one scale: tight inside a group, at least double between groups.
 - Motion only where it explains a change; on a page, at most one entrance. Respect reduced motion.
 - Real content at its worst: long names, big numbers, an empty list. Plain, specific words.
-5. Check lint and brief in the answer, then inspect (it checks the brief again), then capture. Fix what they name. Refine at most twice, and undo an edit that made it worse (restore_version).
+5. Check lint and brief in the answer, then inspect { quality: true } (it checks the brief again and measures the page: fix every gate, weigh the hints), then capture. Fix what they name. Refine at most twice, and undo an edit that made it worse (restore_version).
 6. Then guide review, in a separate agent.`,
 
   build: `Building objects
@@ -55,12 +55,12 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
   review: `Reviewing your work (before saying done)
 Run the review in a separate agent with a fresh context (the Agent tool), not yourself: agents grade their own work too kindly. Give it the object ids, the user's request word for word, and this checklist. It calls inspect and capture itself and answers pass or fail per item with evidence (file:line, an inspect flag, or what a picture shows), then names the 3 weakest points even when all pass.
 1. Request: every part of what the user asked is there, and nothing they did not ask for. get_workspace { round } has the brief: check each must item, and take what inspect found as given.
-2. Layout: inspect shows no overflow, clipping, overlap or zero-size element; nothing spills past the viewport.
+2. Layout: inspect { quality: true } has no gates, and no overflow, clipping or zero-size element. Take what it measured as given.
 3. Hierarchy: one clear first thing to look at; one primary action per view.
 4. Spacing: values come from one scale; related items sit closer than unrelated ones.
 5. Text: body 14px or more, contrast at least 4.5:1, nothing truncated that the user needs.
 6. States: interactive elements show hover and focus (capture with state).
-7. Sizes: when it is a page or the request mentions mobile, capture widths [375, 1280] and check both.
+7. Sizes: when it is a page or the request mentions mobile, inspect { quality: true, widths: [375, 768] } and capture both.
 8. Taste: it follows what the user kept before (guide taste) and matches the rest of its round.
 Fix every fail, then review once more. Report what still fails rather than hiding it.`,
 }
