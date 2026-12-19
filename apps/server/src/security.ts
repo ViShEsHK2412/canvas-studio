@@ -1,5 +1,7 @@
 // Host and Origin checks (planning/08 §4). Ported from legacy/apps/server/src/security.ts and
-// extended for per-object origins on *.obj.localhost.
+// extended for per-object origins on *.h<n>.localhost.
+
+import { objectHost } from '@canvas/runtime'
 
 const APP_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]'])
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
@@ -13,7 +15,7 @@ function split(host: string): { name: string; port: string | undefined } | null 
 
 /**
  * Classify a request by its Host header. App routes need a loopback name; object routes need
- * `<id>.obj.localhost`. Anything else is refused (DNS rebinding: attacker.com → 127.0.0.1).
+ * `<id>.h<n>.localhost`. Anything else is refused (DNS rebinding: attacker.com → 127.0.0.1).
  * When `port` is given, the Host port must match it.
  */
 export function classifyHost(host: string | undefined | null, port?: number): HostKind {
@@ -23,9 +25,9 @@ export function classifyHost(host: string | undefined | null, port?: number): Ho
   if (port !== undefined && parts.port !== undefined && Number(parts.port) !== port)
     return { kind: 'reject' }
   if (APP_HOSTNAMES.has(parts.name)) return { kind: 'app' }
-  // Two object host schemes (planning/05 §2): `<id>.obj.localhost` puts every object in one site
-  // (one shared renderer process); `<id>.localhost` gives each object its own site and process.
-  const m = /^([a-z0-9-]+)\.(?:obj\.)?localhost$/.exec(parts.name)
+  // `<id>.h<n>.localhost` is what objectHost gives out: n is the process the page shares. Links made
+  // before that used `<id>.obj.localhost`, and `<id>.localhost` gives a page a process of its own.
+  const m = /^([a-z0-9-]+)\.(?:(?:obj|h[1-4])\.)?localhost$/.exec(parts.name)
   if (m && m[1] !== 'obj' && ID.test(m[1] as string)) return { kind: 'object', id: m[1] as string }
   return { kind: 'reject' }
 }
@@ -43,7 +45,7 @@ export function isAppOrigin(
 }
 
 export function objectOrigin(id: string, port: number): string {
-  return `http://${id}.obj.localhost:${port}`
+  return `http://${objectHost(id)}:${port}`
 }
 
 export function isValidObjectId(id: string): boolean {

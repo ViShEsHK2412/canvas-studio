@@ -68,7 +68,7 @@ let server = null
 let quitting = false
 
 // --- guards ------------------------------------------------------------------------------------
-const objectHost = /^[a-z0-9-]+\.obj\.localhost$/
+const objectHost = /^[a-z0-9-]+\.(?:obj|h[1-4])\.localhost$/
 function allowedUrl(raw) {
   if (raw === 'about:blank' || raw === 'about:srcdoc') return true
   try {
@@ -196,7 +196,7 @@ async function onServerMessage(m) {
       return reply({ ok: true, data: img.toJPEG(90).toString('base64') })
     }
     if (m.op === 'shoot') return reply({ ok: true, ...(await shoot(m)) })
-    if (m.op === 'stop-objects') return reply({ ok: await stopObjects() })
+    if (m.op === 'stop-objects') return reply({ ok: await stopObjects(m.pool) })
     reply({ ok: false, error: `unknown op ${m.op}` })
   } catch (e) {
     reply({ ok: false, error: String(e?.message ?? e) })
@@ -205,11 +205,12 @@ async function onServerMessage(m) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// The canvas's hang guard: a page stuck in a loop freezes the renderer every object page shares,
-// never the app's own. End that renderer (each of its frames shows as crashed; the canvas reloads
+// The canvas's hang guard: a page stuck in a loop freezes the renderer its pool of pages shares
+// (poolOf in packages/runtime), never the app's own. End that renderer (each of its frames shows as crashed; the canvas reloads
 // them). Returns whether one was found, once it has exited: a frame reloaded before then is put
 // back in the dying process and never loads.
-async function stopObjects() {
+/** @param {number} pool */
+async function stopObjects(pool) {
   if (!win || win.isDestroyed()) return false
   const own = win.webContents.getOSProcessId()
   const pids = new Set()
@@ -218,7 +219,8 @@ async function stopObjects() {
     try {
       host = new URL(f.url).hostname
     } catch {}
-    if (objectHost.test(host) && f.osProcessId && f.osProcessId !== own) pids.add(f.osProcessId)
+    if (host.endsWith(`.h${pool}.localhost`) && f.osProcessId && f.osProcessId !== own)
+      pids.add(f.osProcessId)
   }
   const alive = (pid) => {
     try {

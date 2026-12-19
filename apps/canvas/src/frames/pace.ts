@@ -1,4 +1,4 @@
-/** Pages share one renderer. Below this many frames a second it can't keep up with all of them. */
+/** The pages of a pool share one renderer. Below this many frames a second it can't keep up with all of them. */
 export const LOW_FPS = 45
 /** What the other pages drop to then (planning 21, step 1). */
 export const BACKGROUND_HZ = 10

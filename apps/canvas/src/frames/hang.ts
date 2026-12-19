@@ -8,8 +8,7 @@ export interface Suspect {
 }
 
 /**
- * Every object page shares one renderer, so when it stops answering any running page may be the
- * cause. Pages started after `since` (the renderer's last answer plus one ping) were queued behind
+ * The pages of a pool share one renderer, so when it stops answering any of them may be the cause. Pages started after `since` (the renderer's last answer plus one ping) were queued behind
  * the hang and are cleared. Of the rest, blame one only when that is clear: the only one, or the
  * one touched well after all the others. Otherwise null: run them again one at a time.
  */

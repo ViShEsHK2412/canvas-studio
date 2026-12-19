@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { stubTag } from '@canvas/runtime'
+import { POOLS, stubTag } from '@canvas/runtime'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { Activity } from './activity.ts'
 import { AppKey } from './app-key.ts'
@@ -730,8 +730,12 @@ export async function startServer({
         return json(res, 200, r)
       }
       // The canvas's hang guard: end the renderer a stuck page froze (only the desktop app can).
-      if (parts[2] === 'stop-renderer' && m === 'POST')
-        return json(res, 200, { stopped: (await appWindow?.stopObjects?.()) ?? false })
+      if (parts[2] === 'stop-renderer' && m === 'POST') {
+        const { pool } = await readBody(req)
+        if (!Number.isInteger(pool) || pool < 1 || pool > POOLS)
+          return json(res, 400, { error: `pool must be 1 to ${POOLS}` })
+        return json(res, 200, { stopped: (await appWindow?.stopObjects?.(pool)) ?? false })
+      }
       const id = parts[2]
       if (id && !parts[3]) {
         if (m === 'GET')

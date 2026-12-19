@@ -93,7 +93,7 @@ async function launch() {
 const engine = (fn, arg) => page.evaluate(fn, arg)
 const state = (id) =>
   engine((id) => window.__canvas.debug().objects.find((o) => o.id === id)?.state, id)
-const frameOf = (id) => page.frames().find((f) => f.url().startsWith(`http://${id}.obj.localhost`))
+const frameOf = (id) => page.frames().find((f) => f.url().startsWith(`http://${id}.`))
 
 let client
 async function mcp() {

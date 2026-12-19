@@ -19,7 +19,16 @@ import {
   unionRects,
   zoomAt,
 } from '@canvas/geometry'
-import { type Box, CONNECT, type FromObject, type LintResult, type ToObject } from '@canvas/runtime'
+import {
+  type Box,
+  CONNECT,
+  type FromObject,
+  type LintResult,
+  objectHost,
+  POOLS,
+  poolOf,
+  type ToObject,
+} from '@canvas/runtime'
 import { blame } from '../frames/hang.ts'
 import { createMountGate, pickEvictions } from '../frames/liveViews.ts'
 import { BACKGROUND_HZ, createPace } from '../frames/pace.ts'
@@ -213,7 +222,7 @@ export interface FrameBox {
 
 export type Tool = 'select' | 'hand' | 'comment'
 
-const objectOrigin = (id: string) => `${location.protocol}//${id}.obj.localhost:${location.port}`
+const objectOrigin = (id: string) => `${location.protocol}//${objectHost(id)}:${location.port}`
 
 export class CanvasEngine {
   readonly stage: HTMLElement
@@ -243,7 +252,8 @@ export class CanvasEngine {
   private hidden = false
   private settleTimer = 0
   private gate = createMountGate()
-  private pace = createPace()
+  /** One for each pool: a renderer that can't keep up slows its own pages. */
+  private paces = Array.from({ length: POOLS }, (_, i) => ({ pool: i + 1, pace: createPace() }))
   /** The object under the pointer, and the one nearest the middle of the window. */
   private over: string | null = null
   private nearest: string | null = null
@@ -494,10 +504,11 @@ export class CanvasEngine {
   }
 
   // --- hang guard ------------------------------------------------------------------------------
-  // Every page runs in one shared renderer (research 07 §4), so a page stuck in a loop freezes all
-  // of them, though never the canvas. The canvas pings each page; when pages go silent it stops the
+  // Pages run in POOLS shared renderers (poolOf), so a page stuck in a loop freezes the others of its
+  // pool, though never the canvas. The canvas pings each page; when a pool goes silent it stops the
   // one most recently loaded, reloaded or used, has the desktop app end the stuck renderer, and
-  // reloads the rest. The stopped one stays stopped until its code changes or it is entered again.
+  // reloads the rest of that pool. The stopped one stays stopped until its code changes or it is
+  // entered again.
 
   /** The page that keeps full speed: the one in use, else under the pointer, else nearest the middle. */
   private fullSpeed(): Obj | undefined {
@@ -507,25 +518,34 @@ export class CanvasEngine {
     }
   }
 
-  /** Ask one page how fast the renderer they all share is, once every page has started. */
+  /** Ask one page of each pool how fast their renderer is, once every page has started. */
   private measurePace(now: number) {
-    if (this.pace.slow || this.moving || this.standIns.size || this.stopping) return
+    if (this.moving || this.standIns.size || this.stopping) return
     const live = [...this.objects.values()].filter(
       (o) => o.state === 'live' || o.state === 'loading',
     )
     if (live.length < 2) return
     if (live.some((o) => o.state === 'loading' || now - o.readyAt < PACE_SETTLE_MS)) return
-    const o = this.fullSpeed()
-    if (o) this.post(o, { type: 'measure' })
+    const full = this.fullSpeed()
+    for (const { pool, pace } of this.paces) {
+      if (pace.slow) continue
+      const mine = live.filter((o) => poolOf(o.view.id) === pool)
+      const o = full && mine.includes(full) ? full : mine[0]
+      if (o) this.post(o, { type: 'measure' })
+    }
   }
 
-  /** When the renderer can't keep up, every live page but one runs at BACKGROUND_HZ. */
+  /** When a renderer can't keep up, its live pages run at BACKGROUND_HZ, all but the full speed one. */
   private applyPace() {
     const live = [...this.objects.values()].filter((o) => o.state === 'live')
-    this.pace.live(live.length)
+    // All live pages count, not just the pool's: they share the graphics card too, so a single page
+    // in its pool can still be slowed for the one looked at.
+    for (const { pool, pace } of this.paces)
+      pace.live(live.some((o) => poolOf(o.view.id) === pool) ? live.length : 0)
     const full = this.fullSpeed()
     for (const o of live) {
-      const hz = this.pace.slow && o !== full ? BACKGROUND_HZ : 0
+      const slow = this.paces[poolOf(o.view.id) - 1]?.pace.slow
+      const hz = slow && o !== full ? BACKGROUND_HZ : 0
       if (hz === o.hz || !o.port) continue
       o.hz = hz
       this.post(o, { type: 'pace', hz })
@@ -544,20 +564,26 @@ export class CanvasEngine {
     }
     for (const o of pinged) this.post(o, { type: 'ping' })
     this.measurePace(now)
+    if (this.stopping) return
+    for (const { pool } of this.paces) if (this.checkPool(pool, now)) return
+    this.trialNext(now)
+  }
+
+  /** Whether this pool's renderer has stopped answering; if so, it is being dealt with. */
+  private checkPool(pool: number, now: number): boolean {
+    const mine = [...this.objects.values()].filter((o) => poolOf(o.view.id) === pool)
+    const pinged = mine.filter((o) => o.port && o.state !== 'unloaded')
     const silent = pinged.filter((o) => o.pongAt && now - o.pongAt > HANG_MS)
-    // A page answering means the shared renderer is free: one still loading is only slow.
+    // A page answering means their renderer is free: one still loading is only slow.
     const answering = pinged.some((o) => o.pongAt && now - o.pongAt <= HANG_MS)
     const stuck = answering
       ? []
-      : [...this.objects.values()].filter(
+      : mine.filter(
           (o) => o.state === 'loading' && !o.port && o.frame && now - o.touchedAt > LOAD_HANG_MS,
         )
-    if (this.stopping) return
-    if (!silent.length && !stuck.length) return this.trialNext(now)
+    if (!silent.length && !stuck.length) return false
     // Nobody clearly to blame: the suspects run again one at a time (trialNext).
-    const suspects = [...this.objects.values()].filter(
-      (o) => o.state === 'live' || o.state === 'loading',
-    )
+    const suspects = mine.filter((o) => o.state === 'live' || o.state === 'loading')
     // The renderer last answered at the latest pong a silent page got; pages started after that
     // (and the next ping) were waiting behind the hang.
     const since = silent.length ? Math.max(...silent.map((o) => o.pongAt)) + PING_MS : now
@@ -566,18 +592,19 @@ export class CanvasEngine {
       since,
     )
     void this.stopUnresponsive(
+      pool,
       culprit ? (this.objects.get(culprit) ?? null) : null,
       suspects.filter((o) => o.touchedAt <= since),
     )
+    return true
   }
 
-  private async stopUnresponsive(culprit: Obj | null, suspects: Obj[]) {
+  private async stopUnresponsive(pool: number, culprit: Obj | null, suspects: Obj[]) {
     this.stopping = true
     if (culprit) {
       this.hung.set(culprit.view.id, culprit.view.contentHash)
       this.saveHung()
       if (this.entered === culprit.view.id) this.leave()
-      this.unmount(culprit)
       this.markHung(culprit, true)
       this.on.notice(
         'warning',
@@ -586,11 +613,13 @@ export class CanvasEngine {
     } else
       this.on.notice('warning', 'Objects stopped responding. Running them again one at a time.')
     if (this.trial?.o === culprit) this.trial = null
-    // The other pages share its renderer and are frozen with it: end that renderer, then reload them.
-    const ended = await api.stopObjects().catch(() => false)
-    if (this.entered) this.leave()
+    // The rest of its pool shares the renderer and is frozen with it: end it, then reload them. The
+    // culprit's frame stays until then: run alone, it is all that leads to the renderer, and pages
+    // loaded while that one still runs would hang in it too.
+    const ended = await api.stopObjects(pool).catch(() => false)
+    if (this.entered && poolOf(this.entered) === pool) this.leave()
     for (const p of this.objects.values()) {
-      if (p === culprit || p.state === 'unloaded') continue
+      if (p.state === 'unloaded' || poolOf(p.view.id) !== pool) continue
       this.unmount(p)
     }
     if (!culprit) {
@@ -1543,7 +1572,7 @@ export class CanvasEngine {
         o.pongAt = performance.now()
         break
       case 'rate':
-        this.pace.reading(
+        this.paces[poolOf(o.view.id) - 1]?.pace.reading(
           d.fps,
           [...this.objects.values()].filter((x) => x.state === 'live').length,
         )

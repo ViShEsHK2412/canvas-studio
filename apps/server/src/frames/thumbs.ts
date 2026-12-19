@@ -3,9 +3,11 @@
 // with the app. Captures from the app window (window.ts) are preferred when an object is on screen.
 // The page is a Shooter: headless Chrome by default, Electron's offscreen window inside the desktop
 // app (roadmap Phase 6, apps/desktop/main.mjs).
+
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Browser, Page } from 'playwright-core'
+import { objectOrigin } from '../security.ts'
 import { writeFileAtomic } from '../store/atomic.ts'
 
 const SETTLE_MS = 900
@@ -294,7 +296,7 @@ export class ThumbRenderer {
   }
 
   private url(id: string) {
-    return `http://${id}.obj.localhost:${this.opts.port}/`
+    return `${objectOrigin(id, this.opts.port)}/`
   }
 
   private rest() {

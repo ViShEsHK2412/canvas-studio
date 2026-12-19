@@ -181,6 +181,21 @@ export interface MatchedRule {
   important: string[]
 }
 
+/** Object pages are spread over this many renderer processes, so a page that hogs or hangs its own
+ * holds up only the pages it shares it with (research 10, plan 21 step 3). */
+export const POOLS = 4
+
+/** Which process an object runs in, 1 to POOLS. Fixed by its id: a page's own storage belongs to its
+ * address. Objects made one after another land in different ones. */
+export function poolOf(id: string): number {
+  const n = /\d+$/.exec(id)?.[0].slice(-9)
+  const key = n ? Number(n) : [...id].reduce((sum, c) => sum + c.charCodeAt(0), 0)
+  return (key % POOLS) + 1
+}
+
+/** An object's host name. Chromium gives each `h<n>.localhost` site one process. */
+export const objectHost = (id: string) => `${id}.h${poolOf(id)}.localhost`
+
 /** First message, sent with window.postMessage(…, objectOrigin, [port]). */
 export const CONNECT = 'canvas:connect'
 
