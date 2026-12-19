@@ -921,7 +921,7 @@ export function Comments({
                         </span>
                       ) : (
                         <span className={s.rowMeta}>
-                          <span className={s.rowCrumb} dir="auto">
+                          <span className={s.rowCrumb} dir="auto" title={crumb(c.target)}>
                             {crumb(c.target)}
                           </span>
                           {attachedOf(c).length > 0 && (
@@ -934,7 +934,10 @@ export function Comments({
                             </span>
                           )}
                           {c.status !== 'draft' && (
-                            <span className={s.rowStatus}>· {c.status}</span>
+                            <span className={s.rowStatus}>
+                              ·{' '}
+                              {c.delivery === 'missed' ? 'not delivered' : (c.delivery ?? c.status)}
+                            </span>
                           )}
                         </span>
                       )}
@@ -953,6 +956,11 @@ export function Comments({
                 )
               })}
             </ol>
+          )}
+          {list.some((c) => c.delivery === 'missed') && (
+            <p className={s.error} role="alert">
+              Claude Code isn't listening. Type anything there to hand these over.
+            </p>
           )}
           {drafts.length > 0 && !minimized && (
             <footer className={s.foot}>

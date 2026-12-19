@@ -88,6 +88,8 @@ export interface Comment {
   text: string
   status: 'draft' | 'sent' | 'working' | 'done'
   batch?: string
+  /** While it is sent: how far its batch got (apps/server/src/delivery.ts). */
+  delivery?: 'sent' | 'queued' | 'delivered' | 'seen' | 'missed'
   /** Claude's note when resolved; with couldNotDo it stays in the batch until dismissed. */
   note?: string
   couldNotDo?: boolean
