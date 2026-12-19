@@ -289,6 +289,23 @@ function Workbench() {
         onChange={(steps) =>
           setData((d) => (d.state === 'ready' ? { ...d, flow: { ...d.flow, steps } } : d))
         }
+        loadRules={async (step) => {
+          if (step === 's1') return { file: '', rules: [] }
+          if (step === 's2') throw new Error('Failed to fetch')
+          return {
+            file: '',
+            rules: Array.from({ length: 22 }, (_, i) => ({
+              id: `r${i}`,
+              kind: 'never' as const,
+              line: 30 + i * 3,
+              text:
+                i % 4
+                  ? 'A badge on every row → No badge'
+                  : 'transition: all → List exact properties',
+              ...(i % 4 ? {} : { check: 'lint:transition-all' }),
+            })),
+          }
+        }}
         onSkip={(ask, allow) => {
           setToast(`${allow ? 'Allowed' : 'Refused'} the skip of ${ask.step}`)
           setData((d) =>

@@ -103,6 +103,7 @@ export function SkillFlow({
           <SkillFlowPanel
             data={data}
             onChange={save}
+            loadRules={api.flowRules}
             onSkip={(ask, allow) =>
               api
                 .answerSkip(ask, allow)

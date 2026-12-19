@@ -39,6 +39,7 @@ import type {
   FlowTemplates,
   FlowView,
   SkillInfo,
+  SkillRule,
   SkipAsk,
   TaskKind,
 } from '../state/api.ts'
@@ -89,6 +90,8 @@ export type FlowData =
 export interface SkillFlowPanelProps {
   data: FlowData
   onChange: (steps: FlowStep[]) => void
+  /** The rules the canvas read from a step's skill. */
+  loadRules: (step: string) => Promise<{ file: string; rules: SkillRule[] }>
   /** The user's answer to a skip Claude asked for. */
   onSkip: (ask: SkipAsk, allow: boolean) => void
   /** Steps were removed or replaced: the host offers Undo (puts `before` back). */
@@ -171,6 +174,7 @@ const ICON: Record<Status, typeof CircleCheck> = {
 export function SkillFlowPanel({
   data,
   onChange,
+  loadRules,
   onSkip,
   onRemoved,
   templates,
@@ -192,6 +196,24 @@ export function SkillFlowPanel({
   } | null>(null)
   /** The step whose kinds of work are being picked. */
   const [kindsFor, setKindsFor] = useState<string | null>(null)
+  /** The step whose rules are open; `rules` is null until they arrive. */
+  const [rulesFor, setRulesFor] = useState<{
+    skill: string
+    rules: SkillRule[] | null
+    error?: string
+  } | null>(null)
+  const openRules = (step: FlowStep, el: HTMLElement) => {
+    anchor.current = el
+    const mine = { skill: step.skill, rules: null }
+    setRulesFor(mine)
+    // A slow answer must not replace what was opened, or closed, since.
+    const set = (next: { rules: SkillRule[] | null; error?: string }) =>
+      setRulesFor((cur) => (cur === mine ? { ...mine, ...next } : cur))
+    loadRules(step.id).then(
+      ({ rules }) => set({ rules }),
+      (e: Error) => set({ rules: null, error: e.message }),
+    )
+  }
   // The copied or cut block (a step with everything under it); pasted through any + or Ctrl+V.
   const [clip, setClip] = useState<FlowStep[][] | null>(null)
   const anchor = useRef<HTMLElement | null>(null)
@@ -288,6 +310,7 @@ export function SkillFlowPanel({
         anchor.current = el
         setKindsFor(step.id)
       }}
+      onRules={(el) => openRules(step, el)}
       selected={sel.has(step.id)}
       onSelect={(on, add) => {
         if (!add) return setSel(on ? step.id : null)
@@ -529,6 +552,38 @@ export function SkillFlowPanel({
         </Popover>
       )}
       <Popover
+        open={!!rulesFor}
+        onClose={() => setRulesFor(null)}
+        anchor={anchor}
+        label={`Rules of ${rulesFor?.skill ?? 'the skill'}`}
+      >
+        {/* One box through loading and the list, so focus goes in at once and stays. */}
+        {/* biome-ignore lint/a11y/noNoninteractiveTabindex: a scroller the keyboard has to reach */}
+        <div className={s.rules} tabIndex={0} data-autofocus>
+          {rulesFor?.rules?.length ? (
+            <ul>
+              {rulesFor.rules.map((r) => (
+                <li key={r.id}>
+                  <span>{r.text}</span>
+                  <span className={`num ${s.ruleMeta}`}>
+                    Line {r.line}
+                    {r.check && ' · checked by the canvas'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p role="status">
+              {rulesFor?.error
+                ? `Couldn't read the rules: ${rulesFor.error}`
+                : rulesFor?.rules
+                  ? 'This skill lists no rules'
+                  : 'Reading the skill…'}
+            </p>
+          )}
+        </div>
+      </Popover>
+      <Popover
         open={!!kindsStep}
         onClose={() => setKindsFor(null)}
         anchor={anchor}
@@ -639,6 +694,7 @@ function StepCard({
   kinds,
   kindsOpen,
   onKinds,
+  onRules,
   selected,
   onSelect,
   onText,
@@ -661,6 +717,7 @@ function StepCard({
   kinds: TaskKind[]
   kindsOpen: boolean
   onKinds: (el: HTMLElement) => void
+  onRules: (el: HTMLElement) => void
   selected: boolean
   /** `add`: Shift/Ctrl/Cmd was held, so the rest of the selection stays. */
   onSelect: (on: boolean, add?: boolean) => void
@@ -851,6 +908,23 @@ function StepCard({
               hidden={!step.note && !selected}
               onCommit={(t) => onText('note', t)}
             />
+            {selected && (
+              <div className={s.row}>
+                <span className={s.k}>Rules</span>
+                <button
+                  type="button"
+                  className={s.pickKinds}
+                  aria-label={`See the rules of ${step.skill}`}
+                  aria-haspopup="dialog"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRules(e.currentTarget)
+                  }}
+                >
+                  See the list
+                </button>
+              </div>
+            )}
           </div>
         </>
       )}

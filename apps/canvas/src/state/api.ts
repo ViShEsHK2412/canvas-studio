@@ -153,6 +153,15 @@ export interface SkipAsk {
   step: string
   reason: string
 }
+/** One rule read from a skill's text (apps/server/src/rules.ts). */
+export interface SkillRule {
+  id: string
+  kind: 'never' | 'must' | 'end-check'
+  text: string
+  line: number
+  /** The canvas checks it on every build. */
+  check?: string
+}
 export interface FlowView {
   steps: FlowStep[]
   problems: string[]
@@ -299,6 +308,11 @@ export const api = {
   /** The user's answer to a skip; 409 when it is no longer waiting. */
   answerSkip: (ask: SkipAsk, allow: boolean) =>
     call<FlowView>('POST', '/api/flow/skip', { turn: ask.turn, step: ask.step, allow }),
+  flowRules: (step: string) =>
+    call<{ file: string; rules: SkillRule[] }>(
+      'GET',
+      `/api/flow/rules/${encodeURIComponent(step)}`,
+    ),
   skills: () => call<{ skills: SkillInfo[] }>('GET', '/api/skills'),
   flowTemplates: () => call<FlowTemplates>('GET', '/api/flow/templates'),
   /** Saves `steps` as `name`, replacing a template of that name. */
