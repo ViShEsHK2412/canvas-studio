@@ -6,6 +6,8 @@ export type FromObject =
   | { type: 'ready'; href: string }
   /** Answer to `ping`: the page's main thread is free (the canvas's hang guard). */
   | { type: 'pong' }
+  /** Answer to `measure`: frames a second the renderer manages now. None while paused or slowed. */
+  | { type: 'rate'; fps: number }
   | {
       type: 'error'
       message: string
@@ -91,6 +93,9 @@ export type ToObject =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'ping' }
+  | { type: 'measure' }
+  /** Run animation at most this often; 0 is full speed. A reload forgets it. */
+  | { type: 'pace'; hz: number }
   | { type: 'reload' }
   /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel). */
   | { type: 'inspect'; on: boolean; path?: string; measure?: boolean }

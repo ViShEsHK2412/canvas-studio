@@ -3,11 +3,14 @@
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** Never hang: a step that takes longer than `ms` fails with its name. */
-export const limit = (name, p, ms = 90_000) =>
-  Promise.race([
-    p,
-    sleep(ms).then(() => Promise.reject(new Error(`${name} timed out after ${ms / 1000} s`))),
-  ])
+export const limit = (name, p, ms = 90_000) => {
+  let timer
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${name} timed out after ${ms / 1000} s`)), ms)
+  })
+  // Cleared, or the timer would keep a finished bench running until it ends.
+  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+}
 
 // Pan then zoom with wheel events in the app page; frame times from its own rAF (check-app.mjs fps).
 export const motion = () =>

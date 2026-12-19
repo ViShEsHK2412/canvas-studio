@@ -81,15 +81,29 @@
   let frameId = 0
   let asked = false
   let lastFrame = -1
+  // Set while the canvas has too much to draw and this page is not the one looked at: the page's
+  // callbacks and its endless CSS animations then run once per `gap` ms. 0 is full speed.
+  let gap = 0
+  let ranAt = 0
+  let waiting = 0
+  const later = window.setTimeout.bind(window)
+  const every = window.setInterval.bind(window)
   const ask = () => {
     if (asked || paused || !frames.size) return
     asked = true
-    raf(onFrame)
+    const wait = gap && gap - (performance.now() - ranAt)
+    if (wait > 4) {
+      waiting = later(() => {
+        waiting = 0
+        raf(onFrame)
+      }, wait - 4)
+    } else raf(onFrame)
   }
   const onFrame = (t) => {
     asked = false
     if (!paused && t !== lastFrame) {
       lastFrame = t
+      ranAt = performance.now()
       // Only what was waiting when the frame began; one callback may cancel a later one.
       for (const id of [...frames.keys()]) {
         const cb = frames.get(id)
@@ -131,6 +145,69 @@
   window.setInterval = wrapTimer(window.setInterval)
   let pausedAnims = []
   let pausedMedia = []
+  // Endless animations moved by hand while slowed. One that ends is left alone: the page may wait
+  // for its end.
+  const stepped = new Set()
+  let stepper = 0
+  let steppedAt = 0
+  const step = () => {
+    const now = performance.now()
+    const by = Math.min(now - steppedAt, gap * 2)
+    steppedAt = now
+    if (paused) return
+    const all = document.getAnimations()
+    for (const a of stepped) if (!all.includes(a)) stepped.delete(a)
+    for (const a of all) {
+      if (a.playState === 'running' && a.effect?.getComputedTiming().endTime === Infinity) {
+        a.pause()
+        stepped.add(a)
+      }
+      if (stepped.has(a) && a.currentTime !== null)
+        a.currentTime = Number(a.currentTime) + by * a.playbackRate
+    }
+  }
+  const pace = (hz) => {
+    const next = hz > 0 ? 1000 / hz : 0
+    if (next === gap) return
+    gap = next
+    clearInterval(stepper)
+    if (gap) {
+      steppedAt = performance.now()
+      stepper = every(step, gap)
+    } else {
+      if (paused) pausedAnims.push(...stepped)
+      else for (const a of stepped) a.play()
+      stepped.clear()
+    }
+    if (waiting) {
+      clearTimeout(waiting)
+      waiting = 0
+      asked = false
+    }
+    ask()
+  }
+  // How many frames a second the shared renderer manages, from a few frames at full speed.
+  let measuring = false
+  const measure = () => {
+    if (measuring || paused || gap) return
+    measuring = true
+    let first = 0
+    let last = 0
+    let n = 0
+    const look = (t) => {
+      if (paused || gap) {
+        measuring = false
+        return
+      }
+      if (!first) first = t
+      else if (t !== last) n++
+      last = t
+      if (n < 10) return raf(look)
+      measuring = false
+      send({ type: 'rate', fps: Math.round((n * 1000) / (last - first)) })
+    }
+    raf(look)
+  }
   const pause = () => {
     if (paused) return
     paused = true
@@ -282,6 +359,8 @@
       if (d.type === 'css' && typeof d.file === 'string' && typeof d.text === 'string')
         applyCss(d.file, d.text)
       else if (d.type === 'ping') send({ type: 'pong' })
+      else if (d.type === 'pace') pace(d.hz)
+      else if (d.type === 'measure') measure()
       else if (d.type === 'pause') pause()
       else if (d.type === 'resume') resume()
       else if (d.type === 'reload') location.reload()
@@ -303,6 +382,7 @@
   window.__canvasStub = {
     pause,
     resume,
+    pace,
     get paused() {
       return paused
     },

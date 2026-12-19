@@ -8,11 +8,18 @@ type Cb = (t: number) => void
 /** The stub in a bare window whose animation frames are fired by hand. */
 function page() {
   let native: Cb[] = []
+  let clock = 0
+  const timers: ({ cb: () => void; at: number } | null)[] = []
   const errors: unknown[] = []
   const win: Record<string, unknown> = {
     requestAnimationFrame: (cb: Cb) => native.push(cb),
     cancelAnimationFrame: () => {},
-    setTimeout: () => 0,
+    setTimeout: (cb: () => void, ms: number) => timers.push({ cb, at: clock + ms }),
+    clearTimeout: (id: number) => {
+      if (timers[id - 1]) timers[id - 1] = null
+    },
+    clearInterval: () => {},
+    performance: { now: () => clock },
     setInterval: () => 0,
     addEventListener: () => {},
     reportError: (e: unknown) => errors.push(e),
@@ -27,10 +34,16 @@ function page() {
   return {
     raf: win.requestAnimationFrame as (cb: Cb) => number,
     cancel: win.cancelAnimationFrame as (id: number) => void,
-    stub: win.__canvasStub as { pause(): void; resume(): void },
+    stub: win.__canvasStub as { pause(): void; resume(): void; pace(hz: number): void },
     errors,
     /** What the browser does: run everything asked for so far with this frame time. */
     fire(t: number) {
+      clock = t
+      for (const [i, x] of timers.entries())
+        if (x && x.at <= t) {
+          timers[i] = null
+          x.cb()
+        }
       const now = native
       native = []
       for (const cb of now) cb(t)
@@ -92,4 +105,23 @@ test('nothing runs while paused, and the loop goes on after resume', () => {
   p.fire(4)
   p.fire(5)
   expect(seen).toEqual([1, 4, 5])
+})
+
+test('a slowed page keeps to its rate, and goes back to full speed at once', () => {
+  const p = page()
+  const seen: number[] = []
+  const loop: Cb = (t) => {
+    seen.push(t)
+    p.raf(loop)
+  }
+  p.fire(1000)
+  p.raf(loop)
+  p.stub.pace(10)
+  for (let t = 1010; t <= 2000; t += 10) p.fire(t)
+  expect(seen.length).toBeGreaterThanOrEqual(9)
+  expect(seen.length).toBeLessThanOrEqual(11)
+  p.stub.pace(0)
+  seen.length = 0
+  for (let t = 2010; t <= 2100; t += 10) p.fire(t)
+  expect(seen).toHaveLength(10)
 })

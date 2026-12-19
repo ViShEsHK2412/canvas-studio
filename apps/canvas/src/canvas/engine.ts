@@ -22,6 +22,7 @@ import {
 import { type Box, CONNECT, type FromObject, type LintResult, type ToObject } from '@canvas/runtime'
 import { blame } from '../frames/hang.ts'
 import { createMountGate, pickEvictions } from '../frames/liveViews.ts'
+import { BACKGROUND_HZ, createPace } from '../frames/pace.ts'
 import {
   api,
   type ObjectView,
@@ -68,6 +69,8 @@ const LOAD_HANG_MS = 20_000
 /** After a hang nobody could be blamed for, each page runs alone this long before the next starts. */
 const TRIAL_MS = 8000
 const SNAPSHOT_SETTLE_MS = 600
+/** A page is still starting this long after it is ready: its frame rate says nothing yet. */
+const PACE_SETTLE_MS = 2000
 const SNAPSHOT_REFRESH_MS = 15_000
 /** A zoom re-rasters every visible live frame at each step (24–60 fps over them, research/14 §1).
  * So at the start of a zoom the paused frames are captured once and shown as pictures until the
@@ -141,6 +144,8 @@ interface Obj {
   pongAt: number
   /** Last time something could have started its script running: load, reload, a press or a key. */
   touchedAt: number
+  /** Updates a second the page was last told to keep to; 0 is full speed. */
+  hz: number
 }
 
 export interface EngineEvents {
@@ -235,6 +240,10 @@ export class CanvasEngine {
   private hidden = false
   private settleTimer = 0
   private gate = createMountGate()
+  private pace = createPace()
+  /** The object under the pointer, and the one nearest the middle of the window. */
+  private over: string | null = null
+  private nearest: string | null = null
   private wheelStep = createWheelSteps(detectWheelPlatform(navigator.platform, navigator.userAgent))
   private ticker = 0
   private watchdog = 0
@@ -487,6 +496,39 @@ export class CanvasEngine {
   // one most recently loaded, reloaded or used, has the desktop app end the stuck renderer, and
   // reloads the rest. The stopped one stays stopped until its code changes or it is entered again.
 
+  /** The page that keeps full speed: the one in use, else under the pointer, else nearest the middle. */
+  private fullSpeed(): Obj | undefined {
+    for (const id of [this.entered, this.over, this.nearest]) {
+      const o = id ? this.objects.get(id) : undefined
+      if (o?.state === 'live') return o
+    }
+  }
+
+  /** Ask one page how fast the renderer they all share is, once every page has started. */
+  private measurePace(now: number) {
+    if (this.pace.slow || this.moving || this.standIns.size || this.stopping) return
+    const live = [...this.objects.values()].filter(
+      (o) => o.state === 'live' || o.state === 'loading',
+    )
+    if (live.length < 2) return
+    if (live.some((o) => o.state === 'loading' || now - o.readyAt < PACE_SETTLE_MS)) return
+    const o = this.fullSpeed()
+    if (o) this.post(o, { type: 'measure' })
+  }
+
+  /** When the renderer can't keep up, every live page but one runs at BACKGROUND_HZ. */
+  private applyPace() {
+    const live = [...this.objects.values()].filter((o) => o.state === 'live')
+    this.pace.live(live.length)
+    const full = this.fullSpeed()
+    for (const o of live) {
+      const hz = this.pace.slow && o !== full ? BACKGROUND_HZ : 0
+      if (hz === o.hz || !o.port) continue
+      o.hz = hz
+      this.post(o, { type: 'pace', hz })
+    }
+  }
+
   private watch() {
     const now = performance.now()
     const late = now - this.lastWatch > PING_MS * 3
@@ -498,6 +540,7 @@ export class CanvasEngine {
       return
     }
     for (const o of pinged) this.post(o, { type: 'ping' })
+    this.measurePace(now)
     const silent = pinged.filter((o) => o.pongAt && now - o.pongAt > HANG_MS)
     // A page answering means the shared renderer is free: one still loading is only slow.
     const answering = pinged.some((o) => o.pongAt && now - o.pongAt <= HANG_MS)
@@ -655,6 +698,7 @@ export class CanvasEngine {
       readyAt: 0,
       pongAt: 0,
       touchedAt: 0,
+      hz: 0,
       lastSeen: 0,
       snapHash: null,
       lastCapture: 0,
@@ -1495,8 +1539,16 @@ export class CanvasEngine {
       case 'pong':
         o.pongAt = performance.now()
         break
+      case 'rate':
+        this.pace.reading(
+          d.fps,
+          [...this.objects.values()].filter((x) => x.state === 'live').length,
+        )
+        this.applyPace()
+        break
       case 'ready':
         o.readyAt = performance.now()
+        o.hz = 0
         this.post(o, { type: 'ping' })
         if (o.state === 'loading') o.state = 'live'
         {
@@ -1664,6 +1716,7 @@ export class CanvasEngine {
       if (w >= min) want.push({ o, d: Math.hypot(x + w / 2 - cx, y + h / 2 - cy) })
     }
     want.sort((a, b) => a.d - b.d)
+    this.nearest = want[0]?.o.view.id ?? null
     const live = new Set(want.slice(0, LIVE_CAP).map((w) => w.o))
     if (this.entered) {
       const e = this.objects.get(this.entered)
@@ -1679,6 +1732,7 @@ export class CanvasEngine {
       if (!this.gate(now)) break
       this.mount(o)
     }
+    this.applyPace()
     const lastSeen = new Map<string, number>()
     for (const o of this.objects.values())
       if (o.state !== 'unloaded') lastSeen.set(o.view.id, o.lastSeen)
@@ -2788,6 +2842,11 @@ export class CanvasEngine {
 
   private pointerMove(e: PointerEvent) {
     const d = this.drag
+    const over = (e.target as Element | null)?.closest<HTMLElement>('.obj')?.dataset.id ?? null
+    if (over !== this.over) {
+      this.over = over
+      this.applyPace()
+    }
     if (!d) return this.hoverIdle(e)
     if (d.id !== e.pointerId) return
     let dx = e.clientX - d.x
@@ -3116,6 +3175,7 @@ export class CanvasEngine {
         state: o.state,
         hasSnap: o.el.classList.contains('has-snap'),
         errors: o.errors,
+        hz: o.hz,
       })),
       selection: [...this.selection],
       entered: this.entered,

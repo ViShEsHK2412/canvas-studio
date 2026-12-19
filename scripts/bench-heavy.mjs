@@ -85,6 +85,7 @@ async function rates(page, ms = 4000) {
     pages: out,
     missed: [...missed],
     slowest: fps[0] ?? 0,
+    fastest: fps.at(-1) ?? 0,
     median: fps[Math.floor(fps.length / 2)] ?? 0,
     runsPerFrame: round1(out.reduce((s, o) => s + o.runsPerFrame, 0) / Math.max(1, out.length)),
     lost: out.reduce((s, o) => s + o.lost, 0),
@@ -227,6 +228,13 @@ async function bench(n) {
     r.allDrawnMs = await settled(page, since)
     r.gpu = await app.evaluate(({ app: a }) => a.getGPUInfo('basic')).catch(() => null)
 
+    // The canvas needs a few seconds to see that it can't keep up and slow the other pages.
+    await page
+      .waitForFunction(() => window.__canvas.debug().objects.some((o) => o.hz), null, {
+        timeout: 8000,
+        polling: 200,
+      })
+      .catch(() => {})
     step(`n=${n}: all on screen, at rest`)
     await metrics(app)
     r.rest = { ...(await rates(page)), canvasFps: await presenting(page) }
@@ -315,7 +323,7 @@ const speed = (m) => `${m.pan.fps} (${m.pan.p95}) / ${m.zoom.fps} (${m.zoom.p95}
 const cell = (x) => (x === null || x === undefined ? 'never' : `${round1(x / 1000)} s`)
 mkdirSync(join(repo, 'bench'), { recursive: true })
 console.log(
-  '| N | Live / paused | Pages that answered | Pages fps slowest / median | Runs per frame | WebGL lost | Canvas pan / zoom fps (p95 ms) | Focused fps | Around it pan / zoom | All drawn | New variants drawn | Object processes, MB, CPU % | GPU CPU % | Lowest free |',
+  '| N | Live / paused | Pages that answered | Pages fps slowest / median / fastest | Runs per frame | WebGL lost | Canvas pan / zoom fps (p95 ms) | Focused fps | Around it pan / zoom | All drawn | New variants drawn | Object processes, MB, CPU % | GPU CPU % | Lowest free |',
 )
 console.log('|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
 for (const n of values.n.split(',').map(Number)) {
@@ -327,7 +335,7 @@ for (const n of values.n.split(',').map(Number)) {
   )
   const o = r.rest.process.objects ?? { processes: 0, mb: 0, cpu: 0 }
   console.log(
-    `| ${n} | ${r.rest.states.live ?? 0} / ${r.rest.states.paused ?? 0} | ${r.rest.pages.length} | ${r.rest.slowest} / ${r.rest.median} | ${r.rest.runsPerFrame} | ${r.rest.lost} of ${r.rest.webgl} | ` +
+    `| ${n} | ${r.rest.states.live ?? 0} / ${r.rest.states.paused ?? 0} | ${r.rest.pages.length} | ${r.rest.slowest} / ${r.rest.median} / ${r.rest.fastest} | ${r.rest.runsPerFrame} | ${r.rest.lost} of ${r.rest.webgl} | ` +
       `${speed(r.move)} | ${r.focus.fps} | ${speed(r.focus.move)} | ${cell(r.allDrawnMs)} | ` +
       `${r.write ? `${r.write.count}: ${cell(r.write.drawnMs)}` : '-'} | ${o.processes}, ${o.mb}, ${o.cpu} | ${r.rest.process.gpu?.cpu ?? '-'} | ${r.lowestFreeGb} GB |`,
   )
