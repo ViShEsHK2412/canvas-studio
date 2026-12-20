@@ -144,3 +144,120 @@ test('a slowed page keeps to its rate, and goes back to full speed at once', () 
   for (let t = 2010; t <= 2100; t += 10) p.fire(t)
   expect(seen).toHaveLength(10)
 })
+
+/** A page connected to the canvas, with a keyboard; `onKey` is the page's own handler. */
+function keyboard(
+  onKey: (e: { prevented: () => void; change: (to?: string) => void }) => void = () => {},
+) {
+  const on: Record<string, ((e: unknown) => void)[]> = {}
+  const sent: Record<string, unknown>[] = []
+  let changed: unknown[] = []
+  const p = page({
+    addEventListener: (type: string, fn: (e: unknown) => void) => {
+      on[type] = [...(on[type] ?? []), fn]
+    },
+    MutationObserver: class {
+      observe() {
+        changed = []
+      }
+      disconnect() {}
+      takeRecords() {
+        return changed
+      }
+    },
+    document: { getAnimations: () => [], querySelectorAll: () => [], querySelector: () => null },
+    location: { href: 'http://x/' },
+    __canvasConfig: { appOrigin: 'app' },
+  })
+  const port = { postMessage: (m: Record<string, unknown>) => sent.push(m), onmessage: null }
+  for (const fn of on.message ?? [])
+    fn({ origin: 'app', data: { type: 'canvas:connect' }, ports: [port] })
+  sent.length = 0
+  let now = 0
+  return {
+    sent,
+    press(key: string, more: Record<string, unknown> = {}, after = 1) {
+      now += after
+      p.fire(now)
+      const target = more.target ?? { closest: () => null }
+      const e = { key, defaultPrevented: false, target, composedPath: () => [target], ...more }
+      for (const fn of on.keydown ?? []) fn(e)
+      if (!e.defaultPrevented)
+        onKey({
+          prevented: () => {
+            e.defaultPrevented = true
+          },
+          change: (to = 'b') =>
+            changed.push({
+              type: 'attributes',
+              attributeName: 'class',
+              oldValue: 'a',
+              target: { getAttribute: () => to },
+            }),
+        })
+      p.fire(++now)
+    },
+  }
+}
+
+test('Esc reaches the canvas after the page, saying whether the page used it', () => {
+  const plain = keyboard()
+  plain.press('Escape')
+  expect(plain.sent).toEqual([{ type: 'escape', used: false }])
+  const menu = keyboard((e) => e.change())
+  menu.press('Escape')
+  expect(menu.sent).toEqual([{ type: 'escape', used: true }])
+  const closed = keyboard((e) => e.change('a'))
+  closed.press('Escape')
+  expect(closed.sent).toEqual([{ type: 'escape', used: false }])
+})
+
+test('holding Esc says so once, on a page that blocks every key', () => {
+  const k = keyboard((e) => e.prevented())
+  k.press('Escape')
+  for (let i = 0; i < 40; i++) k.press('Escape', { repeat: true }, 30)
+  expect(k.sent).toEqual([
+    { type: 'escape', used: true },
+    { type: 'escape', held: true },
+  ])
+})
+
+test('F asks for full screen, unless the page is taking text or uses F itself', () => {
+  const k = keyboard()
+  k.press('f')
+  k.press('f', { ctrlKey: true })
+  k.press('f', { target: { closest: () => ({}) } })
+  k.press('Enter', { ctrlKey: true, altKey: true })
+  expect(k.sent).toEqual([{ type: 'full-screen' }, { type: 'full-screen' }])
+  const own = keyboard((e) => e.prevented())
+  own.press('f')
+  expect(own.sent).toEqual([])
+})
+
+test('a scroll position Chrome drops while resizing a moved page is put back; a real one is left', () => {
+  const on: Record<string, ((e: unknown) => void)[]> = {}
+  const document = { getAnimations: () => [], querySelectorAll: () => [] }
+  const p = page({
+    document,
+    scrollY: 0,
+    scrollTo: (o: { top: number }) => {
+      p.win.scrollY = o.top
+    },
+    addEventListener: (type: string, fn: (e: unknown) => void) => {
+      on[type] = [...(on[type] ?? []), fn]
+    },
+  })
+  const emit = (type: string) => {
+    for (const fn of on[type] ?? []) fn({ target: document })
+  }
+  p.win.scrollY = 700
+  emit('scroll')
+  p.win.scrollY = 0
+  emit('resize')
+  expect(p.win.scrollY).toBe(700)
+  // The reader goes to the top, then the page is resized.
+  p.win.scrollY = 0
+  emit('scroll')
+  emit('resize')
+  expect(p.win.scrollY).toBe(0)
+})

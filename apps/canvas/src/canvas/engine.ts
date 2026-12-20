@@ -15,6 +15,7 @@ import {
   RULER_SIZE,
   SNAP_THRESHOLD_PX,
   type Guide as SnapGuide,
+  screenToWorld,
   snapRect,
   unionRects,
   zoomAt,
@@ -62,6 +63,7 @@ import {
   snapTo,
 } from './measure.ts'
 import { Overlay, type OverlayFrame } from './overlay.ts'
+import { nearestTo, Present } from './present.ts'
 import type { RoundSpan } from './roundStrip.ts'
 import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
@@ -162,6 +164,23 @@ interface Obj {
   hz: number
 }
 
+/** Canvas tools a page relays keys and the pointer for: none of them show in the full-screen view. */
+const OFF_IN_FULL_SCREEN = new Set<FromObject['type']>([
+  'wheel',
+  'zoom',
+  'pointer',
+  'guide-delete',
+  'guide-key',
+  'key',
+  'pick-toggle',
+])
+/** F, or Figma's Ctrl+Alt+Enter. */
+const fullScreenKey = (e: KeyboardEvent) =>
+  !e.shiftKey &&
+  (e.key === 'Enter'
+    ? e.ctrlKey && e.altKey
+    : e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey)
+
 export interface EngineEvents {
   selection: (ids: string[]) => void
   camera: (camera: Camera) => void
@@ -172,6 +191,8 @@ export interface EngineEvents {
   /** Space or the middle button is held: the hand for as long as it is, then back to the tool. */
   hand?: (on: boolean) => void
   entered: (id: string | null) => void
+  /** A design is about to fill the screen: canvas tools that are on stop first. */
+  presenting?: () => void
   stats: (s: { live: number; paused: number; total: number }) => void
   notice: (
     level: 'info' | 'warning' | 'error',
@@ -280,6 +301,10 @@ export class CanvasEngine {
   private quietCreatesUntil = 0
   private cameraTimer = 0
   private lastVisible: string[] = []
+  /** The full-screen view (planning/24). */
+  private readonly full: Present
+  /** Opens it: one by the name under the pointer, one by the name of the only selected object. */
+  private openButtons: { over: HTMLButtonElement; selected: HTMLButtonElement }
   private disposers: (() => void)[] = []
   private lastDeleted: string[] = []
   /** Ctrl+Z, newest last: a delete (restored from the trash) or a guide change (the list before it). */
@@ -367,8 +392,15 @@ export class CanvasEngine {
         copies: boolean
       } = null
 
-  constructor(stage: HTMLElement, on: EngineEvents, obstacles: () => DOMRect[] = () => []) {
+  constructor(
+    stage: HTMLElement,
+    layer: HTMLElement,
+    on: EngineEvents,
+    obstacles: () => DOMRect[] = () => [],
+  ) {
     this.stage = stage
+    this.full = new Present(layer, () => this.leave())
+    this.openButtons = { over: this.openButton(), selected: this.openButton() }
     this.on = on
     this.obstacles = obstacles
     this.world = document.createElement('div')
@@ -850,11 +882,13 @@ export class CanvasEngine {
     ;(o.label.firstElementChild as HTMLElement).textContent = name
     o.label.title = `${name} · ${v.id}`
     if (sizeChanged && o.snapHash !== v.contentHash) o.lastCapture = 0
+    if (this.full.id === v.id) this.full.fit(v)
   }
 
   private removeObject(id: string) {
     const o = this.objects.get(id)
     if (!o) return
+    if (this.full.id === id) this.gone(o, 'was deleted')
     this.unmount(o)
     this.culled.delete(o)
     o.el.remove()
@@ -922,6 +956,7 @@ export class CanvasEngine {
       // Shown again: fades back in (styles.css .obj.reveal). Never on first load.
       if (!hidden && o.el.classList.contains('collapsed')) o.el.classList.add('reveal')
       o.el.classList.toggle('collapsed', hidden)
+      if (hidden && this.full.id === o.view.id) this.gone(o, 'was hidden')
       if (hidden && o.state !== 'unloaded') this.unmount(o)
     }
   }
@@ -1066,6 +1101,7 @@ export class CanvasEngine {
     this.motion()
     const s = this.size()
     const blockers = this.blockers()
+    const turn = this.full.turn
     let released = false
     const release = () => {
       if (released) return
@@ -1084,7 +1120,7 @@ export class CanvasEngine {
         const blob = await api.captureWindow()
         const full = await createImageBitmap(blob)
         // Too late: the zoom already started over the live frames; keep it that way.
-        if (released) return full.close()
+        if (released || this.full.turn !== turn) return full.close()
         const k = full.width / window.innerWidth
         for (const { o, r } of picks) {
           if (!this.objects.has(o.view.id) || !o.frame) continue
@@ -1389,6 +1425,7 @@ export class CanvasEngine {
     const active = new Set([...this.selection].map((id) => this.objects.get(id)?.view.round))
     for (const { round, el } of this.rounds.values())
       el.classList.toggle('active', active.has(round.id))
+    this.placeOpenButtons()
     this.on.selection([...this.selection])
     this.pushSession()
     this.syncLayers()
@@ -1416,7 +1453,67 @@ export class CanvasEngine {
     this.on.entered(id)
   }
 
+  /** Where the full-screen view opens from: the selected object nearest the middle, else any. */
+  private presentTarget(): string | null {
+    const { width, height } = this.size()
+    const open = [...this.objects.values()].filter((o) => !o.el.classList.contains('collapsed'))
+    const picked = open.filter((o) => this.selection.has(o.view.id))
+    return nearestTo(
+      (picked.length ? picked : open).map(({ view: v }) => v),
+      screenToWorld(this.cam, { x: width / 2, y: height / 2 }),
+    )
+  }
+
+  /** A design's live page over the whole screen; Esc or F puts it back (planning/24). */
+  present(id = this.presentTarget(), fade = false) {
+    if (!id || this.full.id || this.drag || this.stopping) return
+    this.stopFlight()
+    this.on.presenting?.()
+    this.enter(id)
+    const o = this.objects.get(id)
+    if (!o?.frame) return
+    this.full.open(id, o.frame, o.view, fade)
+    o.frame.focus()
+    this.lod()
+  }
+
+  private gone(o: Obj, what: string) {
+    this.leave()
+    this.on.notice('info', `${short(o.view.name.trim() || 'The design')} ${what}.`)
+  }
+
+  private openButton() {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'obj-open'
+    b.title = 'Full screen (F)'
+    // F does the same from the keyboard; Tab goes from object to object here.
+    b.tabIndex = -1
+    // lucide maximize (ISC), the icon set the app uses.
+    b.innerHTML =
+      '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>'
+    for (const type of ['pointerdown', 'dblclick'])
+      b.addEventListener(type, (e) => e.stopPropagation())
+    b.addEventListener('click', () =>
+      this.present(b.closest<HTMLElement>('.obj')?.dataset.id, true),
+    )
+    return b
+  }
+
+  private placeOpenButtons() {
+    const only = this.selection.size === 1 ? [...this.selection][0] : null
+    const place = (b: HTMLButtonElement, id: string | null | undefined) => {
+      const label = id ? this.objects.get(id)?.label : null
+      if (!id || !label) return b.remove()
+      b.setAttribute('aria-label', `Open ${this.nameOf(id)} full screen`)
+      if (b.parentElement !== label) label.append(b)
+    }
+    place(this.openButtons.selected, only)
+    place(this.openButtons.over, this.over === only ? null : this.over)
+  }
+
   leave() {
+    this.full.close()
     const o = this.entered ? this.objects.get(this.entered) : null
     this.entered = null
     queueMicrotask(() => this.syncLayers())
@@ -1565,6 +1662,7 @@ export class CanvasEngine {
   private showFrame(o: Obj, f: HTMLIFrameElement) {
     if (o.frame !== f || o.el.classList.contains('frame-ready')) return
     o.el.classList.add('frame-ready')
+    f.dataset.ready = ''
   }
 
   private connect(o: Obj, f: HTMLIFrameElement) {
@@ -1578,6 +1676,7 @@ export class CanvasEngine {
 
   private fromObject(o: Obj, d: FromObject) {
     if (!d || typeof d !== 'object') return
+    if (this.full.id === o.view.id && OFF_IN_FULL_SCREEN.has(d.type)) return
     switch (d.type) {
       case 'pong':
         o.pongAt = performance.now()
@@ -1677,7 +1776,17 @@ export class CanvasEngine {
           )
         break
       }
+      case 'full-screen':
+        if (this.full.id) this.leave()
+        else this.present(o.view.id)
+        break
       case 'escape':
+        if (this.full.id) {
+          // The page comes first: it closed a menu of its own, so it stays.
+          if (d.held || !d.used) this.leave()
+          break
+        }
+        if (d.held) break
         if (this.on.escape?.()) break
         if (this.entered === o.view.id) this.leave()
         break
@@ -1719,6 +1828,13 @@ export class CanvasEngine {
 
   /** Live budget pass (planning/05 §5): who is live, who pauses, who unloads. */
   private lod() {
+    // Full screen: that page has the machine to itself.
+    if (this.full.id) {
+      for (const o of this.objects.values())
+        if (o.view.id === this.full.id) this.resume(o)
+        else this.pause(o)
+      return this.applyPace()
+    }
     const now = performance.now()
     const s = this.size()
     const margin = 100
@@ -1807,6 +1923,7 @@ export class CanvasEngine {
   private tick() {
     if (this.moving || this.drag || this.hidden) return
     this.lod()
+    if (this.full.id) return
     this.cull()
     void this.captureNext()
   }
@@ -1848,10 +1965,11 @@ export class CanvasEngine {
     picks.sort((a, b) => Number(b.stale) - Number(a.stale))
     this.capturing = true
     const cam = this.cam
+    const turn = this.full.turn
     try {
       const blob = await api.captureWindow()
       // The camera or an object moved while capturing: the rects no longer match the picture.
-      if (this.moving || this.drag || this.cam !== cam) return
+      if (this.moving || this.drag || this.cam !== cam || this.full.turn !== turn) return
       const full = await createImageBitmap(blob)
       const k = full.width / window.innerWidth
       for (const { o, r, hash } of picks) {
@@ -2657,6 +2775,19 @@ export class CanvasEngine {
       this.on.dblclick?.(id)
       if (id) this.enter(id)
     })
+    // Full screen with the keyboard outside the page: nothing behind it hears a key.
+    listen(
+      window,
+      'keydown',
+      (e) => {
+        if (!this.full.id) return
+        e.stopImmediatePropagation()
+        if (e.repeat || (e.key !== 'Escape' && !fullScreenKey(e))) return
+        e.preventDefault()
+        this.leave()
+      },
+      { capture: true },
+    )
     listen(window, 'keydown', (e) => this.keyDown(e))
     const alt = (e: KeyboardEvent) => {
       if (e.key !== 'Alt' || this.alt === (e.type === 'keydown')) return
@@ -2889,6 +3020,7 @@ export class CanvasEngine {
     if (over !== this.over) {
       this.over = over
       this.applyPace()
+      this.placeOpenButtons()
     }
     if (!d) return this.hoverIdle(e)
     if (d.id !== e.pointerId) return
@@ -3074,6 +3206,8 @@ export class CanvasEngine {
     // Esc still goes through: it stops picking, then closes the block.
     if (e.key !== 'Escape' && t.closest('[data-own-keys]')) return
     if (e.key === 'Escape') {
+      // Held down to leave the full-screen view: the rest of the press isn't for the canvas.
+      if (e.repeat) return
       const d = this.drag
       if (d && d.kind !== 'pan') {
         this.drag = null
@@ -3096,6 +3230,12 @@ export class CanvasEngine {
       if (this.entered) this.leave()
       else if (this.selection.size) this.select([], false)
       return
+    }
+    if (fullScreenKey(e) && !e.repeat && !t.closest('select, [role="listbox"], [role="menu"]')) {
+      e.preventDefault()
+      // Ctrl+Enter, without Alt, sends the comments (App).
+      e.stopImmediatePropagation()
+      return this.present()
     }
     if (e.code === 'Space' && !e.repeat) {
       this.spaceDown = true
@@ -3222,10 +3362,12 @@ export class CanvasEngine {
       })),
       selection: [...this.selection],
       entered: this.entered,
+      fullScreen: this.full.id,
     }
   }
 
   destroy() {
+    this.full.destroy()
     clearInterval(this.ticker)
     clearInterval(this.watchdog)
     clearTimeout(this.settleTimer)

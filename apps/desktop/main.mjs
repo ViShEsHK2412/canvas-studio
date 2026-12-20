@@ -197,6 +197,7 @@ async function onServerMessage(m) {
     }
     if (m.op === 'shoot') return reply({ ok: true, ...(await shoot(m)) })
     if (m.op === 'stop-objects') return reply({ ok: await stopObjects(m.pool) })
+    if (m.op === 'full-screen') return reply({ ok: setFull(m.on === true) })
     reply({ ok: false, error: `unknown op ${m.op}` })
   } catch (e) {
     reply({ ok: false, error: String(e?.message ?? e) })
@@ -204,6 +205,17 @@ async function onServerMessage(m) {
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// The canvas's full-screen view (planning/24). The window fills the monitor itself instead of the
+// page asking the browser to: the browser would take Esc for its own, and the page never see it.
+let full = false
+/** @param {boolean} on */
+function setFull(on) {
+  if (!win || win.isDestroyed()) return false
+  full = on
+  win.setFullScreen(on)
+  return true
+}
 
 // The canvas's hang guard: a page stuck in a loop freezes the renderer its pool of pages shares
 // (poolOf in packages/runtime), never the app's own. End that renderer (each of its frames shows as crashed; the canvas reloads
@@ -390,7 +402,31 @@ function openWindow(url) {
   win.on('show', () => visibility(false))
   // Pinch arrives as Ctrl+wheel for the canvas; page zoom would break capture crops.
   wc.on('did-finish-load', () => void wc.setVisualZoomLevelLimits(1, 1))
+  // The system can end full screen too; the page then puts the design back on the canvas.
+  const fullEnded = () =>
+    win?.webContents
+      .executeJavaScript(`window.dispatchEvent(new Event('canvas:full-screen-ended'))`)
+      .catch(() => {})
+  win.on('leave-full-screen', () => {
+    if (!full) return
+    full = false
+    void fullEnded()
+  })
+  // A page that (re)loads starts on the canvas.
+  wc.on('did-finish-load', () => {
+    if (full) setFull(false)
+  })
+  // Holding Esc always leaves, even when the design blocks its keys or hangs: they come here first.
+  let escAt = 0
   wc.on('before-input-event', (_e, input) => {
+    if (input.key === 'Escape') {
+      if (input.type !== 'keyDown') escAt = 0
+      else if (!input.isAutoRepeat) escAt = Date.now()
+      else if (full && escAt && Date.now() - escAt >= 600) {
+        escAt = 0
+        void fullEnded()
+      }
+    }
     if (dev && input.type === 'keyDown' && input.key === 'F12') wc.toggleDevTools()
   })
   wc.on('render-process-gone', (_e, d) => log(`renderer gone: ${d.reason}`))

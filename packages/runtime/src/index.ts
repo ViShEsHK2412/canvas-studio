@@ -19,7 +19,11 @@ export type FromObject =
     }
   | { type: 'console'; level: 'log' | 'info' | 'warn' | 'error'; text: string }
   | { type: 'wheel'; dx: number; dy: number; x: number; y: number; ctrl: boolean; mode: number }
-  | { type: 'escape' }
+  /** Esc, after the page had it. `used`: the page did something with it (closed its own menu).
+   * `held`: kept down, which leaves the full-screen view whatever the page does. */
+  | { type: 'escape'; used?: boolean; held?: boolean }
+  /** F (or Figma's Ctrl+Alt+Enter) that the page didn't use: into the full-screen view, or out. */
+  | { type: 'full-screen' }
   | { type: 'zoom'; zoom: 'in' | 'out' | 'reset' }
   | { type: 'paused' }
   | { type: 'resumed' }

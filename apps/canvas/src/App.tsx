@@ -16,6 +16,7 @@ let toastSeq = 0
 export function App() {
   const stageRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<CanvasEngine | null>(null)
+  const presentRef = useRef<HTMLDivElement>(null)
   const chromeRef = useRef<HTMLDivElement>(null)
   const [tool, setTool] = useState<Tool>('select')
   // Space or the middle button held: the toolbar shows the hand until it is let go.
@@ -38,6 +39,8 @@ export function App() {
   const [panelWidth, setPanelWidth] = useState(0)
   const onPanel = useCallback((open: boolean, w: number) => setPanelWidth(open ? w : 0), [])
   const [picking, setPicking] = useState(false)
+  const pickingRef = useRef(false)
+  pickingRef.current = picking
   /** Which of the two element tools is on while picking: Pick (CSS panel) or Measure. */
   const [pickMode, setPickMode] = useState<'pick' | 'measure'>('pick')
   const measuringRef = useRef(false)
@@ -69,11 +72,13 @@ export function App() {
     }
     notifyRef.current = notify
     const stage = stageRef.current
+    const layer = presentRef.current
     const chrome = chromeRef.current
-    if (!stage || !chrome) return
+    if (!stage || !layer || !chrome) return
     let strip: RoundStrip | null = null
     const engine = new CanvasEngine(
       stage,
+      layer,
       {
         selection: setSelection,
         camera: (c) => setZoom(c.zoom),
@@ -84,6 +89,10 @@ export function App() {
           setEntered(id)
           commentsRef.current?.entered(id)
           if (id === null) inspectorRef.current?.left()
+        },
+        presenting: () => {
+          setTool('select')
+          if (pickingRef.current) inspectorRef.current?.escape()
         },
         object: (id, msg) => {
           inspectorRef.current?.message(id, msg)
@@ -270,6 +279,8 @@ export function App() {
         role="application"
         style={{ right: panelWidth }}
       />
+      {/* The full-screen view (canvas/present.ts): the engine moves a design's live page in here. */}
+      <div ref={presentRef} className="present" />
       <Inspector
         ref={inspectorRef}
         engine={() => engineRef.current}

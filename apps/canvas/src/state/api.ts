@@ -349,6 +349,8 @@ export const api = {
     call<{ stopped: boolean }>('POST', '/api/objects/stop-renderer', { pool }).then(
       (r) => r.stopped,
     ),
+  /** The app window over the whole monitor, and back (desktop app only). */
+  fullScreen: (on: boolean) => call<{ done: boolean }>('POST', '/api/window/full-screen', { on }),
 }
 
 /** WebSocket with automatic reconnect. */

@@ -106,6 +106,8 @@ export interface AppWindow {
   close(): void
   /** Ends the renderer process one pool of object pages shares (a page in it hung). Desktop app only. */
   stopObjects?(pool: number): Promise<boolean>
+  /** The window over the whole monitor, and back. Desktop app only. */
+  fullScreen?(on: boolean): Promise<boolean>
 }
 
 /**

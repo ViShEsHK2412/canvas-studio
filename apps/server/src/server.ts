@@ -469,6 +469,11 @@ export async function startServer({
       res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-store' })
       return void res.end(shot)
     }
+    // The full-screen view: the window over the whole monitor (only the desktop app can).
+    if (parts[1] === 'window' && parts[2] === 'full-screen' && m === 'POST') {
+      const { on } = await readBody(req)
+      return json(res, 200, { done: (await appWindow?.fullScreen?.(on === true)) ?? false })
+    }
     if (parts[1] === 'comments') {
       if (!parts[2] && m === 'GET') return json(res, 200, { comments: comments.list() })
       if (!parts[2] && m === 'POST') {

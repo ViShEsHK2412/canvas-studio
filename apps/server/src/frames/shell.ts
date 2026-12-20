@@ -20,6 +20,7 @@ export type ShellMessage =
   | { t: 'ready'; url: string }
   | { t: 'req'; id: number; op: 'window' }
   | { t: 'req'; id: number; op: 'stop-objects'; pool: number }
+  | { t: 'req'; id: number; op: 'full-screen'; on: boolean }
   | ({ t: 'req'; id: number; op: 'shoot' } & ShotRequest)
   | { t: 'idle' }
 
@@ -48,7 +49,11 @@ export function electronShell(): Shell | null {
   // The channel must not keep the process alive by itself.
   process.channel?.unref()
   const ask = (
-    msg: { op: 'window' } | { op: 'stop-objects'; pool: number } | ({ op: 'shoot' } & ShotRequest),
+    msg:
+      | { op: 'window' }
+      | { op: 'stop-objects'; pool: number }
+      | { op: 'full-screen'; on: boolean }
+      | ({ op: 'shoot' } & ShotRequest),
     ms: number,
   ) =>
     new Promise<Reply>((resolve) => {
@@ -72,6 +77,9 @@ export function electronShell(): Shell | null {
       close() {},
       async stopObjects(pool) {
         return (await ask({ op: 'stop-objects', pool }, 3000)).ok
+      },
+      async fullScreen(on) {
+        return (await ask({ op: 'full-screen', on }, 3000)).ok
       },
     },
     shooter: {

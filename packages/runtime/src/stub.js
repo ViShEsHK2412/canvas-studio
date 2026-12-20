@@ -330,10 +330,46 @@
   )
   const typing = (t) =>
     !!t?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+  // Whether the page does something with this key: it says so, or its elements change (a menu
+  // closing). Known once its own handlers have run.
+  const afterPage = (e, done) => {
+    let used = !!document.querySelector(':popover-open')
+    // Setting an attribute to what it already was is recorded too: closing a closed menu.
+    const look = (changes) => {
+      used ||= changes.some(
+        (c) => c.type === 'childList' || c.target.getAttribute(c.attributeName) !== c.oldValue,
+      )
+    }
+    const seen = new MutationObserver(look)
+    seen.observe(document, { subtree: true, childList: true, attributeOldValue: true })
+    later(() => {
+      look(seen.takeRecords())
+      seen.disconnect()
+      done(used || e.defaultPrevented)
+    }, 0)
+  }
+  let escAt = 0
   addEventListener(
     'keydown',
     (e) => {
-      if (e.key === 'Escape') return send({ type: 'escape' })
+      if (e.key === 'Escape') {
+        if (!e.repeat) {
+          escAt = performance.now()
+          return afterPage(e, (used) => send({ type: 'escape', used }))
+        }
+        if (!escAt || performance.now() - escAt < 600) return
+        escAt = 0
+        return send({ type: 'escape', held: true })
+      }
+      // Full-screen view. Only a page that cancels F keeps it: many pages change all the time.
+      const plainF =
+        e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+      if (
+        !e.repeat &&
+        ((plainF && !typing(e.composedPath()[0])) ||
+          (e.key === 'Enter' && e.ctrlKey && e.altKey && !e.shiftKey))
+      )
+        return later(() => e.defaultPrevented || send({ type: 'full-screen' }), 0)
       // Shift down over the page: the canvas lets a Shift-drag through to select guides.
       if (e.key === 'Shift' && pointerAt && !e.repeat)
         return send({ type: 'pointer', ...pointerAt, shift: true })
@@ -363,6 +399,20 @@
   )
 
   // --- connect -----------------------------------------------------------------------------
+  // Moved between the canvas and the full screen, Chrome now and then drops the page's scroll to the
+  // top while it resizes. Put it back before that frame is drawn: resize runs before scroll does.
+  let scrolled = 0
+  addEventListener(
+    'scroll',
+    (e) => {
+      if (e.target === document) scrolled = window.scrollY
+    },
+    { capture: true, passive: true },
+  )
+  addEventListener('resize', () => {
+    if (scrolled && !window.scrollY) window.scrollTo({ top: scrolled, behavior: 'instant' })
+  })
+
   addEventListener('message', (e) => {
     if (e.origin !== APP || !e.data || e.data.type !== 'canvas:connect' || !e.ports[0]) return
     port = e.ports[0]
