@@ -270,6 +270,9 @@ async function shoot(r) {
     const stuck = shotWins.get(key)
     shotWins.delete(key)
     if (stuck && !stuck.isDestroyed()) {
+      // Closing a window its debugger is still attached to takes the whole app down.
+      const dbg = stuck.webContents.debugger
+      if (dbg.isAttached()) dbg.detach()
       stuck.webContents.forcefullyCrashRenderer()
       stuck.destroy()
     }
@@ -310,6 +313,8 @@ async function shootIn(r, slot) {
     })
     shotWin.webContents.setAudioMuted(true)
     shotWins.set(key, shotWin)
+    // Until a first page is loaded, the debugger below gets no answers.
+    await shotWin.webContents.loadURL('about:blank')
   }
   const wc = shotWin.webContents
   shotWin.setContentSize(r.width, r.height)
