@@ -348,6 +348,32 @@
       done(used || e.defaultPrevented)
     }, 0)
   }
+  // Full-screen view: keys the canvas acts on when the page doesn't use them itself.
+  let presenting = false
+  const ARROWS = { ArrowRight: 'next', ArrowLeft: 'previous' }
+  const OWN_ARROWS =
+    '[role="slider"], [role="tablist"], [role="listbox"], [role="menu"], [role="menubar"], [role="radiogroup"], [role="grid"], [role="tree"], audio, video'
+  const presentKey = (e) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return null
+    if (e.key === 'F6') return e.altKey || e.repeat ? null : 'bar'
+    const step = ARROWS[e.key]
+    if (step && e.altKey) return step
+    const t = e.composedPath()[0]
+    if (e.altKey || typing(t)) return null
+    if (step) return t?.closest?.(OWN_ARROWS) || scrollsSideways(t) ? null : step
+    if (e.repeat) return null
+    return e.code === 'Backquote' ? 'last' : e.key === 'z' ? 'width' : null
+  }
+  const scrollsSideways = (t) => {
+    for (
+      let el = t;
+      el && el !== document.body && el !== document.documentElement;
+      el = el.parentElement
+    )
+      if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX))
+        return true
+    return false
+  }
   let escAt = 0
   addEventListener(
     'keydown',
@@ -370,6 +396,15 @@
           (e.key === 'Enter' && e.ctrlKey && e.altKey && !e.shiftKey))
       )
         return later(() => e.defaultPrevented || send({ type: 'full-screen' }), 0)
+      if (presenting) {
+        const key = presentKey(e)
+        // Alt with an arrow is the browser's Back, and F6 leaves the page: never both.
+        if (key && (e.altKey || key === 'bar')) {
+          e.preventDefault()
+          return send({ type: 'present-key', key })
+        }
+        if (key) return later(() => e.defaultPrevented || send({ type: 'present-key', key }), 0)
+      }
       // Shift down over the page: the canvas lets a Shift-drag through to select guides.
       if (e.key === 'Shift' && pointerAt && !e.repeat)
         return send({ type: 'pointer', ...pointerAt, shift: true })
@@ -413,6 +448,60 @@
     if (scrolled && !window.scrollY) window.scrollTo({ top: scrolled, behavior: 'instant' })
   })
 
+  // Full-screen view: where this page is scrolled to, and the same place in another variant of it.
+  const scroller = () => {
+    const root = document.scrollingElement || document.documentElement
+    if (root.scrollHeight > root.clientHeight + 1) return root
+    const half = (window.innerWidth * window.innerHeight) / 2
+    for (const el of document.querySelectorAll('body *'))
+      if (
+        el.scrollHeight > el.clientHeight + 1 &&
+        el.clientWidth * el.clientHeight >= half &&
+        /auto|scroll/.test(getComputedStyle(el).overflowY)
+      )
+        return el
+    return root
+  }
+  /** Top and height of each main section, from the top of what scrolls. */
+  const sections = (box) => {
+    const whole = box.contains(document.body)
+    let at = box.querySelector('main') || (whole ? document.body : box)
+    // A wrapper around everything is not a section.
+    while (at.children.length === 1 && at.firstElementChild.offsetHeight > box.scrollHeight * 0.8)
+      at = at.firstElementChild
+    const from = (whole ? 0 : box.getBoundingClientRect().top) - box.scrollTop
+    return [...at.children]
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.height >= 120)
+      .map((r) => ({ top: r.top - from, height: r.height }))
+  }
+  const place = () => {
+    const box = scroller()
+    const top = box.scrollTop
+    const max = box.scrollHeight - box.clientHeight
+    const all = sections(box)
+    const k = all.findLastIndex((s) => s.top <= top + 1)
+    return {
+      top,
+      share: max > 0 ? top / max : 0,
+      count: all.length,
+      section: k,
+      within: k < 0 ? 0 : Math.min(1, (top - all[k].top) / all[k].height),
+    }
+  }
+  const goTo = (p) => {
+    const box = scroller()
+    const max = box.scrollHeight - box.clientHeight
+    const all = sections(box)
+    const s = all.length > 1 && all.length === p.count ? all[p.section] : null
+    const top =
+      p.top < 1 ? 0 : p.share > 0.999 ? max : s ? s.top + p.within * s.height : p.share * max
+    // Within a pixel is there already: rounding would creep on every flip back and forth.
+    if (Math.abs(box.scrollTop - top) >= 1) box.scrollTo({ top, behavior: 'instant' })
+    // Answered once the page has drawn there, so it never shows its old place first.
+    raf(() => later(() => send({ type: 'placed' }), 0))
+  }
+
   addEventListener('message', (e) => {
     if (e.origin !== APP || !e.data || e.data.type !== 'canvas:connect' || !e.ports[0]) return
     port = e.ports[0]
@@ -426,6 +515,9 @@
       else if (d.type === 'pause') pause()
       else if (d.type === 'resume') resume()
       else if (d.type === 'reload') location.reload()
+      else if (d.type === 'presenting') presenting = !!d.on
+      else if (d.type === 'where') send({ type: 'place', place: place() })
+      else if (d.type === 'go-to') goTo(d.place)
       else if (d.type === 'inspect')
         withInspector((i) => {
           if (!d.on) return i.stop()

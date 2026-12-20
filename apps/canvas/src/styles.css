@@ -277,7 +277,8 @@ html[data-capturing] .obj.resizing::after {
   z-index: var(--z-menu);
   display: none;
   background: var(--surface-base);
-  overflow: hidden;
+  /* Not hidden: that can still be scrolled, by focus landing in the closed bar. */
+  overflow: clip;
 }
 .present[data-on] {
   display: block;
@@ -302,9 +303,223 @@ html[data-capturing] .obj.resizing::after {
   margin: auto;
   border: 0;
   background: #fff;
+  /* The designs either side wait here, laid out and drawn, so a flip is one frame. */
+  opacity: 0;
+  pointer-events: none;
+}
+.present iframe[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
 }
 .present iframe:not([data-ready]) {
   visibility: hidden;
+}
+/* Side edges of a page narrower than the screen: drag for any width. */
+.present-edge {
+  display: none;
+  position: absolute;
+  inset-block: 0;
+  width: 16px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.present[data-sized] .present-edge {
+  display: block;
+}
+.present-edge[data-side="start"] {
+  right: calc(50% + var(--present-w) / 2);
+}
+.present-edge[data-side="end"] {
+  left: calc(50% + var(--present-w) / 2);
+}
+.present-edge::after {
+  content: "";
+  position: absolute;
+  inset-block: calc(50% - 20px);
+  left: 6px;
+  width: 4px;
+  height: 40px;
+  background: var(--content-tertiary);
+}
+/* The bar (canvas/presentBar.ts): its marks always show along the bottom edge, and the rest slides
+   up when the pointer gets there. */
+.present-bar {
+  position: absolute;
+  inset: auto 0 0;
+  display: flex;
+  height: 44px;
+  background: var(--surface-raised);
+  box-shadow: 0 -1px 0 var(--ring);
+  transform: translateY(40px);
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+.present-bar[data-shown],
+.present-bar:has(:focus-visible) {
+  transform: none;
+  transition-duration: var(--dur-fast);
+}
+.present-bar[data-instant] {
+  transition: none;
+}
+.present-tabs {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(136px, 1fr);
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.present-tab {
+  min-width: 0;
+  padding: 0 12px;
+  border: 0;
+  border-top: 4px solid var(--content-tertiary);
+  background: none;
+  color: var(--content-secondary);
+  font: var(--text-label);
+  text-align: start;
+  cursor: pointer;
+}
+.present-tab span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.present-tab[aria-current] {
+  border-top-color: var(--content-primary);
+  color: var(--content-primary);
+}
+.present-width,
+.present-close {
+  flex: none;
+  height: 40px;
+  margin-top: 4px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  cursor: pointer;
+  transition: color var(--dur-micro) var(--ease-out);
+}
+.present-width {
+  appearance: base-select;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 136px;
+  min-height: 0;
+  padding: 0 12px;
+  color: var(--content-secondary);
+  font: var(--text-label);
+}
+.present-close {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  padding: 0;
+  color: var(--content-tertiary);
+}
+.present-width:open,
+.present-close:active {
+  color: var(--content-primary);
+}
+.present-bar :is(.present-tab, .present-width, .present-close):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.present-width::picker(select) {
+  appearance: base-select;
+  margin-block: 8px;
+  padding: 4px;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--content-primary);
+  font: var(--text-label);
+}
+.present-width::picker-icon {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-block-end: 3px;
+  border: solid currentColor;
+  border-width: 0 1.2px 1.2px 0;
+  rotate: 45deg;
+}
+.present-width selectedcontent {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+.present-width option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-width: 176px;
+  min-height: var(--size-control-m);
+  padding: 0 8px;
+}
+.present-width option[hidden],
+.present-width option::checkmark {
+  display: none;
+}
+.present-width option:checked {
+  background: var(--fill-active);
+}
+.present-width option:is(:hover, :focus-visible) {
+  background: var(--fill-hover);
+  outline: 0;
+}
+.present-width .px {
+  color: var(--content-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+/* A flip from the keyboard names the design above its mark; the tabs stay closed. */
+.present-tag {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  /* The last tab at its narrowest, plus the width menu and close, less 8px: stays on screen. */
+  max-width: 304px;
+  margin: 0;
+  padding: 8px 12px;
+  overflow: hidden;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  font: var(--text-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
+}
+.present-tag[data-shown] {
+  visibility: visible;
+}
+.present-bar:is([data-shown], :has(:focus-visible)) .present-tag {
+  visibility: hidden;
+}
+.present-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (hover: hover) {
+  .present-tab:hover {
+    background: var(--fill-hover);
+    color: var(--content-primary);
+  }
+  .present-width:hover,
+  .present-close:hover {
+    color: var(--content-primary);
+  }
 }
 /* The canvas and its tools behind it: not drawn, and out of reach of Tab and screen readers. */
 .app:has(> .present[data-on])

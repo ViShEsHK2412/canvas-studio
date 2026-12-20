@@ -24,6 +24,12 @@ export type FromObject =
   | { type: 'escape'; used?: boolean; held?: boolean }
   /** F (or Figma's Ctrl+Alt+Enter) that the page didn't use: into the full-screen view, or out. */
   | { type: 'full-screen' }
+  /** A key for the full-screen view that the page didn't use. Only after `presenting`. */
+  | { type: 'present-key'; key: PresentKey }
+  /** Answer to `where`. */
+  | { type: 'place'; place: Place }
+  /** `go-to` is done and drawn. */
+  | { type: 'placed' }
   | { type: 'zoom'; zoom: 'in' | 'out' | 'reset' }
   | { type: 'paused' }
   | { type: 'resumed' }
@@ -91,6 +97,21 @@ export type FromObject =
   /** X-ray boxes and spacing-lint results, in the page's CSS px; null when that layer is off. */
   | { type: 'layers'; xray: Box[] | null; lint: LintResult | null }
 
+export type PresentKey = 'next' | 'previous' | 'last' | 'width' | 'bar'
+
+/** Where a page is scrolled to, in terms another variant of it can follow. */
+export interface Place {
+  /** px from the top. */
+  top: number
+  /** Share of the whole scroll, 0 to 1. */
+  share: number
+  /** Main sections on the page, the one at the top of the screen (-1 before the first), and how far
+   * through it. */
+  count: number
+  section: number
+  within: number
+}
+
 /** Messages the app sends to the stub. */
 export type ToObject =
   | { type: 'css'; file: string; text: string }
@@ -101,6 +122,11 @@ export type ToObject =
   /** Run animation at most this often; 0 is full speed. A reload forgets it. */
   | { type: 'pace'; hz: number }
   | { type: 'reload' }
+  /** This page fills the screen: send the full-screen view's keys. A reload forgets it. */
+  | { type: 'presenting'; on: boolean }
+  /** Where is it scrolled to? Answered with `place`. */
+  | { type: 'where' }
+  | { type: 'go-to'; place: Place }
   /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel). */
   | { type: 'inspect'; on: boolean; path?: string; measure?: boolean }
   | { type: 'pick-at'; x: number; y: number }

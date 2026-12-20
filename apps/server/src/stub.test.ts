@@ -176,6 +176,8 @@ function keyboard(
   let now = 0
   return {
     sent,
+    tell: (data: unknown) =>
+      (port.onmessage as unknown as (m: { data: unknown }) => void)({ data }),
     press(key: string, more: Record<string, unknown> = {}, after = 1) {
       now += after
       p.fire(now)
@@ -260,4 +262,85 @@ test('a scroll position Chrome drops while resizing a moved page is put back; a 
   emit('scroll')
   emit('resize')
   expect(p.win.scrollY).toBe(0)
+})
+
+test('full-screen keys are passed on only while full screen, and only when the page leaves them', () => {
+  const k = keyboard()
+  k.press('ArrowRight')
+  expect(k.sent).toEqual([])
+  k.tell({ type: 'presenting', on: true })
+  k.press('ArrowRight')
+  k.press('ArrowLeft', { altKey: true, preventDefault: () => {} })
+  k.press('z')
+  k.press('ArrowRight', { target: { closest: () => ({}) } })
+  expect(k.sent.map((m) => m.key)).toEqual(['next', 'previous', 'width'])
+  const own = keyboard((e) => e.prevented())
+  own.tell({ type: 'presenting', on: true })
+  own.press('ArrowRight')
+  expect(own.sent).toEqual([])
+})
+
+test('the same place in a variant: section and share of it, else the share of the page', () => {
+  /** A page of sections, scrolled to `top`. */
+  const variant = (heights: number[], top: number) => {
+    const sent: Record<string, unknown>[] = []
+    const on: ((e: unknown) => void)[] = []
+    const height = heights.reduce((a, b) => a + b, 0)
+    const body = {
+      children: heights.map((h, i) => ({
+        getBoundingClientRect: () => ({
+          top: heights.slice(0, i).reduce((a, b) => a + b, 0) - box.scrollTop,
+          height: h,
+        }),
+      })),
+    }
+    const box = {
+      scrollTop: top,
+      scrollHeight: height,
+      clientHeight: 500,
+      contains: () => true,
+      querySelector: () => null,
+      scrollTo: (to: { top: number }) => {
+        box.scrollTop = to.top
+      },
+    }
+    const p = page({
+      document: {
+        getAnimations: () => [],
+        querySelectorAll: () => [],
+        body,
+        scrollingElement: box,
+      },
+      location: { href: 'http://x/' },
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        if (type === 'message') on.push(fn)
+      },
+      __canvasConfig: { appOrigin: 'app' },
+    })
+    const port = { postMessage: (m: Record<string, unknown>) => sent.push(m), onmessage: null }
+    for (const fn of on) fn({ origin: 'app', data: { type: 'canvas:connect' }, ports: [port] })
+    const tell = port.onmessage as unknown as (m: { data: unknown }) => void
+    return {
+      box,
+      where: () => {
+        tell({ data: { type: 'where' } })
+        return sent.at(-1)?.place
+      },
+      goTo: (place: unknown) => {
+        tell({ data: { type: 'go-to', place } })
+        p.fire(1)
+        p.fire(2)
+        expect(sent.at(-1)).toEqual({ type: 'placed' })
+        return box.scrollTop
+      },
+    }
+  }
+  const from = variant([600, 1000, 800], 1100)
+  expect(variant([400, 2000, 800], 0).goTo(from.where())).toBe(1400)
+  // 1100 of 1900 px, in a page of other sections.
+  expect(variant([1000, 1400], 0).goTo(from.where())).toBe(1100)
+  from.box.scrollTop = 1900
+  expect(variant([400, 2000, 800], 0).goTo(from.where())).toBe(2700)
+  from.box.scrollTop = 0
+  expect(variant([400, 2000, 800], 900).goTo(from.where())).toBe(0)
 })

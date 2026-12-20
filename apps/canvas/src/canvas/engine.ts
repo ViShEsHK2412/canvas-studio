@@ -27,6 +27,7 @@ import {
   type LintResult,
   objectHost,
   POOLS,
+  type PresentKey,
   poolOf,
   type ToObject,
 } from '@canvas/runtime'
@@ -63,7 +64,8 @@ import {
   snapTo,
 } from './measure.ts'
 import { Overlay, type OverlayFrame } from './overlay.ts'
-import { nearestTo, Present } from './present.ts'
+import { flipOrder, nearestTo, Present, presentKey } from './present.ts'
+import { PresentBar } from './presentBar.ts'
 import type { RoundSpan } from './roundStrip.ts'
 import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
@@ -303,6 +305,12 @@ export class CanvasEngine {
   private lastVisible: string[] = []
   /** The full-screen view (planning/24). */
   private readonly full: Present
+  private readonly bar: PresentBar
+  /** The design a flip is on its way to: more presses count on from it. */
+  private flipTo: string | null = null
+  private flipping = false
+  /** Pages asked something during a flip, and where the answer goes. */
+  private answers = new Map<Obj, (d: FromObject) => void>()
   /** Opens it: one by the name under the pointer, one by the name of the only selected object. */
   private openButtons: { over: HTMLButtonElement; selected: HTMLButtonElement }
   private disposers: (() => void)[] = []
@@ -400,6 +408,17 @@ export class CanvasEngine {
   ) {
     this.stage = stage
     this.full = new Present(layer, () => this.leave())
+    this.bar = new PresentBar(layer, {
+      go: (id) => void this.flip(id, false),
+      leave: () => this.leave(),
+      width: (choice, done) => {
+        this.full.choose(choice, done)
+        this.bar.size(this.full.shown())
+        this.bar.show(1200)
+      },
+      pageWidth: () => this.full.width(),
+      page: () => this.fullPage(),
+    })
     this.openButtons = { over: this.openButton(), selected: this.openButton() }
     this.on = on
     this.obstacles = obstacles
@@ -882,7 +901,7 @@ export class CanvasEngine {
     ;(o.label.firstElementChild as HTMLElement).textContent = name
     o.label.title = `${name} · ${v.id}`
     if (sizeChanged && o.snapHash !== v.contentHash) o.lastCapture = 0
-    if (this.full.id === v.id) this.full.fit(v)
+    this.full.fit(v)
   }
 
   private removeObject(id: string) {
@@ -1435,7 +1454,11 @@ export class CanvasEngine {
   enter(id: string) {
     const o = this.objects.get(id)
     if (!o) return
-    if (this.entered && this.entered !== id) this.leave()
+    if (this.entered && this.entered !== id) {
+      // A flip: the full-screen view stays.
+      if (this.full.id === id) this.unenter()
+      else this.leave()
+    }
     this.entered = id
     this.select([id], false)
     // Entering a stopped object runs it again.
@@ -1473,8 +1496,121 @@ export class CanvasEngine {
     const o = this.objects.get(id)
     if (!o?.frame) return
     this.full.open(id, o.frame, o.view, fade)
+    this.post(o, { type: 'presenting', on: true })
     o.frame.focus()
     this.lod()
+    this.bar.show(2000, true)
+  }
+
+  private fullPage() {
+    if (this.full.id) this.objects.get(this.full.id)?.frame?.focus()
+  }
+
+  /** The round's designs in the order they are flipped through. Stopped ones are left out. */
+  private flipIds(): string[] {
+    const { id } = this.full
+    const round = id && this.objects.get(id)?.view.round
+    return flipOrder(
+      [...this.objects.values()]
+        .filter(
+          (o) =>
+            o.view.round === round &&
+            (o.view.id === id || !(o.el.classList.contains('collapsed') || this.isHung(o))),
+        )
+        .map((o) => o.view),
+    )
+  }
+
+  /** Full screen: the bar's tabs, and the pages a flip is likely to want, kept loaded. */
+  private syncFull() {
+    const { id, last } = this.full
+    if (!id) return
+    const ids = this.flipIds()
+    this.bar.draw(
+      ids.map((x) => ({ id: x, name: this.nameOf(x) })),
+      this.flipTo ?? id,
+    )
+    this.bar.size(this.full.shown())
+    const at = ids.indexOf(id)
+    const keep: { id: string; frame: HTMLIFrameElement; view: ObjectView }[] = []
+    for (const x of new Set([this.flipTo, ids[at + 1], ids[at - 1], last])) {
+      const o = x && x !== id && ids.includes(x) ? this.objects.get(x) : null
+      if (!o || this.stopping || this.onTrial.includes(o)) continue
+      if (o.state === 'unloaded') this.mount(o)
+      if (o.frame) keep.push({ id: o.view.id, frame: o.frame, view: o.view })
+      // Told now, not when it is shown: a key pressed right after a flip would get there first.
+      this.post(o, { type: 'presenting', on: true })
+    }
+    this.full.hold(keep)
+  }
+
+  /** A key for the full-screen view, pressed in the bar or passed on by the page. */
+  private fullKey(key: PresentKey) {
+    if (key === 'bar') return this.bar.focused ? this.fullPage() : this.bar.focus()
+    if (key === 'width') {
+      this.full.choose(this.full.other())
+      this.bar.size(this.full.shown())
+      return this.bar.show(1200, true)
+    }
+    const ids = this.flipIds()
+    const at = ids.indexOf(this.flipTo ?? this.full.id ?? '')
+    const to = key === 'last' ? this.full.last : ids[at + (key === 'next' ? 1 : -1)]
+    if (to && ids.includes(to)) void this.flip(to, true)
+    else this.bar.name(1200)
+  }
+
+  /** Another design of the round, at the same place on the page. Asked again on the way, it goes on
+   * to the newest one asked for. */
+  private async flip(id: string, keyboard: boolean) {
+    if (!this.full.id) return
+    this.flipTo = id
+    if (this.flipping) return
+    this.flipping = true
+    while (this.flipTo && this.flipTo !== this.full.id)
+      if (!(await this.flipOnce(this.flipTo))) break
+    this.flipping = false
+    this.flipTo = null
+    if (!this.full.id) return
+    this.syncFull()
+    if (keyboard) this.bar.name(1200)
+    else this.bar.show(1200)
+  }
+
+  private async flipOnce(to: string): Promise<boolean> {
+    const { turn, id } = this.full
+    this.syncFull()
+    const from = this.objects.get(id ?? '')
+    const o = this.objects.get(to)
+    if (!from || !o) return false
+    const [said] = await Promise.all([this.ask(from, { type: 'where' }, 60), this.drawn(o, 1500)])
+    if (said?.type === 'place') await this.ask(o, { type: 'go-to', place: said.place }, 120)
+    if (this.full.turn !== turn || this.objects.get(to) !== o || !this.full.show(to)) return false
+    const inBar = this.bar.focused
+    this.enter(to)
+    if (inBar) this.bar.focus()
+    this.lod()
+    return true
+  }
+
+  /** Asks a page something; null when it is too busy to answer in time. */
+  private ask(o: Obj, msg: ToObject, ms: number): Promise<FromObject | null> {
+    return new Promise((resolve) => {
+      const done = (d: FromObject | null) => {
+        clearTimeout(timer)
+        this.answers.delete(o)
+        resolve(d)
+      }
+      const timer = window.setTimeout(() => done(null), ms)
+      this.answers.set(o, done)
+      this.post(o, msg)
+    })
+  }
+
+  /** The page has painted, or `ms` went by. */
+  private async drawn(o: Obj, ms: number) {
+    const end = performance.now() + ms
+    while (o.frame?.dataset.ready === undefined && performance.now() < end)
+      await new Promise((r) => setTimeout(r, 16))
   }
 
   private gone(o: Obj, what: string) {
@@ -1513,16 +1649,23 @@ export class CanvasEngine {
   }
 
   leave() {
+    for (const o of this.objects.values())
+      if (o.frame) this.post(o, { type: 'presenting', on: false })
+    this.flipTo = null
     this.full.close()
+    this.bar.close()
+    this.unenter()
+    this.stage.focus()
+    this.on.entered(null)
+  }
+
+  private unenter() {
     const o = this.entered ? this.objects.get(this.entered) : null
     this.entered = null
     queueMicrotask(() => this.syncLayers())
-    if (o) {
-      o.el.classList.remove('entered')
-      if (o.frame) o.frame.tabIndex = -1
-    }
-    this.stage.focus()
-    this.on.entered(null)
+    if (!o) return
+    o.el.classList.remove('entered')
+    if (o.frame) o.frame.tabIndex = -1
   }
 
   async deleteSelection() {
@@ -1699,6 +1842,7 @@ export class CanvasEngine {
         }
         if (o.state === 'paused' || this.hidden || (this.moving && o.view.id !== this.entered))
           this.post(o, { type: 'pause' })
+        if (this.full.id) this.post(o, { type: 'presenting', on: true })
         // A reload loses the page's layers: ask again.
         if (this.layerData.has(o.view.id))
           this.post(o, { type: 'layers', xray: this.xrayOn, lint: this.lintOn })
@@ -1780,6 +1924,14 @@ export class CanvasEngine {
         if (this.full.id) this.leave()
         else this.present(o.view.id)
         break
+      case 'present-key':
+        // From any page: a key pressed just before a flip can arrive just after it.
+        if (this.full.id) this.fullKey(d.key)
+        break
+      case 'place':
+      case 'placed':
+        this.answers.get(o)?.(d)
+        break
       case 'escape':
         if (this.full.id) {
           // The page comes first: it closed a menu of its own, so it stays.
@@ -1833,6 +1985,7 @@ export class CanvasEngine {
       for (const o of this.objects.values())
         if (o.view.id === this.full.id) this.resume(o)
         else this.pause(o)
+      this.syncFull()
       return this.applyPace()
     }
     const now = performance.now()
@@ -2782,9 +2935,13 @@ export class CanvasEngine {
       (e) => {
         if (!this.full.id) return
         e.stopImmediatePropagation()
-        if (e.repeat || (e.key !== 'Escape' && !fullScreenKey(e))) return
+        // The open width menu has its own keys; Esc closes it first.
+        if ((e.target as HTMLElement).closest('select:open')) return
+        const key = presentKey(e)
+        if (!key && (e.repeat || (e.key !== 'Escape' && !fullScreenKey(e)))) return
         e.preventDefault()
-        this.leave()
+        if (key) this.fullKey(key)
+        else this.leave()
       },
       { capture: true },
     )
@@ -3368,6 +3525,7 @@ export class CanvasEngine {
 
   destroy() {
     this.full.destroy()
+    this.bar.destroy()
     clearInterval(this.ticker)
     clearInterval(this.watchdog)
     clearTimeout(this.settleTimer)
