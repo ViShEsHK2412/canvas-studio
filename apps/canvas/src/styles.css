@@ -548,6 +548,60 @@ html[data-capturing] .obj.resizing::after {
 .present-comment[aria-pressed="true"] {
   color: var(--accent);
 }
+/* Links between screens (canvas/presentLinks.ts): there at once, gone by itself. */
+.present-links {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  opacity: 0;
+  pointer-events: none;
+  isolation: isolate;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+.present-links[data-on] {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+.present-links > div {
+  /* ds-allow raw-color: white outside and dark inside keep the blue visible on a page of any colour */
+  position: absolute;
+  box-shadow:
+    0 0 0 4px #fff,
+    inset 0 0 0 1px rgb(0 0 0 / 0.5);
+}
+/* Above every white edge, so links side by side keep their whole ring. */
+.present-links > div::after {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  outline: 2px solid var(--accent);
+  content: "";
+}
+.present-links > [data-missing]::after {
+  outline-style: dashed;
+}
+/* Above the bar, whether it is open or not, like the comments' own notice. */
+.present-notice {
+  position: absolute;
+  bottom: 60px;
+  left: 50%;
+  width: max-content;
+  max-width: min(480px, 100% - 32px);
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--content-primary);
+  font: var(--text-label);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  translate: -50% 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.present-notice[data-shown] {
+  visibility: visible;
+}
 /* The canvas and its tools behind it: not drawn, and out of reach of Tab and screen readers. The
    comments on this design stay (comments/Comments.tsx). */
 .app:has(> .present[data-on])

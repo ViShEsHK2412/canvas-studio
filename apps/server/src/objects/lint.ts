@@ -15,6 +15,7 @@ export const LINT_RULES = [
   'no-inline-styles',
   'transition-all',
   'reduced-motion',
+  'broken-link',
 ] as const
 export type LintRule = (typeof LINT_RULES)[number]
 
@@ -35,6 +36,8 @@ export interface LintOptions {
   /** The project's DESIGN.md: its tokens and scales become the rules, and tokens minted outside
    *  it (or redefined with another value) are flagged. */
   design?: DesignSystem | undefined
+  /** Whether a `data-go` link leads to a design. Without it, where links go isn't checked. */
+  linked?: (to: string) => boolean
 }
 
 interface Sheet {
@@ -371,8 +374,46 @@ export function lintObject(files: Record<string, string>, opts: LintOptions = {}
       })
   }
 
+  // broken-link: a data-go (links between screens) that names no design, or that Tab can't reach.
+  // A value a script fills in is left alone.
+  for (const [file, src] of inline) {
+    const html = src.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' '))
+    for (const m of html.matchAll(
+      /<([a-z][\w-]*)\b([^<>]*?\sdata-go\s*=\s*(?:"([^"]*)"|'([^']*)')[^<>]*)>/gi,
+    )) {
+      const to = plain(m[3] ?? m[4] ?? '').trim()
+      if (to.includes('${')) continue
+      const at = { rule: 'broken-link', file, line: lineAt(src, m.index ?? 0) } as const
+      const text = short(`data-go="${to}"`)
+      if (to.toLowerCase() !== 'back' && opts.linked?.(to) === false)
+        add({
+          ...at,
+          text,
+          fix: 'No design in this round has that name. Create it or fix the name.',
+        })
+      const tag = (m[1] ?? '').toLowerCase()
+      const reach =
+        /^(?:button|form|input)$/.test(tag) ||
+        (tag === 'a' ? /\shref\s*=/i : /\stabindex\s*=/i).test(m[2] ?? '')
+      if (!reach)
+        add({
+          ...at,
+          text: short(`<${tag} ${text}>`),
+          fix: 'The keyboard can\'t reach it. Put data-go on a button, a form or an <a href="#">.',
+        })
+    }
+  }
+
   return group(findings)
 }
+
+const plain = (s: string) =>
+  s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
 
 /** sRGB hex or rgb() → OKLab, for "closest token" (ΔE as in design-evals). Others: undefined. */
 export function oklab(c: string): [number, number, number] | undefined {

@@ -391,7 +391,12 @@ export function createMcp(deps: McpDeps) {
   // --- design lint (planning 20 step 1): static, so it runs on every write ------------------------
   const lintOf = (id: string): Finding[] => {
     try {
-      return lintObject(store.readObject(id).files, deps.lintOptions?.())
+      const { round } = store.manifest(id)
+      const { objects } = store.view()
+      const same = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+      const linked = (to: string) =>
+        objects.some((o) => o.id === to || (o.round === round && same(o.name) === same(to)))
+      return lintObject(store.readObject(id).files, { ...deps.lintOptions?.(), linked })
     } catch {
       return []
     }
@@ -1420,7 +1425,7 @@ export function createMcp(deps: McpDeps) {
             .boolean()
             .optional()
             .describe(
-              'Also run the design lint over its CSS and HTML: raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion',
+              'Also run the design lint over its CSS and HTML: raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion, links between screens that go nowhere',
             ),
           quality: z
             .boolean()

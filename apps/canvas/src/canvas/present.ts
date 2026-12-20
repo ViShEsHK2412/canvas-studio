@@ -46,8 +46,22 @@ export function flipOrder(
   return rows.flatMap((r) => r.sort((a, c) => a.x - c.x).map((b) => b.id))
 }
 
+export type FullKey = PresentKey | 'comment' | 'restart' | 'links'
+
+const LETTERS: Record<string, FullKey> = { z: 'width', c: 'comment', r: 'restart', l: 'links' }
+
+/** The design a `data-go` names: one of the round by name, the first in canvas order, else by id. */
+export function linkTarget(
+  to: string,
+  round: { id: string; name: string }[],
+  has: (id: string) => boolean,
+): string | null {
+  const same = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+  return round.find((d) => same(d.name) === same(to))?.id ?? (has(to) ? to : null)
+}
+
 /** The full-screen view's key in a press outside the page (stub.js does the same inside it). */
-export function presentKey(e: KeyboardEvent): PresentKey | 'comment' | null {
+export function presentKey(e: KeyboardEvent): FullKey | null {
   if (e.ctrlKey || e.metaKey || e.shiftKey) return null
   if (e.key === 'F6') return e.altKey || e.repeat ? null : 'bar'
   const step = e.key === 'ArrowRight' ? 'next' : e.key === 'ArrowLeft' ? 'previous' : null
@@ -55,7 +69,7 @@ export function presentKey(e: KeyboardEvent): PresentKey | 'comment' | null {
   if (e.altKey || (e.target as Element | null)?.closest?.('select')) return null
   if (step || e.repeat) return step
   if (e.code === 'Backquote') return 'last'
-  return e.key === 'z' ? 'width' : e.key.toLowerCase() === 'c' ? 'comment' : null
+  return LETTERS[e.key.toLowerCase()] ?? null
 }
 
 /** Widths below `under` are a phone's, and get a phone's height; wider ones get the screen's. */

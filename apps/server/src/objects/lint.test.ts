@@ -162,6 +162,21 @@ lint:
     expect(lintObject({ 'styles.css': '.a{color:red;}{{{' })).toEqual([])
   })
 
+  it('finds links between screens that go nowhere, or that the keyboard cannot reach', () => {
+    const linked = (to: string) => to === 'Terms & rules'
+    const html = `<!-- <div data-go="Old"> -->
+<button data-go="Terms &amp; rules">ok</button><a href="#" data-go='back'>ok</a>
+<form data-go="Home"></form>
+<div class="card" data-go="Terms &amp; rules"></div>
+<script>x = \`<button data-go="\${name}">\`</script>`
+    const f = lintObject({ 'index.html': html }, { linked })
+    expect(f.map((x) => [x.rule, x.line, x.text])).toEqual([
+      ['broken-link', 3, 'data-go="Home"'],
+      ['broken-link', 4, '<div data-go="Terms & rules">'],
+    ])
+    expect(lintObject({ 'index.html': '<button data-go="Home">' })).toEqual([])
+  })
+
   it('groups repeats and reports only what an edit added', () => {
     const before = lintObject({ 'styles.css': ':root{--c:#000}.a{color:#111}.b{color:#111}' })
     expect(before).toHaveLength(1)

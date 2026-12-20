@@ -28,6 +28,16 @@ export type FromObject =
   | { type: 'present-key'; key: PresentKey }
   /** C that the page didn't use: commenting on or off. Only after `presenting`. */
   | { type: 'comment-key' }
+  /** R that the page didn't use: start this screen over. Only after `presenting`. */
+  | { type: 'restart-key' }
+  /** A `data-go` link was used: the name or id of a design, or "back". Only after `presenting`. */
+  | { type: 'go'; to: string }
+  /** Where this page's links go, sent when `presenting` finds them changed. */
+  | { type: 'links'; to: string[] }
+  /** A click on nothing, or `show-links`, on a page that has links: those on screen. */
+  | { type: 'links-seen'; links: { to: string; boxes: Box[] }[] }
+  /** The page scrolled or changed size since `links-seen`. */
+  | { type: 'links-moved' }
   /** Boxes of the elements asked for with `follow`, by path: null when there is none to see at this
    * width, `out` when it is scrolled out of sight. */
   | { type: 'followed'; boxes: Record<string, (Box & { out?: boolean }) | null> }
@@ -135,7 +145,10 @@ export type ToObject =
   | { type: 'presenting'; on: boolean }
   /** Where is it scrolled to? Answered with `place`. */
   | { type: 'where' }
-  | { type: 'go-to'; place: Place }
+  /** `exact`: the same page at the same width, so its own scroll position and not its sections. */
+  | { type: 'go-to'; place: Place; exact?: boolean }
+  /** Answered with `links-seen` when the page has links. */
+  | { type: 'show-links' }
   /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel).
    * `comment`: commenting in the full-screen view, where the page gets no click until it is off, and
    * Enter picks the focused element. */

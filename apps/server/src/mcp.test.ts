@@ -730,6 +730,20 @@ describe('step 9: fewer tools, undo, retry hints, a stable tool list', () => {
 })
 
 describe('planning 20: design lint on every write', () => {
+  it('knows the screens of the round a link can lead to', async () => {
+    const page = (body: string) => ({ 'index.html': `<!doctype html>${body}` })
+    const r = await call('create_objects', {
+      round: { name: 'Flow' },
+      objects: [
+        { name: 'Sign in', files: page('<form data-go="Dashboard"><button>Go</button></form>') },
+        { name: 'Dashboard', files: page('<button data-go="Settings">Settings</button>') },
+      ],
+    })
+    const links = (o: { lint?: { first: { rule: string; text: string }[] } }) =>
+      (o.lint?.first ?? []).filter((f) => f.rule === 'broken-link').map((f) => f.text)
+    expect(r.objects.map(links)).toEqual([[], ['data-go="Settings"']])
+  })
+
   it('reports lint on create, then only what each edit added or fixed', async () => {
     const made = await call('create_objects', {
       round: { name: 'Lint' },

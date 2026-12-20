@@ -406,3 +406,78 @@ test('followed elements are reported when they move, and not while they stay', (
   p.fire(7)
   expect(boxes()).toHaveLength(2)
 })
+
+/** A page with one `data-go` button, and a way to click it. */
+function linked(onPage: (e: { defaultPrevented: boolean }) => void = () => {}) {
+  const on: Record<string, ((e: unknown) => void)[]> = {}
+  const sent: Record<string, unknown>[] = []
+  const button = {
+    getAttribute: (name: string) => (name === 'data-go' ? ' Dashboard ' : null),
+    matches: (s: string) => s.includes('button') || s.startsWith('[data-go]'),
+  }
+  const p = page({
+    addEventListener: (type: string, fn: (e: unknown) => void, capture?: unknown) => {
+      const list = on[type] ?? []
+      on[type] = capture === true ? [fn, ...list] : [...list, fn]
+    },
+    document: {
+      getAnimations: () => [],
+      querySelectorAll: (s: string) => (s === '[data-go]' ? [button] : []),
+      querySelector: () => null,
+    },
+    location: { href: 'http://x/' },
+    __canvasConfig: { appOrigin: 'app' },
+  })
+  const port = { postMessage: (m: Record<string, unknown>) => sent.push(m), onmessage: null }
+  for (const fn of on.message ?? [])
+    fn({ origin: 'app', data: { type: 'canvas:connect' }, ports: [port] })
+  let now = 0
+  return {
+    sent: (type: string) => sent.filter((m) => m.type === type),
+    tell: (data: unknown) =>
+      (port.onmessage as unknown as (m: { data: unknown }) => void)({ data }),
+    /** `stopped`: the page stops the click before it reaches the window. */
+    click(more: Record<string, unknown> = {}, stopped = false) {
+      const e = {
+        isTrusted: true,
+        defaultPrevented: false,
+        composedPath: () => [button],
+        preventDefault() {
+          e.defaultPrevented = true
+        },
+        ...more,
+      }
+      const [first, ...rest] = on.click ?? []
+      first?.(e)
+      onPage(e)
+      if (!stopped) for (const fn of rest) fn(e)
+      p.fire(++now)
+    },
+  }
+}
+
+test('a link between screens goes once, only full screen, and after the page', () => {
+  const l = linked()
+  l.click()
+  expect(l.sent('go')).toEqual([])
+  l.tell({ type: 'presenting', on: true })
+  expect(l.sent('links')).toEqual([{ type: 'links', to: ['Dashboard'] }])
+  l.click()
+  expect(l.sent('go')).toEqual([{ type: 'go', to: 'Dashboard' }])
+  l.click({}, true)
+  expect(l.sent('go')).toHaveLength(2)
+  // The page's own script, and a click meant for a new tab.
+  l.click({ isTrusted: false })
+  l.click({ ctrlKey: true })
+  l.tell({ type: 'presenting', on: false })
+  l.click()
+  expect(l.sent('go')).toHaveLength(2)
+
+  const own = linked((e) => {
+    e.defaultPrevented = true
+  })
+  own.tell({ type: 'presenting', on: true })
+  own.click()
+  own.click({}, true)
+  expect(own.sent('go')).toEqual([])
+})

@@ -26,8 +26,8 @@ import {
   type FromObject,
   type LintResult,
   objectHost,
+  type Place,
   POOLS,
-  type PresentKey,
   poolOf,
   type ToObject,
 } from '@canvas/runtime'
@@ -64,8 +64,9 @@ import {
   snapTo,
 } from './measure.ts'
 import { Overlay, type OverlayFrame } from './overlay.ts'
-import { flipOrder, nearestTo, Present, presentKey } from './present.ts'
+import { type FullKey, flipOrder, linkTarget, nearestTo, Present, presentKey } from './present.ts'
 import { PresentBar } from './presentBar.ts'
+import { PresentLinks } from './presentLinks.ts'
 import type { RoundSpan } from './roundStrip.ts'
 import type { SnapReply, SnapRequest } from './snap-worker.ts'
 
@@ -178,6 +179,11 @@ const OFF_IN_FULL_SCREEN = new Set<FromObject['type']>([
 ])
 /** Esc kept down this long leaves the full-screen view, whatever it closed first (stub.js too). */
 const ESC_HELD_MS = 600
+/** Designs a page links to that are loaded ahead, beside its neighbours. */
+const LINKS_AHEAD = 3
+const TRAIL_MAX = 100
+/** The top of any page. */
+const TOP: Place = { top: 0, share: 0, count: 0, section: -1, within: 0 }
 /** F, or Figma's Ctrl+Alt+Enter. */
 const fullScreenKey = (e: KeyboardEvent) =>
   !e.shiftKey &&
@@ -321,6 +327,17 @@ export class CanvasEngine {
   /** The design a flip is on its way to: more presses count on from it. */
   private flipTo: string | null = null
   private flipping = false
+  /** How it gets there: at the same place (a flip), at the top (a link), or as it was left (back). */
+  private flipBy: 'flip' | 'link' | 'back' = 'flip'
+  /** Designs shown before this one, newest last, as they were left. `linked`: reached by a link. */
+  private trail: { id: string; place: Place | null; width: number; linked: boolean }[] = []
+  /** The design shown was reached by a link. */
+  private linked = false
+  /** Where each page's links go, to load those ahead. */
+  private linksTo = new WeakMap<Obj, string[]>()
+  private readonly links: PresentLinks
+  private readonly view: HTMLElement
+  private commenting = false
   /** Pages asked something during a flip, and where the answer goes. */
   private answers = new Map<Obj, (d: FromObject) => void>()
   /** Opens it: one by the name under the pointer, one by the name of the only selected object. */
@@ -420,12 +437,15 @@ export class CanvasEngine {
   ) {
     this.stage = stage
     this.full = new Present(layer, () => this.leave())
+    this.view = layer
+    this.links = new PresentLinks(layer)
     this.bar = new PresentBar(layer, {
       go: (id) => void this.flip(id, false),
       comment: () => this.on.commentKey?.(),
       commentOn: (id) => this.on.commentOn?.(id),
       leave: () => this.leave(),
       width: (choice, done) => {
+        this.links.hide()
         this.full.choose(choice, done)
         this.bar.size(this.full.shown())
         this.bar.show(1200)
@@ -1530,6 +1550,8 @@ export class CanvasEngine {
 
   /** Shows the commenting state in the bar. */
   markCommenting(on: boolean) {
+    this.commenting = on
+    if (on) this.links.clear()
     this.bar.comments(on)
   }
 
@@ -1539,6 +1561,61 @@ export class CanvasEngine {
     if (!o || this.isHung(o)) return false
     await this.flip(id, false)
     return this.full.id === id
+  }
+
+  /** The design a link leads to; null when there is none. */
+  private linkTarget(to: string) {
+    const here = this.flipIds().map((id) => ({ id, name: this.nameOf(id) }))
+    return linkTarget(to, here, (id) => {
+      const o = this.objects.get(id)
+      return !!o && !this.isHung(o)
+    })
+  }
+
+  /** A `data-go` was used on the page shown. */
+  private go(to: string) {
+    if (to.toLowerCase() === 'back') return this.goBack()
+    const id = this.linkTarget(to)
+    if (!id) return this.tell(`No design named “${short(to)}” in this round. Ask Claude to add it.`)
+    if (id !== this.full.id) return void this.flip(id, true, 'link')
+    const o = this.objects.get(id)
+    if (o) this.post(o, { type: 'go-to', place: TOP })
+  }
+
+  /** The design shown before this one, as it was left. */
+  private goBack() {
+    for (let t = this.trail.at(-1); t; t = this.trail.at(-1)) {
+      const o = this.objects.get(t.id)
+      if (o && t.id !== this.full.id && !this.isHung(o)) return void this.flip(t.id, true, 'back')
+      this.trail.pop()
+    }
+    this.tell('This is the first screen you opened, so there is nothing to go back to.')
+  }
+
+  private tell(text: string) {
+    this.links.tell(text)
+    this.bar.say(text)
+  }
+
+  /** Outlines the links of the page shown. */
+  private showLinks(o: Obj, links: { to: string; boxes: Box[] }[]) {
+    if (!links.length) return this.tell('Scroll to find the links on this screen.')
+    const page = o.frame?.getBoundingClientRect()
+    const view = o.frame?.parentElement?.getBoundingClientRect()
+    if (!page || !view) return
+    const isBack = (to: string) => to.toLowerCase() === 'back'
+    this.links.show(
+      links.map(({ to, boxes }) => ({ boxes, missing: !isBack(to) && !this.linkTarget(to) })),
+      { x: page.left - view.left, y: page.top - view.top },
+    )
+    const names = new Set(links.map(({ to }) => (isBack(to) ? 'Back' : to)))
+    this.bar.say(`Links on this screen: ${[...names].join(', ')}.`)
+  }
+
+  /** Asks the page shown to show its links. */
+  private askLinks() {
+    const o = this.full.id ? this.objects.get(this.full.id) : null
+    if (o && !this.commenting) this.post(o, { type: 'show-links' })
   }
 
   /** Gives the keyboard to the page in the full-screen view. */
@@ -1572,10 +1649,13 @@ export class CanvasEngine {
     )
     this.bar.size(this.full.shown())
     const at = ids.indexOf(id)
+    const o = this.objects.get(id)
+    const ahead = (o && this.linksTo.get(o)) ?? []
+    const linked = ahead.flatMap((to) => this.linkTarget(to) ?? []).slice(0, LINKS_AHEAD)
     const keep: { id: string; frame: HTMLIFrameElement; view: ObjectView }[] = []
-    for (const x of new Set([this.flipTo, ids[at + 1], ids[at - 1], last])) {
-      // A comment can lead to another round.
-      const wanted = x && x !== id && (x === this.flipTo || ids.includes(x))
+    for (const x of new Set([this.flipTo, ids[at + 1], ids[at - 1], last, ...linked])) {
+      // A comment or a link can lead to another round.
+      const wanted = x && x !== id && (x === this.flipTo || ids.includes(x) || linked.includes(x))
       const o = wanted ? this.objects.get(x) : null
       if (!o || this.stopping || this.onTrial.includes(o)) continue
       if (o.state === 'unloaded') this.mount(o)
@@ -1587,10 +1667,23 @@ export class CanvasEngine {
   }
 
   /** A key for the full-screen view, pressed in the bar or passed on by the page. */
-  private fullKey(key: PresentKey | 'comment') {
+  private fullKey(key: FullKey) {
     if (key === 'comment') return this.on.commentKey?.()
+    if (key === 'links') return this.askLinks()
+    if (key === 'restart') {
+      const o = this.full.id ? this.objects.get(this.full.id) : null
+      if (!o?.frame) return
+      this.links.clear()
+      o.readyAt = 0
+      o.pongAt = 0
+      o.touchedAt = performance.now()
+      // Not a reload: that would keep its scroll position and what was typed.
+      o.frame.src = `${objectOrigin(o.view.id)}/`
+      return
+    }
     if (key === 'bar') return this.bar.focused ? this.fullPage() : this.bar.focus()
     if (key === 'width') {
+      this.links.hide()
       this.full.choose(this.full.other())
       this.bar.size(this.full.shown())
       return this.bar.show(1200, true)
@@ -1604,10 +1697,11 @@ export class CanvasEngine {
 
   /** Another design of the round, at the same place on the page. Asked again on the way, it goes on
    * to the newest one asked for. */
-  private async flip(id: string, keyboard: boolean) {
+  private async flip(id: string, keyboard: boolean, by: 'flip' | 'link' | 'back' = 'flip') {
     if (!this.full.id) return
     if (id !== this.full.id && this.on.flip?.() === false) return
     this.flipTo = id
+    this.flipBy = by
     if (this.flipping) return
     this.flipping = true
     while (this.flipTo && this.flipTo !== this.full.id)
@@ -1622,13 +1716,29 @@ export class CanvasEngine {
 
   private async flipOnce(to: string): Promise<boolean> {
     const { turn, id } = this.full
+    const was = this.trail.at(-1)
+    // Flipping to the screen a link came from is going back too: it is still as you left it.
+    const back =
+      was?.id === to && (this.flipBy === 'back' || (this.flipBy === 'flip' && this.linked))
+    const link = this.flipBy === 'link'
+    const width = this.fullWidth
     this.syncFull()
     const from = this.objects.get(id ?? '')
     const o = this.objects.get(to)
     if (!from || !o) return false
     const [said] = await Promise.all([this.ask(from, { type: 'where' }, 60), this.drawn(o, 1500)])
-    if (said?.type === 'place') await this.ask(o, { type: 'go-to', place: said.place }, 120)
+    const left = said?.type === 'place' ? said.place : null
+    const place = link ? TOP : back ? was.place : left
+    if (place) {
+      const exact = back && was.width === width
+      await this.ask(o, { type: 'go-to', place, ...(exact ? { exact } : {}) }, 120)
+    }
     if (this.full.turn !== turn || this.objects.get(to) !== o || !this.full.show(to)) return false
+    if (back) this.trail.pop()
+    else this.trail.push({ id: from.view.id, place: left, width, linked: this.linked })
+    this.trail = this.trail.slice(-TRAIL_MAX)
+    this.linked = back ? was.linked : link
+    this.links.clear()
     const inBar = this.bar.focused
     this.enter(to)
     if (inBar) this.bar.focus()
@@ -1697,6 +1807,9 @@ export class CanvasEngine {
     for (const o of this.objects.values())
       if (o.frame) this.post(o, { type: 'presenting', on: false })
     this.flipTo = null
+    this.trail = []
+    this.linked = false
+    this.links.clear()
     this.full.close()
     this.bar.close()
     this.unenter()
@@ -1979,6 +2092,22 @@ export class CanvasEngine {
         break
       case 'comment-key':
         if (this.full.id) this.on.commentKey?.()
+        break
+      case 'restart-key':
+        if (this.full.id === o.view.id) this.fullKey('restart')
+        break
+      case 'links':
+        this.linksTo.set(o, d.to)
+        if (this.full.id === o.view.id) this.syncFull()
+        break
+      case 'go':
+        if (this.full.id === o.view.id && !this.commenting) this.go(d.to)
+        break
+      case 'links-seen':
+        if (this.full.id === o.view.id && !this.commenting) this.showLinks(o, d.links)
+        break
+      case 'links-moved':
+        if (this.full.id === o.view.id) this.links.hide()
         break
       case 'place':
       case 'placed':
@@ -2981,6 +3110,16 @@ export class CanvasEngine {
       this.on.dblclick?.(id)
       if (id) this.enter(id)
     })
+    // Beside a page narrower than the screen is nothing too, and the mouse's Back works there.
+    listen(this.view, 'click', (e) => {
+      if (e.target === this.view) this.askLinks()
+    })
+    listen(this.view, 'mouseup', (e) => {
+      if (e.button !== 3 || this.commenting) return
+      e.preventDefault()
+      this.goBack()
+    })
+    listen(window, 'resize', () => this.links.hide())
     // Full screen with the keyboard outside the page: nothing behind it hears a key.
     listen(
       window,
@@ -3590,6 +3729,7 @@ export class CanvasEngine {
   destroy() {
     this.full.destroy()
     this.bar.destroy()
+    this.links.destroy()
     clearInterval(this.ticker)
     clearInterval(this.watchdog)
     clearTimeout(this.settleTimer)

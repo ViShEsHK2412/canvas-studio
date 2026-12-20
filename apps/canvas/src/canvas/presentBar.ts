@@ -198,6 +198,11 @@ export class PresentBar {
     return this.tabs.querySelector<HTMLElement>('[aria-current]')
   }
 
+  /** Read out by a screen reader. */
+  say(text: string) {
+    this.status.textContent = text
+  }
+
   /** The keyboard is in the bar. */
   get focused() {
     return this.bar.matches(':has(:focus-visible)')

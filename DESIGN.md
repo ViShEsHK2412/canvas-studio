@@ -179,7 +179,7 @@ for (Use); an Avoid line names the mistake and what to use instead.
 - **accent**: Selection only (6.3:1 on surface).
   - Use: the picked element's outline, selection ring, active marker, the caret, comment outlines
     and number chips, the full-screen bar's Comment icon and its 4px top line while commenting is
-    on, and the one `Button variant="accent"` (Send to Claude).
+    on, the outlines that flash around links between screens (dashed when the design is missing), and the one `Button variant="accent"` (Send to Claude).
   - The full-screen bar's other open or shown parts (a tab, the width menu) use the same top line in
     `content-primary`, never blue (user's choice, 2026-12-20).
   - Avoid: any other fill under white text (3.0:1). Use `accent-solid`. Send to Claude is the

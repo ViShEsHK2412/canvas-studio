@@ -374,6 +374,115 @@
         return true
     return false
   }
+  // Links between screens (`data-go`), only in the full-screen view. The page goes first: a click or a
+  // submit that it cancels goes nowhere. While commenting the page gets no clicks, so neither do we.
+  let picking = false
+  const linking = () => presenting && !picking
+  const goes = (el) => (el?.getAttribute?.('data-go') || '').trim().slice(0, 200)
+  const back = (to) => to.toLowerCase() === 'back'
+  // A submit button waits for its form to be valid, except to go back.
+  const submits = (el) => el.type === 'submit' && !!el.form && !back(goes(el))
+  const CONTROL =
+    'a, button, input, select, textarea, label, summary, audio, video, iframe, [contenteditable]:not([contenteditable="false"])'
+  const go = (to) => send({ type: 'go', to })
+  const clicks = new WeakMap()
+  const takeClick = (e) => {
+    const to = clicks.get(e)
+    if (!to || !clicks.delete(e) || e.defaultPrevented) return
+    e.preventDefault()
+    go(to)
+  }
+  addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted || !linking() || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+      const path = e.composedPath().filter((el) => el.matches)
+      const at = path.findIndex((el) => el.matches('[data-go]:not(form)'))
+      const link = path[at]
+      const own = path.findIndex((el) => el.matches(CONTROL))
+      // A control of its own inside a linked card keeps its click.
+      if (link && (own < 0 || own >= at || link.matches('a, button'))) {
+        if (submits(link) || link.ariaDisabled === 'true' || !goes(link)) return
+        clicks.set(e, goes(link))
+        // For a page that stops the click on its way up.
+        return later(() => takeClick(e), 0)
+      }
+      if (own >= 0 || !path[0] || getComputedStyle(path[0]).cursor === 'pointer') return
+      if (getSelection()?.isCollapsed === false) return
+      afterPage(e, (used) => used || showLinks())
+    },
+    true,
+  )
+  addEventListener('click', takeClick)
+  addEventListener('submit', (e) => {
+    if (!linking() || e.defaultPrevented || !navigator.userActivation?.isActive) return
+    const to = goes(e.submitter) || goes(e.target)
+    if (!to) return
+    e.preventDefault()
+    go(to)
+  })
+  // The mouse's own Back button.
+  addEventListener('mouseup', (e) => {
+    if (e.button !== 3 || !e.isTrusted || !linking()) return
+    e.preventDefault()
+    go('back')
+  })
+  /** Where each goes, for the canvas to load ahead. */
+  let listed = ''
+  const listLinks = () => {
+    const to = [...new Set([...document.querySelectorAll('[data-go]')].map(goes))]
+      .filter((x) => x && !back(x))
+      .slice(0, 20)
+    if (to.join('\n') === listed) return
+    listed = to.join('\n')
+    send({ type: 'links', to })
+  }
+  /** The part of it on screen, inside everything that clips it. One box per line of wrapped text. */
+  const linkBoxes = (el) => {
+    if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return []
+    let [left, top, right, bottom] = [0, 0, window.innerWidth, window.innerHeight]
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (getComputedStyle(up).overflow === 'visible') continue
+      const r = up.getBoundingClientRect()
+      left = Math.max(left, r.left)
+      top = Math.max(top, r.top)
+      right = Math.min(right, r.right)
+      bottom = Math.min(bottom, r.bottom)
+    }
+    return [...el.getClientRects()].flatMap((r) => {
+      const x = Math.max(r.left, left)
+      const y = Math.max(r.top, top)
+      const width = Math.min(r.right, right) - x
+      const height = Math.min(r.bottom, bottom) - y
+      if (width < 4 || height < 4) return []
+      // Something is over it: a menu or a dialog of the page's own.
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2)
+      return hit && (el.contains(hit) || hit.contains(el)) ? [{ x, y, width, height }] : []
+    })
+  }
+  let shown = false
+  const showLinks = () => {
+    if (!linking()) return
+    const all = [...document.querySelectorAll('[data-go]')].filter(goes).slice(0, 100)
+    if (!all.length) return
+    const links = all.flatMap((el) => {
+      const button = el.matches('form') && [...el.elements].find((x) => x.type === 'submit')
+      // That button has a link of its own, or the form has none to press.
+      if (el.matches('form') && (!button || goes(button))) return []
+      const boxes = linkBoxes(button || el)
+      return boxes.length ? [{ to: goes(el), boxes }] : []
+    })
+    shown = true
+    send({ type: 'links-seen', links })
+  }
+  const linksMoved = () => {
+    if (!shown) return
+    shown = false
+    send({ type: 'links-moved' })
+  }
+  addEventListener('scroll', linksMoved, { capture: true, passive: true })
+  addEventListener('resize', linksMoved)
+
   // When the press of Esc began; -1 once it was sent as held. A press can begin in the canvas, which
   // then gives the keyboard back to this page: its repeats start the count here.
   let escAt = 0
@@ -423,6 +532,18 @@
           !typing(e.composedPath()[0])
         )
           return later(() => e.defaultPrevented || send({ type: 'comment-key' }), 0)
+        const plain =
+          !e.repeat &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          !typing(e.composedPath()[0])
+        // A page that did anything with R keeps it: starting over would lose what it did.
+        if (plain && e.key.toLowerCase() === 'r')
+          return afterPage(e, (used) => used || send({ type: 'restart-key' }))
+        if (plain && e.key.toLowerCase() === 'l')
+          return later(() => e.defaultPrevented || showLinks(), 0)
       }
       // Shift down over the page: the canvas lets a Shift-drag through to select guides.
       if (e.key === 'Shift' && pointerAt && !e.repeat)
@@ -508,13 +629,21 @@
       within: k < 0 ? 0 : Math.min(1, (top - all[k].top) / all[k].height),
     }
   }
-  const goTo = (p) => {
+  const goTo = (p, exact) => {
     const box = scroller()
     const max = box.scrollHeight - box.clientHeight
     const all = sections(box)
     const s = all.length > 1 && all.length === p.count ? all[p.section] : null
     const top =
-      p.top < 1 ? 0 : p.share > 0.999 ? max : s ? s.top + p.within * s.height : p.share * max
+      p.top < 1
+        ? 0
+        : exact
+          ? Math.min(p.top, max)
+          : p.share > 0.999
+            ? max
+            : s
+              ? s.top + p.within * s.height
+              : p.share * max
     // Within a pixel is there already: rounding would creep on every flip back and forth.
     if (Math.abs(box.scrollTop - top) >= 1) box.scrollTo({ top, behavior: 'instant' })
     // Answered once the page has drawn there, so it never shows its old place first.
@@ -588,19 +717,23 @@
       else if (d.type === 'pause') pause()
       else if (d.type === 'resume') resume()
       else if (d.type === 'reload') location.reload()
-      else if (d.type === 'presenting') presenting = !!d.on
+      else if (d.type === 'presenting') {
+        presenting = !!d.on
+        if (presenting) listLinks()
+      } else if (d.type === 'show-links') showLinks()
       else if (d.type === 'where') send({ type: 'place', place: place() })
-      else if (d.type === 'go-to') goTo(d.place)
+      else if (d.type === 'go-to') goTo(d.place, !!d.exact)
       else if (d.type === 'follow') follow(Array.isArray(d.paths) ? d.paths : [])
       else if (d.type === 'reveal')
         find(d.path)?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
-      else if (d.type === 'inspect')
+      else if (d.type === 'inspect') {
+        picking = !!d.on
         withInspector((i) => {
           if (!d.on) return i.stop()
           i.start(send, !!d.measure, !!d.comment)
           if (typeof d.path === 'string') i.pick(d.path)
         })
-      else if (d.type === 'pick-at') withInspector((i) => i.pickAt(d.x, d.y))
+      } else if (d.type === 'pick-at') withInspector((i) => i.pickAt(d.x, d.y))
       else if (d.type === 'probe') window.__canvasInspect?.probe(d.x, d.y)
       else if (d.type === 'rematch') window.__canvasInspect?.rematch()
       else if (d.type === 'unpick') window.__canvasInspect?.clear()

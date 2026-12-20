@@ -29,6 +29,8 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Put styles in styles.css and link it from index.html (<link rel="stylesheet" href="styles.css">): CSS-only changes then apply without reloading.
 - Give every object a short distinct name and a viewport that fits its content (480×360 for a card, 1280×800 for a page).
 - Variants of an existing object: create_objects with from: <id> plus edits, not every file copied.
+- Links between screens, when asked for a flow or screens that work together: one round, one object per screen, and data-go="<the other object's name>" on a button, an <a href="#"> or a form. data-go="back" goes to the screen before. No ids and no script. They work in the full-screen view (F); on the canvas they do nothing.
+- A form with data-go goes on only once it is valid, so use required, type="email" and the like. The page goes first: preventDefault() in its own click or submit handler stops the link.
 - Before variants, read guide taste: what the user kept and deleted before.
 - See the result before saying it is done: the diff each edit returns, inspect for layout problems, capture for pictures (selector for a crop, widths for sizes, theme, state).`,
 
@@ -38,7 +40,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Every edit answers with diff: changed (styles and text, each with the rule that set it at file:line), inherited (children that only took a parent's value), moved (what shifted as a result), added/removed elements, new_issues/fixed_issues (overflow, clipping, overlap), or no_change when nothing visible happened. set_style also returns effect: matches (elements the selector hits) and no_effect for a property the page ignores, with why (dropped as invalid, a stronger rule wins at file:line, @media does not match).
 - quality says what the edit did to the measurements: fix what is under worse, or undo with the restore_version it names. autofixed lists what the server already corrected (an exact token colour, transition: all): the revision includes it.
 - Read the diff before moving on: no_change or no_effect means the edit did not do what you meant; moved lists what else you shifted.
-- Edits and new objects also report lint: design-lint findings (raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion, inline styles), each with its fix. Its rules come from the project's DESIGN.md when there is one (else the object's own tokens): use its tokens, copy the ones an object needs into its :root with DESIGN.md's values, never mint new ones. Fix the new findings you caused; inspect { lint: true } lists all of them and says where the rules came from.
+- Edits and new objects also report lint: design-lint findings (raw colours, off-scale values, unknown tokens, transition all, missing reduced-motion, inline styles, links between screens that go nowhere), each with its fix. Its rules come from the project's DESIGN.md when there is one (else the object's own tokens): use its tokens, copy the ones an object needs into its :root with DESIGN.md's values, never mint new ones. Fix the new findings you caused; inspect { lint: true } lists all of them and says where the rules came from.
 - When get_workspace has picked, change only that element's rules: lines marked [overloaded] lose to another rule, so edit the one that wins.
 - On a conflict, the object changed since you read it (often the user): re-read and re-apply your intent, never overwrite blindly. get_workspace user_did says what the user changed.`,
 
