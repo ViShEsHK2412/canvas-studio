@@ -189,12 +189,24 @@
 
   /* size="tool": the canvas tool bar. 40×40 hit target (--size-tool);
      the visible 36×36 square is ::after, inset 2px, so touching buttons keep a 4px gap between
-     squares (tldraw `.tlui-button` ::after inset). The active tool is the inverse square. */
+     squares (tldraw `.tlui-button` ::after inset). The active tool is the inverse square. The inset is
+     --b, per display scale like .segmented: 2 + 46 + 2 device px at 125%, 3 + 64 + 3 at 175%. */
   .iconButton.tool {
+    --b: 2px;
     position: relative;
     isolation: isolate;
     width: var(--size-tool);
     height: var(--size-tool);
+  }
+  @media (resolution: 1.25dppx) {
+    .iconButton.tool {
+      --b: 1.6px;
+    }
+  }
+  @media (resolution: 1.75dppx) {
+    .iconButton.tool {
+      --b: calc(3px / 1.75);
+    }
   }
   .iconButton.tool,
   .iconButton.tool:active,
@@ -208,7 +220,7 @@
   .iconButton.tool::after {
     content: "";
     position: absolute;
-    inset: var(--space-2);
+    inset: var(--b);
     z-index: -1;
     background: transparent;
   }

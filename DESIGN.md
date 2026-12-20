@@ -274,7 +274,7 @@ second family. Numbers that change use `font-variant-numeric: tabular-nums` (`.n
 - **Every nested control (a pill inside a track, a thumb inside a switch, an option inside a
   segmented control) picks its inset per Windows display scale, so every length lands on whole device
   pixels and the leftover splits evenly top and bottom. Never a single px inset for all scales, never a
-  padding nudge on the label.** `Switch`, `Segmented` and the anchor grid in
+  padding nudge on the label.** `Switch`, `Segmented`, the canvas tool button and the anchor grid in
   `packages/ui/src/components/controls.module.css`, and the Slider's edit box in `slider.module.css`,
   are the reference implementations; copy them, don't reinvent:
   `.segmented { --b: 2px; padding: var(--b); gap: var(--b); height: 28px }`, then
@@ -284,6 +284,8 @@ second family. Numbers that change use `font-variant-numeric: tabular-nums` (`.n
   In Inter Variable that is even at every scale with nothing else. A per-scale label shift
   (`padding-top: calc(2px / 1.75)` at 175%) is only for a surface rendering a fallback font, such as a
   canvas object that doesn't load Inter Variable, and only at the scale where the screenshot shows it off.
+  Centre a floating bar with `margin-inline: auto`, not `translate: -50%`: half of an odd width lands on
+  half a device pixel and blurs every edge inside it.
   Prove it in pixels at 125% (most Windows laptops) and 175%: screenshot, count the rows of track above
   and below the pill and of empty pill above and below the letters. They must match. Font-metric maths is
   not proof, and a 100% screenshot taken on a 125% screen is resampled and can't be measured.

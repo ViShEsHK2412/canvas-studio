@@ -3,18 +3,33 @@
   /* A square raised bar at the bottom centre (DESIGN.md: surface-raised + shadow-popover). */
   .bar {
     position: absolute;
-    /* Centred on the canvas, which shrinks beside the files panel. */
-    left: calc((100% - var(--panel-w, 0px)) / 2);
+    /* Centred on the canvas, which shrinks beside the files panel. By margins: translate -50% can
+       land on half a device pixel and blur every edge. */
+    left: 0;
+    right: var(--panel-w, 0px);
+    width: max-content;
+    margin-inline: auto;
     bottom: 16px;
     z-index: var(--z-toolbar);
     display: flex;
     align-items: center;
     /* Buttons touch: no dead pixels between them (tldraw `.tlui-row`, spec 17 §D). */
     gap: 0;
-    padding: 2px;
+    /* Per display scale, like .segmented (packages/ui controls.module.css). */
+    --b: 2px;
+    padding: var(--b);
     box-shadow: var(--shadow-popover);
-    translate: -50% 0;
     isolation: isolate;
+  }
+  @media (resolution: 1.25dppx) {
+    .bar {
+      --b: 1.6px;
+    }
+  }
+  @media (resolution: 1.75dppx) {
+    .bar {
+      --b: calc(3px / 1.75);
+    }
   }
   /* Surface on ::before so the buttons stack above it. */
   .bar::before {
