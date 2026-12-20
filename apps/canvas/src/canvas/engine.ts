@@ -1406,7 +1406,8 @@ export class CanvasEngine {
       y: r.top - s.top,
       width: r.width,
       height: r.height,
-      scale: r.width / o.view.width,
+      // The width it is laid out at: in the full-screen view that isn't the design's own.
+      scale: r.width / (f.offsetWidth || o.view.width),
     }
   }
 
@@ -1819,7 +1820,8 @@ export class CanvasEngine {
 
   private fromObject(o: Obj, d: FromObject) {
     if (!d || typeof d !== 'object') return
-    if (this.full.id === o.view.id && OFF_IN_FULL_SCREEN.has(d.type)) return
+    // From any page: one sent just before a flip can arrive just after it.
+    if (this.full.id && OFF_IN_FULL_SCREEN.has(d.type)) return
     switch (d.type) {
       case 'pong':
         o.pongAt = performance.now()
