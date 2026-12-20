@@ -22,10 +22,13 @@ const MAX_FILES = 200
 const MAX_SIZE = 500_000
 
 /** A skill's text files. Links are not followed: a skill serves what is in its own folder. */
-function filesOf(dir: string): Record<string, string> {
+export function filesOf(dir: string): Record<string, string> {
   const out: Record<string, string> = {}
   const walk = (at: string) => {
-    for (const e of readdirSync(join(dir, at), { withFileTypes: true })) {
+    // Files before folders: a big examples/ must not use up the count before SKILL.md is read.
+    const here = readdirSync(join(dir, at), { withFileTypes: true })
+    here.sort((a, b) => Number(a.isDirectory()) - Number(b.isDirectory()))
+    for (const e of here) {
       const path = at ? `${at}/${e.name}` : e.name
       if (Object.keys(out).length >= MAX_FILES || e.name.startsWith('.')) continue
       if (e.isDirectory() && e.name !== 'node_modules') walk(path)
