@@ -13,6 +13,8 @@
   let marked = []
   /** The Measure tool: every click adds to the set, and the pointer is always measured to. */
   let measure = false
+  /** Picking for a comment in the full-screen view. */
+  let commenting = false
   let hoverEl = null
   const last = { x: -1, y: -1, deep: false, alt: false }
   /** Where the pointer was when Alt went down: a lone Alt tap toggles using; Alt held to measure doesn't. */
@@ -245,9 +247,13 @@
   let measureChanged = false
   function hover(deep) {
     frame = 0
-    const el = last.x < 0 ? null : elementAt(last.x, last.y, deep)
+    const under = last.x < 0 ? null : elementAt(last.x, last.y, deep)
+    const el = commenting && bare(under) ? null : under
     if (el === hoverEl && deep === last.deep && last.alt === altSent && !measureChanged) return
     measureChanged = false
+    point(el, deep)
+  }
+  function point(el, deep) {
     hoverEl = el
     last.deep = deep
     altSent = last.alt
@@ -564,7 +570,7 @@
     return { add, only: raise(null), onlyIn }
   }
 
-  function pickEl(el) {
+  function pickEl(el, at) {
     // The hover box would sit on the old layout once the element changes: the picked outline takes over.
     if (picking && hoverEl === el) send({ type: 'hover', name: null })
     picked = el
@@ -576,6 +582,7 @@
       crumbs: crumbs(el),
       path: pathOf(el),
       box: measured(el),
+      ...(at ? { at } : {}),
       tag: el.tagName.toLowerCase(),
       rules: m.rules,
       inline: m.inline,
@@ -638,9 +645,35 @@
       lone = false
     queue(e.ctrlKey || e.metaKey)
   }
+  // Commenting in the full-screen view: the bare page is nothing to comment on.
+  const bare = (el) => !el || el === document.body || el === document.documentElement
+  const comment = (el, at) => {
+    if (bare(el)) return send({ type: 'pick-empty' })
+    pickEl(el, at)
+  }
+  const onFocus = (e) => {
+    if (!picking || !commenting || bare(e.target) || !e.target.matches?.(':focus-visible')) return
+    last.x = -1
+    point(e.target, false)
+  }
+  // The page moved under a still pointer, or the focused element moved.
+  const onScroll = () => {
+    if (!picking || !commenting) return
+    if (last.x >= 0) {
+      hoverEl = undefined
+      queue(last.deep)
+    } else if (hoverEl) point(hoverEl, false)
+  }
   const onClick = (e) => {
     if (!picking || using) return
     swallow(e)
+    if (commenting) {
+      // A click the page makes itself is not a comment; one from the keyboard has no place.
+      if (!e.isTrusted) return
+      if (!e.detail) return comment(e.composedPath()[0])
+      const at = { x: e.clientX, y: e.clientY }
+      return comment(elementAt(at.x, at.y, e.ctrlKey || e.metaKey), at)
+    }
     const el = elementAt(e.clientX, e.clientY, e.ctrlKey || e.metaKey)
     if (!el) return
     // With the Measure tool, a click adds an element to the measured set or takes it out; the first
@@ -662,6 +695,22 @@
   // Ctrl pressed or let go re-checks the same point; a lone Alt toggles using the card.
   const onKey = (e) => {
     if (!picking) return
+    if (commenting) {
+      if (
+        e.type === 'keydown' &&
+        e.key === 'Enter' &&
+        !e.isComposing &&
+        !(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) &&
+        !bare(e.target)
+      ) {
+        swallow(e)
+        if (!e.repeat) comment(e.composedPath()[0])
+      } else if ((e.key === 'Control' || e.key === 'Meta') && last.x >= 0) {
+        hoverEl = undefined
+        queue(e.type === 'keydown')
+      }
+      return
+    }
     // Shift over the page lets a Shift-drag through to select guides; an older stub won't say so.
     if (e.key === 'Shift' && !e.repeat && relayAt && !window.__canvasPointerRelay) {
       relayAt = { ...relayAt, shift: e.type === 'keydown' }
@@ -761,8 +810,9 @@
     'touchstart',
     'touchend',
   ]
-  function start(fn, m = false) {
+  function start(fn, m = false, forComment = false) {
     send = fn
+    commenting = forComment
     if (measure !== m) {
       measure = m
       measureChanged = true
@@ -781,9 +831,12 @@
     document.documentElement.addEventListener('pointerleave', onLeave)
     addEventListener('keydown', onKey, true)
     addEventListener('keyup', onKey, true)
+    addEventListener('focusin', onFocus, true)
+    addEventListener('scroll', onScroll, { capture: true, passive: true })
   }
   function stop() {
     picking = false
+    commenting = false
     marked = []
     lastBox = ''
     using = false
@@ -798,6 +851,8 @@
     document.documentElement.removeEventListener('pointerleave', onLeave)
     removeEventListener('keydown', onKey, true)
     removeEventListener('keyup', onKey, true)
+    removeEventListener('focusin', onFocus, true)
+    removeEventListener('scroll', onScroll, { capture: true })
   }
 
   // --- x-ray and spacing lint (the canvas overlay draws both) --------------------------------

@@ -374,7 +374,14 @@
         return true
     return false
   }
+  // When the press of Esc began; -1 once it was sent as held. A press can begin in the canvas, which
+  // then gives the keyboard back to this page: its repeats start the count here.
   let escAt = 0
+  const escUp = () => {
+    escAt = 0
+  }
+  addEventListener('keyup', (e) => e.key === 'Escape' && escUp(), true)
+  addEventListener('blur', escUp)
   addEventListener(
     'keydown',
     (e) => {
@@ -383,8 +390,9 @@
           escAt = performance.now()
           return afterPage(e, (used) => send({ type: 'escape', used }))
         }
-        if (!escAt || performance.now() - escAt < 600) return
-        escAt = 0
+        escAt ||= performance.now()
+        if (escAt < 0 || performance.now() - escAt < 600) return
+        escAt = -1
         return send({ type: 'escape', held: true })
       }
       // Full-screen view. Only a page that cancels F keeps it: many pages change all the time.
@@ -404,6 +412,17 @@
           return send({ type: 'present-key', key })
         }
         if (key) return later(() => e.defaultPrevented || send({ type: 'present-key', key }), 0)
+        // Its own message: a canvas from before comments here takes an unknown key for a flip.
+        if (
+          e.key.toLowerCase() === 'c' &&
+          !e.repeat &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          !typing(e.composedPath()[0])
+        )
+          return later(() => e.defaultPrevented || send({ type: 'comment-key' }), 0)
       }
       // Shift down over the page: the canvas lets a Shift-drag through to select guides.
       if (e.key === 'Shift' && pointerAt && !e.repeat)
@@ -502,6 +521,60 @@
     raf(() => later(() => send({ type: 'placed' }), 0))
   }
 
+  // Full-screen view: the boxes of commented elements, sent when one moves. One read a frame, and only
+  // while there are any. `out`: scrolled out of sight, by the page or by something inside it.
+  const followed = new Map()
+  let followFrame = 0
+  let followKey = ''
+  let outside = new Set()
+  let sight = null
+  const find = (path) => {
+    try {
+      return document.querySelector(path)
+    } catch {
+      return null
+    }
+  }
+  const followTick = () => {
+    followFrame = followed.size ? raf(followTick) : 0
+    if (!followed.size) return
+    const boxes = {}
+    for (const [path, was] of followed) {
+      const el = was?.isConnected ? was : find(path)
+      if (el !== was) {
+        followed.set(path, el)
+        if (was) sight.unobserve(was)
+        if (el) sight.observe(el)
+      }
+      const r = el?.getBoundingClientRect()
+      boxes[path] =
+        r?.width && r.height
+          ? {
+              x: r.left,
+              y: r.top,
+              width: r.width,
+              height: r.height,
+              ...(outside.has(el) ? { out: true } : {}),
+            }
+          : null
+    }
+    const key = JSON.stringify(boxes)
+    if (key === followKey) return
+    followKey = key
+    send({ type: 'followed', boxes })
+  }
+  const follow = (paths) => {
+    sight?.disconnect()
+    outside = new Set()
+    sight = new IntersectionObserver((seen) => {
+      for (const s of seen) outside[s.isIntersecting ? 'delete' : 'add'](s.target)
+    })
+    followed.clear()
+    followKey = ''
+    for (const p of paths.slice(0, 50)) if (typeof p === 'string') followed.set(p, null)
+    if (!followFrame) followTick()
+  }
+
   addEventListener('message', (e) => {
     if (e.origin !== APP || !e.data || e.data.type !== 'canvas:connect' || !e.ports[0]) return
     port = e.ports[0]
@@ -518,10 +591,13 @@
       else if (d.type === 'presenting') presenting = !!d.on
       else if (d.type === 'where') send({ type: 'place', place: place() })
       else if (d.type === 'go-to') goTo(d.place)
+      else if (d.type === 'follow') follow(Array.isArray(d.paths) ? d.paths : [])
+      else if (d.type === 'reveal')
+        find(d.path)?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' })
       else if (d.type === 'inspect')
         withInspector((i) => {
           if (!d.on) return i.stop()
-          i.start(send, !!d.measure)
+          i.start(send, !!d.measure, !!d.comment)
           if (typeof d.path === 'string') i.pick(d.path)
         })
       else if (d.type === 'pick-at') withInspector((i) => i.pickAt(d.x, d.y))

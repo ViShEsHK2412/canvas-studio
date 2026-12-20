@@ -178,7 +178,10 @@ for (Use); an Avoid line names the mistake and what to use instead.
   - Use: `:focus-visible` on every control.
 - **accent**: Selection only (6.3:1 on surface).
   - Use: the picked element's outline, selection ring, active marker, the caret, comment outlines
-    and number chips, and the one `Button variant="accent"` (Send to Claude).
+    and number chips, the full-screen bar's Comment icon and its 4px top line while commenting is
+    on, and the one `Button variant="accent"` (Send to Claude).
+  - The full-screen bar's other open or shown parts (a tab, the width menu) use the same top line in
+    `content-primary`, never blue (user's choice, 2026-12-20).
   - Avoid: any other fill under white text (3.0:1). Use `accent-solid`. Send to Claude is the
     user's deliberate exception (comments variant 10, 2026-12-13).
 - **accent-faint**: Hover outline while picking.

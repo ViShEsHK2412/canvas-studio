@@ -394,6 +394,7 @@ html[data-capturing] .obj.resizing::after {
   color: var(--content-primary);
 }
 .present-width,
+.present-comment,
 .present-close {
   flex: none;
   height: 40px;
@@ -403,6 +404,23 @@ html[data-capturing] .obj.resizing::after {
   background: none;
   cursor: pointer;
   transition: color var(--dur-micro) var(--ease-out);
+}
+.present-width,
+.present-comment {
+  position: relative;
+  margin-inline-start: 4px;
+}
+/* On and open are said like the tabs say it: a line along the top edge. */
+.present-comment[aria-pressed="true"]::before,
+.present-width:open::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0 auto;
+  height: 4px;
+  background: var(--accent);
+}
+.present-width:open::before {
+  background: var(--content-primary);
 }
 .present-width {
   appearance: base-select;
@@ -416,6 +434,7 @@ html[data-capturing] .obj.resizing::after {
   color: var(--content-secondary);
   font: var(--text-label);
 }
+.present-comment,
 .present-close {
   display: grid;
   place-items: center;
@@ -424,10 +443,14 @@ html[data-capturing] .obj.resizing::after {
   color: var(--content-tertiary);
 }
 .present-width:open,
+.present-comment:active,
 .present-close:active {
   color: var(--content-primary);
 }
-.present-bar :is(.present-tab, .present-width, .present-close):focus-visible {
+.present-width:open {
+  background: var(--fill-hover);
+}
+.present-bar :is(.present-tab, .present-comment, .present-width, .present-close):focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
@@ -484,8 +507,8 @@ html[data-capturing] .obj.resizing::after {
 .present-tag {
   position: absolute;
   bottom: calc(100% + 8px);
-  /* The last tab at its narrowest, plus the width menu and close, less 8px: stays on screen. */
-  max-width: 304px;
+  /* The last tab at its narrowest, plus everything after it, less 8px: stays on screen. */
+  max-width: 352px;
   margin: 0;
   padding: 8px 12px;
   overflow: hidden;
@@ -517,14 +540,23 @@ html[data-capturing] .obj.resizing::after {
     color: var(--content-primary);
   }
   .present-width:hover,
+  .present-comment:hover,
   .present-close:hover {
     color: var(--content-primary);
   }
 }
-/* The canvas and its tools behind it: not drawn, and out of reach of Tab and screen readers. */
+.present-comment[aria-pressed="true"] {
+  color: var(--accent);
+}
+/* The canvas and its tools behind it: not drawn, and out of reach of Tab and screen readers. The
+   comments on this design stay (comments/Comments.tsx). */
 .app:has(> .present[data-on])
-  > :not(.present, :is([role="status"], [role="alert"])[data-capture-hide]) {
+  > :not(.present, [data-full], :is([role="status"], [role="alert"])[data-capture-hide]) {
   visibility: hidden;
+}
+/* Comment numbers never sit over the open bar. */
+.present:has(> .present-bar:is([data-shown], :has(:focus-visible))) ~ [data-comment-pins] {
+  bottom: 44px;
 }
 
 /* Far out there is no room between rows for names (engine applyScaleVars). */

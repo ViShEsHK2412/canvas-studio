@@ -23,6 +23,8 @@ import s from './comments.module.css'
 import { imageFiles, MAX_SHOTS, releaseShot, type Shot, toShot } from './shots.ts'
 
 type Box = { x: number; y: number; width: number; height: number }
+/** `hidden`: off = scrolled out of sight, gone = not on the page at this width. */
+type Placed = Box & { hidden?: 'off' | 'gone' }
 type At =
   | { kind: 'object'; id: string; label: boolean; client: { x: number; y: number } }
   | { kind: 'group'; ids: string[] }
@@ -39,6 +41,14 @@ export interface CommentsHandle {
   /** The comment tool was switched off. */
   off: () => void
   send: () => void
+  /** The design in the full-screen view, after each open and flip; null once it is left. */
+  full: (id: string | null) => void
+  /** Full screen: commenting on or off. */
+  toggle: () => void
+  /** Full screen: a comment on the whole design. */
+  whole: (id: string) => void
+  /** Full screen: false while a half-typed comment holds the design it is about. */
+  mayLeave: () => boolean
 }
 
 interface Draft {
@@ -52,10 +62,16 @@ interface Draft {
   shots?: Shot[]
   /** The last attach or remove failed. */
   shotError?: string
+  /** Where in the element it was clicked, page px: the box goes there when there is no room beside. */
+  near?: { x: number; y: number }
 }
 
 const OUTSET = { element: 1, object: 1, objects: 6 } as const
 const COMPOSER_W = 280
+/** Full screen: kept clear along the bottom for the bar, open, and 8px. */
+const BAR_ROOM = 52
+const NOTICE_MS = 4000
+const HOLD = 'Press Enter to save this comment first, or Esc to put it aside.'
 
 const MIN_KEY = 'canvas.comments.minimized'
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -79,8 +95,36 @@ const savedShots = (c: Comment): Shot[] =>
     height: 0,
     file: x.file,
   }))
+/** What a comment is about, so text put aside finds its way back. */
+const keyOf = (d: { target: CommentTarget; id?: string }) =>
+  d.id ?? `${targetIds(d.target).join(' ')} ${d.target.kind === 'element' ? d.target.path : ''}`
 const twoFrames = () =>
   new Promise<void>((ok) => requestAnimationFrame(() => requestAnimationFrame(() => ok())))
+
+/** Beside the target, else before it. */
+const composerX = (a: Box, room: number) =>
+  a.x + a.width + 8 + COMPOSER_W <= room ? a.x + a.width + 8 : Math.max(8, a.x - 8 - COMPOSER_W)
+
+/** Full screen: beside the element, or at the pointer when it is too wide for that; inside the top
+ * right corner for a whole design. Always on screen and clear of the bar. */
+function boxPlace(a: Placed, d: Draft | null, height: number) {
+  const room = window.innerWidth - 8
+  let x = a.x + a.width + 8
+  let y = a.y
+  if (x + COMPOSER_W > room) x = a.x - 8 - COMPOSER_W
+  if (x < 8) {
+    x = a.x + Math.min(d?.near?.x ?? a.width, a.width) + 12
+    y = a.y + (d?.near?.y ?? 0) + 12
+  }
+  if (d?.target.kind !== 'element') {
+    x = a.x + a.width - COMPOSER_W - 24
+    y = a.y + 32
+  }
+  return {
+    left: Math.max(8, Math.min(x, room - COMPOSER_W)),
+    top: Math.max(8, Math.min(y, window.innerHeight - height - BAR_ROOM)),
+  }
+}
 
 export function Comments({
   ref,
@@ -98,7 +142,7 @@ export function Comments({
   const [draft, setDraft] = useState<Draft | null>(null)
   const [hover, setHover] = useState<{ id: string; box: Box } | null>(null)
   const [rowHover, setRowHover] = useState<string | null>(null)
-  const [boxes, setBoxes] = useState<Record<string, Box | null>>({})
+  const [boxes, setBoxes] = useState<Record<string, Placed | null>>({})
   const [minimized, setMinimized] = useState(() => localStorage.getItem(MIN_KEY) === '1')
   const [sendError, setSendError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
@@ -107,6 +151,15 @@ export function Comments({
   /** The picture being cross-faded from (a mouse step or remove); null = instant. */
   const [fadeFrom, setFadeFrom] = useState<string | null>(null)
   const [said, setSaid] = useState('')
+  /** The design in the full-screen view. */
+  const [full, setFull] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeTimer = useRef(0)
+  const [holding, setHolding] = useState(false)
+  const [boxH, setBoxH] = useState(0)
+  const composerRef = useRef<HTMLDivElement>(null)
+  const fieldRef = useRef<HTMLTextAreaElement>(null)
+  const batchRef = useRef<HTMLElement>(null)
   const [dragging, setDragging] = useState(false)
   const dragDepth = useRef(0)
   const fileInput = useRef<HTMLInputElement>(null)
@@ -123,6 +176,18 @@ export function Comments({
     list: [] as Comment[],
     /** The live pictures of a new draft's target, taken when it opened. */
     capture: null as Promise<CommentCaptures | null> | null,
+    /** Full screen: the design shown, whether commenting is on, and where its elements are now. */
+    full: null as string | null,
+    commenting: false,
+    followed: {} as Record<string, (Box & { out?: boolean }) | null>,
+    followKey: '',
+    /** Half-typed comments put aside, by what they are about. */
+    kept: new Map<string, Draft>(),
+    /** Where the keyboard was before the box opened, and where it goes once it has closed. */
+    from: null as Element | null,
+    back: null as Element | 'page' | null,
+    /** The row to focus once a removed one is gone; '' is the page. */
+    nextRow: null as string | null,
   })
   live.current.draft = draft
   live.current.list = list
@@ -139,6 +204,7 @@ export function Comments({
     (t: CommentTarget): Box | null => {
       const e = engine()
       if (!e) return null
+      if (live.current.full) return null
       const o = OUTSET[t.kind]
       if (t.kind === 'element') {
         const fb = e.frameBox(t.object) ?? e.objectBox(t.object)
@@ -176,15 +242,53 @@ export function Comments({
     [engine],
   )
 
+  /** The same in the full-screen view, where the page says where its elements are. Null: not on this
+   * design, or the page has not said yet. */
+  const fullBox = useCallback(
+    (t: CommentTarget, fallback?: Box): Placed | null => {
+      const id = live.current.full
+      const fb = id ? engine()?.frameBox(id) : null
+      if (!id || !fb || !targetIds(t).includes(id)) return null
+      const { scale: _, ...page } = fb
+      if (t.kind === 'objects') return { ...page, hidden: 'off' }
+      if (t.kind === 'object') return page
+      const b = live.current.followed[t.path]
+      if (b === null) return { x: page.x, y: page.y, width: 0, height: 0, hidden: 'gone' }
+      const at = b ?? fallback
+      if (!at) return null
+      const off =
+        b?.out ||
+        at.x + at.width <= 0 ||
+        at.y + at.height <= 0 ||
+        at.x >= page.width ||
+        at.y >= page.height
+      return {
+        x: Math.round(page.x + at.x) - 1,
+        y: Math.round(page.y + at.y) - 1,
+        width: Math.round(at.width) + 2,
+        height: Math.round(at.height) + 2,
+        ...(off ? { hidden: 'off' as const } : {}),
+      }
+    },
+    [engine],
+  )
+
   // Follow the canvas: one read per frame, re-render only when a box moved.
   useEffect(() => {
     let raf = 0
-    let prev: Record<string, Box | null> = {}
+    let prev: Record<string, Placed | null> = {}
     const tick = () => {
-      const next: Record<string, Box | null> = {}
-      for (const c of live.current.list) next[c.id] = screenBox(c.target)
+      const next: Record<string, Placed | null> = {}
+      const place = live.current.full ? fullBox : screenBox
+      for (const c of live.current.list) next[c.id] = place(c.target)
       const d = live.current.draft
-      if (d) next['@draft'] = screenBox(d.target)
+      if (d) {
+        const rect = d.target.kind === 'element' && !d.id ? d.target.rect : undefined
+        next['@draft'] = live.current.full ? fullBox(d.target, rect) : screenBox(d.target)
+        // The box is kept on screen, so it moves with the window too.
+        if (live.current.full)
+          next['@window'] = { x: 0, y: 0, width: innerWidth, height: innerHeight }
+      }
       if (!same(next, prev)) {
         prev = next
         setBoxes(next)
@@ -193,7 +297,23 @@ export function Comments({
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [screenBox])
+  }, [screenBox, fullBox])
+
+  /** Asks the page in the full-screen view to keep saying where its commented elements are. */
+  const follow = useCallback(() => {
+    const { full: id, list: all, draft: d } = live.current
+    if (!id) return
+    const targets = [...(d ? [d.target] : []), ...all.map((c) => c.target)]
+    const paths = new Set(
+      targets.flatMap((t) => (t.kind === 'element' && t.object === id ? [t.path] : [])),
+    )
+    const key = JSON.stringify([id, ...paths])
+    if (key === live.current.followKey) return
+    live.current.followKey = key
+    engine()?.postTo(id, { type: 'follow', paths: [...paths] })
+  }, [engine])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: follow reads what these changed
+  useEffect(follow, [follow, list, draft, full])
 
   const stopPicking = useCallback(() => {
     const id = live.current.picking
@@ -241,7 +361,10 @@ export function Comments({
               height: target.rect.height * b.scale,
             })
         }
-        const layer = document.querySelector<HTMLElement>(`.${s.layer}`)?.getBoundingClientRect()
+        const shown = e.fullId
+        const layer = shown
+          ? null
+          : document.querySelector<HTMLElement>(`.${s.layer}`)?.getBoundingClientRect()
         const viewport = layer ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }
         const plan = planCaptures({
           kind: target.kind,
@@ -254,7 +377,7 @@ export function Comments({
         const cam = e.camera
         const blob = await api.captureWindow()
         // The canvas moved during the grab: the boxes no longer match the picture.
-        if (e.camera !== cam) return null
+        if (e.camera !== cam || e.fullId !== shown) return null
         root.removeAttribute('data-capturing')
         const full = await createImageBitmap(blob)
         const css = getComputedStyle(root)
@@ -283,7 +406,17 @@ export function Comments({
   )
 
   const open = useCallback(
-    (d: Draft) => {
+    (to: Draft) => {
+      const was = live.current.kept.get(keyOf(to))
+      live.current.kept.delete(keyOf(to))
+      const d = was
+        ? { ...to, text: was.text, ...(was.shots && !to.id ? { shots: was.shots } : {}) }
+        : to
+      if (!live.current.draft) live.current.from = document.activeElement
+      live.current.back = null
+      live.current.draft = d
+      setNotice(null)
+      setHolding(false)
       setHover(null)
       setDraft(d)
       setShotAt(0)
@@ -297,13 +430,98 @@ export function Comments({
     [grab],
   )
 
-  const close = useCallback(() => {
-    for (const sh of [...(live.current.draft?.shots ?? []), ...removed.current]) releaseShot(sh)
+  const clear = useCallback(() => {
+    for (const sh of removed.current) releaseShot(sh)
     removed.current = []
+    if (live.current.full && composerRef.current?.contains(document.activeElement))
+      live.current.back = live.current.from ?? 'page'
+    live.current.draft = null
     setDraft(null)
     setHover(null)
+    setHolding(false)
     live.current.capture = null
   }, [])
+  const close = useCallback(() => {
+    for (const sh of live.current.draft?.shots ?? []) releaseShot(sh)
+    clear()
+  }, [clear])
+  // Once the box is gone, the keyboard is back where it was: a row, a number, else the page.
+  useEffect(() => {
+    const { back } = live.current
+    if (draft || !back) return
+    live.current.back = null
+    if (back !== 'page' && back !== document.body && back.isConnected && !back.closest('[inert]'))
+      (back as HTMLElement).focus({ preventScroll: true })
+    else engine()?.fullPage()
+  }, [draft, engine])
+
+  const say = useCallback((t: string) => {
+    setSaid('')
+    requestAnimationFrame(() => setSaid(t))
+  }, [])
+  const tell = useCallback(
+    (t: string) => {
+      setNotice(t)
+      say(t)
+      clearTimeout(noticeTimer.current)
+      noticeTimer.current = window.setTimeout(() => setNotice(null), NOTICE_MS)
+    },
+    [say],
+  )
+  /** Something in the box would be lost by closing it. */
+  const dirty = useCallback((d: Draft) => {
+    const text = d.text.trim()
+    const saved = live.current.list.find((c) => c.id === d.id)?.text
+    return (!!text && text !== saved?.trim()) || (!d.id && !!d.shots?.length)
+  }, [])
+  /** Full screen: closes the box, keeping what was typed. False when there was nothing to keep. */
+  const putAside = useCallback(() => {
+    const d = live.current.draft
+    if (!d) return false
+    if (!dirty(d)) {
+      close()
+      return false
+    }
+    live.current.kept.set(keyOf(d), d)
+    clear()
+    const what = d.id ? 'number' : d.target.kind === 'element' ? 'element' : 'tab'
+    if (live.current.full) tell(`Comment put aside. Click the same ${what} to finish it.`)
+    else notify('info', 'Comment put aside. Open it in full screen again to finish it.')
+    return true
+  }, [clear, close, dirty, notify, tell])
+  const hold = useCallback(() => {
+    setHolding(true)
+    say(HOLD)
+    fieldRef.current?.focus()
+  }, [say])
+  /** Full screen: closes the box, unless half-typed text is in it. */
+  const mayLeave = useCallback(() => {
+    const d = live.current.draft
+    if (d && dirty(d)) {
+      hold()
+      return false
+    }
+    if (d) close()
+    return true
+  }, [close, dirty, hold])
+  const toggle = useCallback(
+    (on = !live.current.commenting) => {
+      const e = engine()
+      const id = live.current.full
+      if (!e || !id) return
+      live.current.commenting = on
+      e.markCommenting(on)
+      if (on) {
+        live.current.picking = id
+        e.postTo(id, { type: 'inspect', on: true, comment: true })
+        say('Commenting on. Click an element, or Tab to one and press Enter.')
+        return
+      }
+      stopPicking()
+      if (!putAside()) say('Commenting off.')
+    },
+    [engine, putAside, say, stopPicking],
+  )
 
   const pickIn = useCallback(
     (id: string, client: { x: number; y: number }) => {
@@ -366,6 +584,7 @@ export function Comments({
         setDraft((cur) => (cur === d || cur?.text === d.text ? { ...d, error: errText(e) } : cur))
         return
       }
+      live.current.kept.delete(keyOf(d))
       close()
       if (andSend) void sendRef.current()
     },
@@ -389,13 +608,50 @@ export function Comments({
 
   const remove = useCallback(
     async (c: Comment) => {
+      const all = live.current.list
+      const k = all.indexOf(c)
+      if (live.current.full && batchRef.current?.contains(document.activeElement))
+        live.current.nextRow = (all[k + 1] ?? all[k - 1])?.id ?? ''
       try {
         await api.removeComment(c.id)
+        live.current.kept.delete(c.id)
+        if (live.current.full && live.current.draft?.id === c.id) close()
       } catch (e) {
+        live.current.nextRow = null
         notify('error', `Couldn't remove comment ${c.n}: ${errText(e)}`)
       }
     },
-    [notify],
+    [close, notify],
+  )
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs when the list has changed
+  useEffect(() => {
+    const { nextRow } = live.current
+    if (nextRow === null) return
+    live.current.nextRow = null
+    const row = batchRef.current?.querySelector<HTMLElement>(`[data-row="${nextRow}"] button`)
+    if (row) row.focus()
+    else engine()?.fullPage()
+  }, [list, engine])
+
+  /** Full screen: a row or a number opens its comment, on the design it is about. */
+  const go = useCallback(
+    async (c: Comment) => {
+      const e = engine()
+      const ids = targetIds(c.target)
+      const now = live.current.full
+      if (!e || !now || !mayLeave()) return
+      const from = document.activeElement
+      const id = ids.includes(now) ? now : ids[0]
+      if (!id || (id !== now && !(await e.showInFull(id)))) return
+      if (c.target.kind === 'element') e.postTo(id, { type: 'reveal', path: c.target.path })
+      if (c.status !== 'draft') {
+        if (!c.couldNotDo) tell(`Comment ${c.n} is with Claude now.`)
+        return
+      }
+      open({ target: c.target, id: c.id, text: c.text, shots: savedShots(c) })
+      live.current.from = from
+    },
+    [engine, mayLeave, open, tell],
   )
 
   /** Updates the open draft if it is still the one `d` was. */
@@ -409,10 +665,6 @@ export function Comments({
       ),
     [patchDraft],
   )
-  const say = useCallback((t: string) => {
-    setSaid('')
-    requestAnimationFrame(() => setSaid(t))
-  }, [])
 
   /** Paste (anywhere while a comment is open), drop or pick: up to MAX_SHOTS per comment. */
   const attach = useCallback(
@@ -546,27 +798,46 @@ export function Comments({
         open({ target: { kind: 'objects', objects: ids }, text: '' })
       },
       message(id, msg) {
+        const inFull = id === live.current.full
+        if (inFull && msg.type === 'followed') {
+          live.current.followed = msg.boxes
+          return
+        }
+        if (inFull && msg.type === 'ready') {
+          live.current.followed = {}
+          live.current.followKey = ''
+          follow()
+        }
         if (id !== live.current.picking) return
         if (msg.type === 'ready') {
           const e = engine()
-          e?.postTo(id, { type: 'inspect', on: true })
+          e?.postTo(id, { type: 'inspect', on: true, comment: live.current.commenting })
           const p = live.current.pendingPick
           if (p) e?.postTo(id, { type: 'pick-at', x: p.x, y: p.y })
           live.current.pendingPick = null
         } else if (msg.type === 'hover') {
-          if (live.current.draft) return
+          if (live.current.draft && !inFull) return
           setHover(msg.name === null ? null : { id, box: msg.box })
+        } else if (msg.type === 'pick-empty') {
+          mayLeave()
         } else if (msg.type === 'picked') {
-          if (live.current.draft?.text.trim()) return
+          if (!inFull && live.current.draft?.text.trim()) return
           engine()?.postTo(id, { type: 'unpick' })
+          if (inFull && !mayLeave()) return
           const target: CommentTarget = {
             kind: 'element',
             object: id,
             path: msg.path,
             label: msg.name,
+            ...(inFull ? { width: engine()?.fullWidth ?? 0 } : {}),
             rect: msg.box,
           }
-          open({ target, text: '' })
+          const { at, box } = msg
+          open({
+            target,
+            text: '',
+            ...(at ? { near: { x: at.x - box.x, y: at.y - box.y } } : {}),
+          })
           // Rules at file:line (what Claude edits), from the object's source like the CSS block does.
           void api
             .object(id)
@@ -591,6 +862,12 @@ export function Comments({
         if (id !== live.current.picking) stopPicking()
       },
       escape() {
+        if (live.current.full) {
+          if (live.current.draft) putAside()
+          else if (live.current.commenting) toggle(false)
+          else return false
+          return true
+        }
         if (live.current.draft) {
           close()
           return true
@@ -603,14 +880,41 @@ export function Comments({
         return false
       },
       off() {
+        if (live.current.full) return
         stopPicking()
         if (!live.current.draft?.text.trim()) close()
       },
       send() {
         void send()
       },
+      full(id) {
+        const was = live.current.full
+        if (was && was !== id) engine()?.postTo(was, { type: 'follow', paths: [] })
+        live.current.full = id
+        live.current.followed = {}
+        live.current.followKey = ''
+        setFull(id)
+        setHover(null)
+        const d = live.current.draft
+        if (d && (!id || !targetIds(d.target).includes(id) || !dirty(d))) putAside()
+        if (!id) setNotice(null)
+        const { commenting } = live.current
+        stopPicking()
+        live.current.commenting = commenting && !!id
+        engine()?.markCommenting(live.current.commenting)
+        if (!id || !commenting) return
+        live.current.picking = id
+        engine()?.postTo(id, { type: 'inspect', on: true, comment: true })
+      },
+      toggle: () => toggle(),
+      whole(id) {
+        if (!mayLeave()) return
+        const width = engine()?.fullWidth ?? 0
+        open({ target: { kind: 'object', object: id, width }, text: '' })
+      },
+      mayLeave,
     }),
-    [close, engine, open, pickIn, send, stopPicking],
+    [close, dirty, engine, follow, mayLeave, open, pickIn, putAside, send, stopPicking, toggle],
   )
 
   const e = engine()
@@ -629,16 +933,20 @@ export function Comments({
   if (shots[at]) lastShot.current = shots[at]
   const shown = shots[at] ?? lastShot.current
   const describedBy =
-    [draft?.error && 'comment-error', draft?.shotError && 'comment-shot-error']
+    [
+      holding && 'comment-hold',
+      draft?.error && 'comment-error',
+      draft?.shotError && 'comment-shot-error',
+    ]
       .filter(Boolean)
       .join(' ') || undefined
   const anchor = draft ? boxes['@draft'] : null
   const stageW = e?.stage.clientWidth ?? 0
-  const composerX = anchor
-    ? anchor.x + anchor.width + 8 + COMPOSER_W <= stageW
-      ? anchor.x + anchor.width + 8
-      : Math.max(8, anchor.x - 8 - COMPOSER_W)
-    : 0
+  const composerAt = (() => {
+    if (!anchor) return { left: 0, top: 0 }
+    if (full) return boxPlace(anchor, draft, boxH)
+    return { left: composerX(anchor, stageW), top: Math.max(8, anchor.y) }
+  })()
   const hoverBox = (() => {
     if (!hover || !e) return null
     const fb = e.frameBox(hover.id)
@@ -651,12 +959,71 @@ export function Comments({
     }
   })()
 
+  // The box grows as it is typed in, and stays on screen.
+  const showing = !!draft && !!anchor
+  useEffect(() => {
+    const el = composerRef.current
+    if (!showing || !el) return
+    const seen = new ResizeObserver(() => setBoxH(el.offsetHeight))
+    seen.observe(el)
+    return () => seen.disconnect()
+  }, [showing])
+
+  /** Numbers drawn so far. One that would land on another sits 4px beside it: two comments on one
+   * element, or on a box and the first thing in it. */
+  const taken: { x: number; y: number; whole: boolean; shift: number; width: number }[] = []
   return (
     <>
-      <div className={s.layer} aria-hidden data-capture-hide>
+      <div
+        className={s.layer}
+        aria-hidden={full ? undefined : true}
+        data-full={full ? '' : undefined}
+        data-comment-pins
+        data-capture-hide
+      >
         {list.map((c) => {
           const b = boxes[c.id]
-          if (!b || c.id === draft?.id) return null
+          if (!b || b.hidden || (c.id === draft?.id && !full)) return null
+          if (full) {
+            const whole = c.target.kind !== 'element'
+            const last = taken.findLast(
+              (t) => t.whole === whole && Math.abs(t.x - b.x) < 20 && Math.abs(t.y - b.y) < 18,
+            )
+            // At least as wide as the number is drawn: 16px, and more for each digit after the first.
+            const width = 8 + 8 * String(c.n).length
+            const shift = last ? last.shift + Math.max(last.width, width) + 4 : 0
+            taken.push({ x: b.x, y: b.y, whole, shift, width })
+            return (
+              <div
+                key={c.id}
+                className={s.outline}
+                data-kind={c.target.kind}
+                data-status={c.status}
+                data-hot={rowHover === c.id || c.id === draft?.id || undefined}
+                data-inside={b.x < 23 || undefined}
+                style={
+                  {
+                    left: b.x,
+                    top: b.y,
+                    width: b.width,
+                    height: b.height,
+                    '--shift': `${shift}px`,
+                  } as React.CSSProperties
+                }
+              >
+                {/* ds-allow raw-element: the 16px number chip on an outline, as on the canvas, only pressable */}
+                <button
+                  type="button"
+                  className={s.num}
+                  aria-label={`Comment ${c.n}: ${c.text}`}
+                  title={c.text}
+                  onClick={() => void go(c)}
+                >
+                  <b>{c.n}</b>
+                </button>
+              </div>
+            )
+          }
           return (
             <div
               key={c.id}
@@ -684,7 +1051,7 @@ export function Comments({
             }}
           />
         )}
-        {anchor && (
+        {anchor && !anchor.hidden && !(full && draft?.id) && (
           <div
             className={s.outline}
             data-kind={draft?.target.kind}
@@ -693,11 +1060,167 @@ export function Comments({
         )}
       </div>
 
+      {list.length > 0 && (
+        <section
+          ref={batchRef}
+          className={s.batch}
+          data-full={full ? '' : undefined}
+          data-writing={draft ? '' : undefined}
+          aria-label="Comment batch"
+          data-chrome
+          data-capture-hide
+          data-minimized={minimized || undefined}
+        >
+          <header className={s.head}>
+            <span className={s.title}>
+              Batch
+              <span className={s.count}>
+                {list.length} comment{list.length === 1 ? '' : 's'}
+              </span>
+            </span>
+            <IconButton
+              label={minimized ? 'Expand batch' : 'Minimize batch'}
+              size="small"
+              onClick={toggleMin}
+            >
+              {minimized ? (
+                <ChevronUp size={14} aria-hidden />
+              ) : (
+                <ChevronDown size={14} aria-hidden />
+              )}
+            </IconButton>
+          </header>
+          {!minimized && (
+            <ol className={s.rows}>
+              {list.map((c) => {
+                const failed = c.status === 'done' && c.couldNotDo
+                return (
+                  <li
+                    key={c.id}
+                    data-row={c.id}
+                    className={s.row}
+                    data-status={failed ? 'failed' : c.status}
+                    onPointerEnter={() => setRowHover(c.id)}
+                    onPointerLeave={() => setRowHover(null)}
+                    onFocus={() => full && setRowHover(c.id)}
+                    onBlur={() => full && setRowHover(null)}
+                  >
+                    <span className={s.rowNum}>{c.n}</span>
+                    <span className={s.rowBody}>
+                      {c.status === 'draft' || full ? (
+                        <Button
+                          variant="ghost"
+                          className={s.rowText}
+                          title={full ? c.text : 'Edit'}
+                          onClick={() =>
+                            full
+                              ? void go(c)
+                              : open({
+                                  target: c.target,
+                                  id: c.id,
+                                  text: c.text,
+                                  shots: savedShots(c),
+                                })
+                          }
+                        >
+                          {c.text}
+                        </Button>
+                      ) : (
+                        <span className={s.rowText} title={c.text}>
+                          {c.text}
+                        </span>
+                      )}
+                      {failed ? (
+                        <span className={s.rowNote}>
+                          Claude couldn't: {c.note || 'no reason given'}
+                        </span>
+                      ) : (
+                        <span className={s.rowMeta}>
+                          <span className={s.rowCrumb} dir="auto" title={crumb(c.target)}>
+                            {crumb(c.target)}
+                          </span>
+                          {attachedOf(c).length > 0 && (
+                            <span
+                              className={s.rowPics}
+                              title={`${shotCount(attachedOf(c).length)} attached`}
+                            >
+                              <Image size={12} aria-hidden />
+                              {attachedOf(c).length}
+                            </span>
+                          )}
+                          {c.status !== 'draft' && (
+                            <span className={s.rowStatus}>
+                              ·{' '}
+                              {c.delivery === 'missed' ? 'not delivered' : (c.delivery ?? c.status)}
+                            </span>
+                          )}
+                          {boxes[c.id]?.hidden === 'gone' && (
+                            <span className={s.rowStatus}>· hidden at this width</span>
+                          )}
+                        </span>
+                      )}
+                    </span>
+                    {c.status !== 'working' && (
+                      <IconButton
+                        className={s.rowAction}
+                        label={failed ? `Dismiss comment ${c.n}` : `Remove comment ${c.n}`}
+                        size="small"
+                        onClick={() => void remove(c)}
+                      >
+                        <X size={14} aria-hidden />
+                      </IconButton>
+                    )}
+                  </li>
+                )
+              })}
+            </ol>
+          )}
+          {list.some((c) => c.delivery === 'missed') && (
+            <p className={s.error} role="alert">
+              Claude Code isn't listening. Type anything there to hand these over.
+            </p>
+          )}
+          {drafts.length > 0 && !minimized && (
+            <footer className={s.foot}>
+              {sendError && (
+                <p className={s.error} role="alert">
+                  Couldn't send: {sendError}.
+                </p>
+              )}
+              <Button
+                variant="accent"
+                className={s.send}
+                disabled={sending}
+                onClick={() => void send()}
+              >
+                {sending ? 'Sending…' : sendError ? 'Try again' : 'Send'}
+              </Button>
+            </footer>
+          )}
+        </section>
+      )}
+
       {draft && anchor && (
         // biome-ignore lint/a11y/noStaticElementInteractions: a file drop target; Add screenshot and paste do the same from the keyboard
         <div
+          ref={composerRef}
           className={s.composer}
-          style={{ left: composerX, top: Math.max(8, anchor.y) }}
+          style={composerAt}
+          data-full={full ? '' : undefined}
+          onKeyDown={(ev) => {
+            // From its buttons; the text field has its own.
+            if (!full || ev.key !== 'Escape') return
+            ev.preventDefault()
+            putAside()
+          }}
+          onBlur={() => {
+            // With commenting off, a click on the page closes a box with nothing new in it.
+            if (!full || live.current.commenting) return
+            requestAnimationFrame(() => {
+              const d = live.current.draft
+              if (d && !dirty(d) && document.activeElement instanceof HTMLIFrameElement) close()
+            })
+          }}
           data-chrome
           data-capture-hide
           data-own-keys
@@ -731,11 +1254,12 @@ export function Comments({
             <div className={s.crumb} dir="auto" title={crumb(draft.target)}>
               {crumb(draft.target)}
             </div>
-            <IconButton label="Close" shortcut="Esc" size="small" onClick={close}>
+            <IconButton label="Close" shortcut="Esc" size="small" onClick={full ? putAside : close}>
               <X size={14} aria-hidden />
             </IconButton>
           </div>
           <textarea
+            ref={fieldRef}
             className={s.field}
             aria-label={`Comment on ${crumb(draft.target)}`}
             aria-invalid={draft.error ? true : undefined}
@@ -747,6 +1271,7 @@ export function Comments({
             value={draft.text}
             onChange={(ev) => {
               const { error: _gone, ...rest } = draft
+              setHolding(false)
               setDraft({ ...rest, text: ev.target.value })
             }}
             onKeyDown={(ev) => {
@@ -754,13 +1279,19 @@ export function Comments({
               if (ev.key === 'Escape') {
                 ev.preventDefault()
                 ev.stopPropagation()
-                close()
+                if (full) putAside()
+                else close()
               } else if (ev.key === 'Enter' && !ev.shiftKey) {
                 ev.preventDefault()
                 void commit(ev.ctrlKey || ev.metaKey)
               }
             }}
           />
+          {holding && (
+            <p id="comment-hold" className={s.hold}>
+              {HOLD}
+            </p>
+          )}
           {draft.error && (
             <p id="comment-error" className={s.error} role="alert">
               Couldn't save: {draft.error}. Enter tries again.
@@ -852,135 +1383,17 @@ export function Comments({
             </span>
             <span className={s.dropHint}>Up to {MAX_SHOTS} screenshots</span>
           </div>
-          <div className="visually-hidden" role="status">
-            {said}
-          </div>
         </div>
       )}
 
-      {list.length > 0 && (
-        <section
-          className={s.batch}
-          aria-label="Comment batch"
-          data-chrome
-          data-capture-hide
-          data-minimized={minimized || undefined}
-        >
-          <header className={s.head}>
-            <span className={s.title}>
-              Batch
-              <span className={s.count}>
-                {list.length} comment{list.length === 1 ? '' : 's'}
-              </span>
-            </span>
-            <IconButton
-              label={minimized ? 'Expand batch' : 'Minimize batch'}
-              size="small"
-              onClick={toggleMin}
-            >
-              {minimized ? (
-                <ChevronUp size={14} aria-hidden />
-              ) : (
-                <ChevronDown size={14} aria-hidden />
-              )}
-            </IconButton>
-          </header>
-          {!minimized && (
-            <ol className={s.rows}>
-              {list.map((c) => {
-                const failed = c.status === 'done' && c.couldNotDo
-                return (
-                  <li
-                    key={c.id}
-                    className={s.row}
-                    data-status={failed ? 'failed' : c.status}
-                    onPointerEnter={() => setRowHover(c.id)}
-                    onPointerLeave={() => setRowHover(null)}
-                  >
-                    <span className={s.rowNum}>{c.n}</span>
-                    <span className={s.rowBody}>
-                      {c.status === 'draft' ? (
-                        <Button
-                          variant="ghost"
-                          className={s.rowText}
-                          title="Edit"
-                          onClick={() =>
-                            open({ target: c.target, id: c.id, text: c.text, shots: savedShots(c) })
-                          }
-                        >
-                          {c.text}
-                        </Button>
-                      ) : (
-                        <span className={s.rowText} title={c.text}>
-                          {c.text}
-                        </span>
-                      )}
-                      {failed ? (
-                        <span className={s.rowNote}>
-                          Claude couldn't: {c.note || 'no reason given'}
-                        </span>
-                      ) : (
-                        <span className={s.rowMeta}>
-                          <span className={s.rowCrumb} dir="auto" title={crumb(c.target)}>
-                            {crumb(c.target)}
-                          </span>
-                          {attachedOf(c).length > 0 && (
-                            <span
-                              className={s.rowPics}
-                              title={`${shotCount(attachedOf(c).length)} attached`}
-                            >
-                              <Image size={12} aria-hidden />
-                              {attachedOf(c).length}
-                            </span>
-                          )}
-                          {c.status !== 'draft' && (
-                            <span className={s.rowStatus}>
-                              ·{' '}
-                              {c.delivery === 'missed' ? 'not delivered' : (c.delivery ?? c.status)}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </span>
-                    {c.status !== 'working' && (
-                      <IconButton
-                        className={s.rowAction}
-                        label={failed ? `Dismiss comment ${c.n}` : `Remove comment ${c.n}`}
-                        size="small"
-                        onClick={() => void remove(c)}
-                      >
-                        <X size={14} aria-hidden />
-                      </IconButton>
-                    )}
-                  </li>
-                )
-              })}
-            </ol>
-          )}
-          {list.some((c) => c.delivery === 'missed') && (
-            <p className={s.error} role="alert">
-              Claude Code isn't listening. Type anything there to hand these over.
-            </p>
-          )}
-          {drafts.length > 0 && !minimized && (
-            <footer className={s.foot}>
-              {sendError && (
-                <p className={s.error} role="alert">
-                  Couldn't send: {sendError}.
-                </p>
-              )}
-              <Button
-                variant="accent"
-                className={s.send}
-                disabled={sending}
-                onClick={() => void send()}
-              >
-                {sending ? 'Sending…' : sendError ? 'Try again' : 'Send'}
-              </Button>
-            </footer>
-          )}
-        </section>
+      {full && notice && (
+        <p className={s.notice} data-full data-capture-hide aria-hidden>
+          {notice}
+        </p>
       )}
+      <div className="visually-hidden" role="status" data-full={full ? '' : undefined}>
+        {said}
+      </div>
     </>
   )
 }

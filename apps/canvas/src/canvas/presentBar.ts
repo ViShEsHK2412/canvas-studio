@@ -15,6 +15,10 @@ const AWAY_MS = 800
 
 export interface BarHost {
   go(id: string): void
+  /** The comment button. */
+  comment(): void
+  /** The shown design's own tab, while commenting is on. */
+  commentOn(id: string): void
   leave(): void
   /** `done` is false while a side edge is dragged. */
   width(choice: 'fill' | number, done: boolean): void
@@ -29,11 +33,13 @@ export class PresentBar {
   private readonly tabs = document.createElement('div')
   private readonly tag = document.createElement('p')
   private readonly status = document.createElement('p')
+  private readonly mode: HTMLButtonElement
   private readonly select: HTMLSelectElement
   private readonly edges: HTMLElement[]
   private readonly host: BarHost
   private drawn = ''
   private current = ''
+  private commenting = false
   private hideTimer = 0
   private tagTimer = 0
 
@@ -55,17 +61,26 @@ export class PresentBar {
       ...WIDTHS.map(([px, name]) => row(px, name, px)),
       row('custom', 'Custom', '', ' hidden'),
     ]
-    // ds-allow raw-element: built as plain DOM, outside React. The icon is lucide x (ISC).
-    this.bar.innerHTML = `<select class="present-width" aria-label="Page width" title="Page width (Z)"><button type="button"><selectedcontent></selectedcontent></button>${rows.join('')}</select><button type="button" class="present-close" aria-label="Leave full screen" title="Leave full screen (Esc)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>`
+    // ds-allow raw-element: built as plain DOM, outside React. The icons are lucide message-square and x (ISC).
+    this.bar.innerHTML = `<button type="button" class="present-comment" aria-pressed="false" aria-label="Comment" title="Comment (C)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg></button><select class="present-width" aria-label="Page width" title="Page width (Z)"><button type="button"><selectedcontent></selectedcontent></button>${rows.join('')}</select><button type="button" class="present-close" aria-label="Leave full screen" title="Leave full screen (Esc)"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>`
     this.bar.prepend(this.tabs)
     this.bar.append(this.tag)
+    this.mode = this.bar.querySelector('.present-comment') as HTMLButtonElement
     this.select = this.bar.querySelector('select') as HTMLSelectElement
     this.edges = ['start', 'end'].map((side) => this.edge(side))
+    // Not in the picture taken for a comment.
+    for (const el of [...this.edges, this.bar]) el.dataset.captureHide = ''
     layer.append(...this.edges, this.bar, this.status)
 
     this.tabs.addEventListener('click', (e) => {
       const id = (e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id
+      if (id && id === this.current && this.commenting) return host.commentOn(id)
       if (id) host.go(id)
+      // A half-typed comment that held the flip has the keyboard.
+      if (!this.focused && !document.activeElement?.closest('[data-own-keys]')) host.page()
+    })
+    this.mode.addEventListener('click', () => {
+      host.comment()
       if (!this.focused) host.page()
     })
     this.bar.querySelector('.present-close')?.addEventListener('click', () => host.leave())
@@ -124,7 +139,6 @@ export class PresentBar {
           tab.type = 'button'
           tab.className = 'present-tab'
           tab.dataset.id = id
-          tab.title = name
           const text = document.createElement('span')
           text.dir = 'auto'
           text.textContent = name
@@ -140,6 +154,7 @@ export class PresentBar {
       const on = tab.dataset.id === current
       tab.ariaCurrent = on ? 'true' : null
       tab.tabIndex = on ? 0 : -1
+      tab.title = this.titleOf(tab)
     }
     const at = designs.findIndex((d) => d.id === current)
     const name = designs[at]?.name ?? ''
@@ -152,6 +167,19 @@ export class PresentBar {
     const { scrollLeft, clientWidth } = this.tabs
     this.tabs.scrollLeft = Math.min(left, Math.max(scrollLeft, left + width - clientWidth))
     this.tag.style.left = `${tab.offsetLeft - this.tabs.scrollLeft}px`
+  }
+
+  private titleOf(tab: HTMLElement) {
+    const own = this.commenting && tab.dataset.id === this.current
+    return own ? 'Comment on the whole design' : (tab.textContent ?? '')
+  }
+
+  /** Commenting is on: the button says so, and the shown design's tab takes a comment on all of it. */
+  comments(on: boolean) {
+    this.commenting = on
+    this.mode.ariaPressed = String(on)
+    const tab = this.currentTab()
+    if (tab) tab.title = this.titleOf(tab)
   }
 
   size(shown: 'fill' | number) {

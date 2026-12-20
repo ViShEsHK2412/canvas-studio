@@ -176,6 +176,8 @@ const OFF_IN_FULL_SCREEN = new Set<FromObject['type']>([
   'key',
   'pick-toggle',
 ])
+/** Esc kept down this long leaves the full-screen view, whatever it closed first (stub.js too). */
+const ESC_HELD_MS = 600
 /** F, or Figma's Ctrl+Alt+Enter. */
 const fullScreenKey = (e: KeyboardEvent) =>
   !e.shiftKey &&
@@ -195,6 +197,14 @@ export interface EngineEvents {
   entered: (id: string | null) => void
   /** A design is about to fill the screen: canvas tools that are on stop first. */
   presenting?: () => void
+  /** The design shown in the full-screen view, after each open and flip; null once it is left. */
+  full?: (id: string | null) => void
+  /** Full screen: before another design is shown. False keeps this one. */
+  flip?: () => boolean
+  /** Full screen: C or the bar's button. */
+  commentKey?: () => void
+  /** Full screen: comment on the whole design. */
+  commentOn?: (id: string) => void
   stats: (s: { live: number; paused: number; total: number }) => void
   notice: (
     level: 'info' | 'warning' | 'error',
@@ -255,6 +265,8 @@ export class CanvasEngine {
   /** Holds the world and carries only the camera's translation. See applyCamera. */
   private readonly pan: HTMLDivElement
   private worldZoom = 0
+  /** When the press of Esc began, in the full-screen view. */
+  private escAt = 0
   private readonly on: EngineEvents
   private readonly obstacles: () => DOMRect[]
   private cam: Camera = { x: 80, y: 80, zoom: 0.3 }
@@ -410,6 +422,8 @@ export class CanvasEngine {
     this.full = new Present(layer, () => this.leave())
     this.bar = new PresentBar(layer, {
       go: (id) => void this.flip(id, false),
+      comment: () => this.on.commentKey?.(),
+      commentOn: (id) => this.on.commentOn?.(id),
       leave: () => this.leave(),
       width: (choice, done) => {
         this.full.choose(choice, done)
@@ -1501,9 +1515,34 @@ export class CanvasEngine {
     o.frame.focus()
     this.lod()
     this.bar.show(2000, true)
+    this.on.full?.(id)
   }
 
-  private fullPage() {
+  /** The design in the full-screen view, or null. */
+  get fullId() {
+    return this.full.id
+  }
+
+  /** The width its page is laid out at there. */
+  get fullWidth() {
+    return Math.round(this.full.width())
+  }
+
+  /** Shows the commenting state in the bar. */
+  markCommenting(on: boolean) {
+    this.bar.comments(on)
+  }
+
+  /** Full screen: go to this design, of any round. False when it can't be shown. */
+  async showInFull(id: string): Promise<boolean> {
+    const o = this.objects.get(id)
+    if (!o || this.isHung(o)) return false
+    await this.flip(id, false)
+    return this.full.id === id
+  }
+
+  /** Gives the keyboard to the page in the full-screen view. */
+  fullPage() {
     if (this.full.id) this.objects.get(this.full.id)?.frame?.focus()
   }
 
@@ -1529,13 +1568,15 @@ export class CanvasEngine {
     const ids = this.flipIds()
     this.bar.draw(
       ids.map((x) => ({ id: x, name: this.nameOf(x) })),
-      this.flipTo ?? id,
+      this.flipTo && ids.includes(this.flipTo) ? this.flipTo : id,
     )
     this.bar.size(this.full.shown())
     const at = ids.indexOf(id)
     const keep: { id: string; frame: HTMLIFrameElement; view: ObjectView }[] = []
     for (const x of new Set([this.flipTo, ids[at + 1], ids[at - 1], last])) {
-      const o = x && x !== id && ids.includes(x) ? this.objects.get(x) : null
+      // A comment can lead to another round.
+      const wanted = x && x !== id && (x === this.flipTo || ids.includes(x))
+      const o = wanted ? this.objects.get(x) : null
       if (!o || this.stopping || this.onTrial.includes(o)) continue
       if (o.state === 'unloaded') this.mount(o)
       if (o.frame) keep.push({ id: o.view.id, frame: o.frame, view: o.view })
@@ -1546,7 +1587,8 @@ export class CanvasEngine {
   }
 
   /** A key for the full-screen view, pressed in the bar or passed on by the page. */
-  private fullKey(key: PresentKey) {
+  private fullKey(key: PresentKey | 'comment') {
+    if (key === 'comment') return this.on.commentKey?.()
     if (key === 'bar') return this.bar.focused ? this.fullPage() : this.bar.focus()
     if (key === 'width') {
       this.full.choose(this.full.other())
@@ -1564,6 +1606,7 @@ export class CanvasEngine {
    * to the newest one asked for. */
   private async flip(id: string, keyboard: boolean) {
     if (!this.full.id) return
+    if (id !== this.full.id && this.on.flip?.() === false) return
     this.flipTo = id
     if (this.flipping) return
     this.flipping = true
@@ -1590,6 +1633,7 @@ export class CanvasEngine {
     this.enter(to)
     if (inBar) this.bar.focus()
     this.lod()
+    this.on.full?.(to)
     return true
   }
 
@@ -1658,6 +1702,7 @@ export class CanvasEngine {
     this.unenter()
     this.stage.focus()
     this.on.entered(null)
+    this.on.full?.(null)
   }
 
   private unenter() {
@@ -1854,6 +1899,8 @@ export class CanvasEngine {
       case 'picked':
       case 'boxes':
       case 'lost':
+      case 'pick-empty':
+      case 'followed':
       case 'using':
       case 'pick-toggle':
       case 'css-applied':
@@ -1930,14 +1977,18 @@ export class CanvasEngine {
         // From any page: a key pressed just before a flip can arrive just after it.
         if (this.full.id) this.fullKey(d.key)
         break
+      case 'comment-key':
+        if (this.full.id) this.on.commentKey?.()
+        break
       case 'place':
       case 'placed':
         this.answers.get(o)?.(d)
         break
       case 'escape':
         if (this.full.id) {
-          // The page comes first: it closed a menu of its own, so it stays.
-          if (d.held || !d.used) this.leave()
+          if (d.held) this.leave()
+          // Commenting first, then a menu of the page's own that this press closed.
+          else if (!this.on.escape?.() && !d.used) this.leave()
           break
         }
         if (d.held) break
@@ -2936,18 +2987,29 @@ export class CanvasEngine {
       'keydown',
       (e) => {
         if (!this.full.id) return
-        e.stopImmediatePropagation()
+        const t = e.target as HTMLElement
+        // The comment box handles its own keys; the bubble listener below stops them going further.
+        const own = !!t.closest('[data-own-keys]')
+        if (!own) e.stopImmediatePropagation()
+        if (e.key === 'Escape') {
+          if (!e.repeat) this.escAt = performance.now()
+          else if (this.escAt && performance.now() - this.escAt > ESC_HELD_MS) return this.leave()
+          else return
+        }
         // The open width menu has its own keys; Esc closes it first.
-        if ((e.target as HTMLElement).closest('select:open')) return
+        if (t.closest('select:open')) return
         const key = presentKey(e)
+        if (own && key !== 'bar') return
         if (!key && (e.repeat || (e.key !== 'Escape' && !fullScreenKey(e)))) return
         e.preventDefault()
         if (key) this.fullKey(key)
-        else this.leave()
+        else if (e.key !== 'Escape' || !this.on.escape?.()) this.leave()
       },
       { capture: true },
     )
-    listen(window, 'keydown', (e) => this.keyDown(e))
+    listen(window, 'keydown', (e) =>
+      this.full.id ? e.stopImmediatePropagation() : this.keyDown(e),
+    )
     const alt = (e: KeyboardEvent) => {
       if (e.key !== 'Alt' || this.alt === (e.type === 'keydown')) return
       this.alt = e.type === 'keydown'

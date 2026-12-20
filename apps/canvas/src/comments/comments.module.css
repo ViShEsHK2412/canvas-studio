@@ -53,6 +53,84 @@
     background: var(--border-strong);
   }
 
+  /* Over a live page in the full-screen view: a white hairline keeps the outline readable on any
+     design, and the numbers are buttons. */
+  .layer[data-full] {
+    right: 0;
+    z-index: var(--z-menu);
+  }
+  .layer[data-full] .outline {
+    /* ds-allow raw-color: sits on the page under comment, not on the app's surfaces */
+    --edge: 0 0 0 1px rgb(255 255 255 / 0.7);
+    box-shadow:
+      inset 0 0 0 1px var(--accent),
+      var(--edge);
+  }
+  .layer[data-full]
+    .outline:is([data-status="sent"], [data-status="working"], [data-status="done"]) {
+    box-shadow:
+      inset 0 0 0 1px var(--border-strong),
+      var(--edge);
+  }
+  .layer[data-full] .outline[data-hot] {
+    box-shadow:
+      inset 0 0 0 2px var(--accent),
+      var(--edge);
+  }
+  .layer[data-full] .outline[data-kind="object"]:not([data-hot]) {
+    box-shadow: none;
+  }
+  .layer[data-full] .num {
+    left: var(--shift);
+    border: 0;
+    box-shadow: var(--edge);
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .layer[data-full] .num::before {
+    content: "";
+    position: absolute;
+    inset: -4px -2px;
+  }
+  .layer[data-full] .num:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .layer[data-full] .outline[data-inside] > .num {
+    translate: none;
+  }
+  .layer[data-full] .outline[data-kind="object"] > .num {
+    top: var(--space-8);
+    right: calc(var(--space-24) + var(--shift));
+    left: auto;
+    translate: none;
+  }
+  /* Above the bar, whether it is open or not. */
+  .notice {
+    position: absolute;
+    bottom: 60px;
+    left: 50%;
+    z-index: var(--z-menu);
+    width: max-content;
+    max-width: min(480px, 100% - var(--space-32));
+    margin: 0;
+    padding: var(--space-8) var(--space-12);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+    color: var(--content-primary);
+    font: var(--text-label);
+    text-wrap: pretty;
+    translate: -50% 0;
+    pointer-events: none;
+  }
+  .hold {
+    margin: 0;
+    padding: 0 var(--space-12) var(--space-8);
+    color: var(--content-primary);
+    font: var(--text-xs);
+    text-wrap: pretty;
+  }
+
   .composer {
     position: absolute;
     z-index: var(--z-menu);
@@ -238,6 +316,17 @@
   @starting-style {
     .batch {
       opacity: 0;
+    }
+  }
+  .batch[data-full] {
+    right: var(--space-16);
+    bottom: 60px;
+    z-index: var(--z-menu);
+  }
+  /* No room for both: the box being written in wins. */
+  @media (max-width: 900px) {
+    .batch[data-full][data-writing] {
+      visibility: hidden;
     }
   }
   /* Claude can work for minutes: a slow pulse on the number says it is still going. */

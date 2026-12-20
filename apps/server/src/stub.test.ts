@@ -344,3 +344,65 @@ test('the same place in a variant: section and share of it, else the share of th
   from.box.scrollTop = 0
   expect(variant([400, 2000, 800], 900).goTo(from.where())).toBe(0)
 })
+
+test('C asks for commenting only while full screen, and only when the page leaves it', () => {
+  const k = keyboard()
+  k.press('c')
+  k.press('x')
+  expect(k.sent.filter((m) => m.type === 'comment-key')).toEqual([])
+  k.tell({ type: 'presenting', on: true })
+  k.press('c')
+  k.press('c', { repeat: true })
+  k.press('c', { ctrlKey: true })
+  k.press('c', { target: { closest: () => ({}) } })
+  k.press('x')
+  expect(k.sent.filter((m) => m.type === 'comment-key')).toEqual([{ type: 'comment-key' }])
+
+  const own = keyboard((e) => e.prevented())
+  own.tell({ type: 'presenting', on: true })
+  own.press('c')
+  own.press('x')
+  expect(own.sent.filter((m) => m.type === 'comment-key')).toEqual([])
+})
+
+test('followed elements are reported when they move, and not while they stay', () => {
+  const sent: Record<string, unknown>[] = []
+  const on: ((e: unknown) => void)[] = []
+  let y = 10
+  const el = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 5, top: y, width: 40, height: 20 }),
+  }
+  const p = page({
+    addEventListener: (type: string, fn: (e: unknown) => void) => type === 'message' && on.push(fn),
+    IntersectionObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    document: {
+      getAnimations: () => [],
+      querySelectorAll: () => [],
+      querySelector: (path: string) => (path === '.a' ? el : null),
+    },
+    location: { href: 'http://x/' },
+    __canvasConfig: { appOrigin: 'app' },
+  })
+  const port = { postMessage: (m: Record<string, unknown>) => sent.push(m), onmessage: null }
+  for (const fn of on) fn({ origin: 'app', data: { type: 'canvas:connect' }, ports: [port] })
+  const tell = port.onmessage as unknown as (m: { data: unknown }) => void
+  const boxes = () => sent.filter((m) => m.type === 'followed').map((m) => m.boxes)
+  tell({ data: { type: 'follow', paths: ['.a', '.gone'] } })
+  for (const t of [1, 2, 3]) p.fire(t)
+  expect(boxes()).toEqual([{ '.a': { x: 5, y: 10, width: 40, height: 20 }, '.gone': null }])
+  y = -30
+  p.fire(4)
+  p.fire(5)
+  expect(boxes()).toHaveLength(2)
+  expect(boxes()[1]).toMatchObject({ '.a': { y: -30 } })
+  tell({ data: { type: 'follow', paths: [] } })
+  y = 0
+  p.fire(6)
+  p.fire(7)
+  expect(boxes()).toHaveLength(2)
+})

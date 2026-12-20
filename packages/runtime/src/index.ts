@@ -26,6 +26,13 @@ export type FromObject =
   | { type: 'full-screen' }
   /** A key for the full-screen view that the page didn't use. Only after `presenting`. */
   | { type: 'present-key'; key: PresentKey }
+  /** C that the page didn't use: commenting on or off. Only after `presenting`. */
+  | { type: 'comment-key' }
+  /** Boxes of the elements asked for with `follow`, by path: null when there is none to see at this
+   * width, `out` when it is scrolled out of sight. */
+  | { type: 'followed'; boxes: Record<string, (Box & { out?: boolean }) | null> }
+  /** A click for a comment landed on the empty page. */
+  | { type: 'pick-empty' }
   /** Answer to `where`. */
   | { type: 'place'; place: Place }
   /** `go-to` is done and drawn. */
@@ -54,6 +61,8 @@ export type FromObject =
       /** Finds the element again after a reload. */
       path: string
       box: Box
+      /** Where it was clicked, for a comment; none from the keyboard. */
+      at?: { x: number; y: number }
       tag: string
       /** Every matching rule, in cascade order (least to most important). */
       rules: MatchedRule[]
@@ -127,8 +136,14 @@ export type ToObject =
   /** Where is it scrolled to? Answered with `place`. */
   | { type: 'where' }
   | { type: 'go-to'; place: Place }
-  /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel). */
-  | { type: 'inspect'; on: boolean; path?: string; measure?: boolean }
+  /** `measure`: the Measure tool, where a click adds an element to the measured set (no CSS panel).
+   * `comment`: commenting in the full-screen view, where the page gets no click until it is off, and
+   * Enter picks the focused element. */
+  | { type: 'inspect'; on: boolean; path?: string; measure?: boolean; comment?: boolean }
+  /** Say where these elements are, now and whenever they move. Replaces the last list. */
+  | { type: 'follow'; paths: string[] }
+  /** Scroll this element to the middle. */
+  | { type: 'reveal'; path: string }
   | { type: 'pick-at'; x: number; y: number }
   /** What is at this point (page px)? Answered with a `probe` message. */
   | { type: 'probe'; x: number; y: number }

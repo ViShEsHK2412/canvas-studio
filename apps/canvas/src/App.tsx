@@ -94,6 +94,10 @@ export function App() {
           setTool('select')
           if (pickingRef.current) inspectorRef.current?.escape()
         },
+        full: (id) => commentsRef.current?.full(id),
+        flip: () => commentsRef.current?.mayLeave() ?? true,
+        commentKey: () => commentsRef.current?.toggle(),
+        commentOn: (id) => commentsRef.current?.whole(id),
         object: (id, msg) => {
           inspectorRef.current?.message(id, msg)
           commentsRef.current?.message(id, msg)

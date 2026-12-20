@@ -47,14 +47,15 @@ export function flipOrder(
 }
 
 /** The full-screen view's key in a press outside the page (stub.js does the same inside it). */
-export function presentKey(e: KeyboardEvent): PresentKey | null {
+export function presentKey(e: KeyboardEvent): PresentKey | 'comment' | null {
   if (e.ctrlKey || e.metaKey || e.shiftKey) return null
   if (e.key === 'F6') return e.altKey || e.repeat ? null : 'bar'
   const step = e.key === 'ArrowRight' ? 'next' : e.key === 'ArrowLeft' ? 'previous' : null
   if (step && e.altKey) return step
   if (e.altKey || (e.target as Element | null)?.closest?.('select')) return null
   if (step || e.repeat) return step
-  return e.code === 'Backquote' ? 'last' : e.key === 'z' ? 'width' : null
+  if (e.code === 'Backquote') return 'last'
+  return e.key === 'z' ? 'width' : e.key.toLowerCase() === 'c' ? 'comment' : null
 }
 
 /** Widths below `under` are a phone's, and get a phone's height; wider ones get the screen's. */
