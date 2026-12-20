@@ -16,12 +16,14 @@ export type CommentTarget =
       path: string
       /** Short human label, e.g. "button.buy". */
       label: string
+      /** The page width it was seen at, in the full-screen view. */
+      width?: number
       /** The element's box in the object's CSS pixels, for the capture. */
       rect?: { x: number; y: number; width: number; height: number }
       /** Its rules, most important last (same shape as the picker's). */
       rules?: { file: string; line: number; selector: string; state?: string }[]
     }
-  | { kind: 'object'; object: string }
+  | { kind: 'object'; object: string; width?: number }
   | { kind: 'objects'; objects: string[] }
 
 export type CommentStatus = 'draft' | 'sent' | 'working' | 'done'
@@ -152,7 +154,11 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
       throw new StoreError('not_found', `No object ${String(id)}`)
     return id
   }
-  if (o.kind === 'object') return { kind: 'object', object: need(o.object) }
+  const width =
+    typeof o.width === 'number' && Number.isFinite(o.width)
+      ? { width: Math.round(Math.max(240, Math.min(o.width, 4096))) }
+      : {}
+  if (o.kind === 'object') return { kind: 'object', object: need(o.object), ...width }
   if (o.kind === 'objects') {
     const ids = Array.isArray(o.objects) ? [...new Set(o.objects)].slice(0, 200) : []
     if (ids.length < 2) throw new StoreError('invalid', 'A group comment needs at least 2 objects')
@@ -168,6 +174,7 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
       object: need(o.object),
       path,
       label: str(o.label, 120) || path.split(' ').at(-1) || path,
+      ...width,
       ...(r
         ? {
             rect: {
@@ -191,6 +198,26 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
     }
   }
   throw new StoreError('invalid', 'target.kind must be element, object or objects')
+}
+
+/** Which part of the page to picture again. Seen in the full-screen view, the element is found by its
+ * path at that width: its box there depends on how far the page was scrolled. */
+export function pictureOf(t: CommentTarget) {
+  if (t.kind === 'objects') return {}
+  const width = t.width ? { width: t.width } : {}
+  if (t.kind === 'object') return width
+  if (t.width) return { ...width, selector: t.path }
+  const pad = 24
+  return t.rect
+    ? {
+        clip: {
+          x: t.rect.x - pad,
+          y: t.rect.y - pad,
+          width: t.rect.width + pad * 2,
+          height: t.rect.height + pad * 2,
+        },
+      }
+    : {}
 }
 
 export const targetObjects = (t: CommentTarget) => (t.kind === 'objects' ? t.objects : [t.object])

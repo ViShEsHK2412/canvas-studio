@@ -6,7 +6,13 @@ import { toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import * as z from 'zod'
 import type { Activity } from './activity.ts'
-import { type Comment, type CommentCapture, type Comments, targetObjects } from './comments.ts'
+import {
+  type Comment,
+  type CommentCapture,
+  type Comments,
+  pictureOf,
+  targetObjects,
+} from './comments.ts'
 import { FLOW_RULE, type Flow } from './flow.ts'
 import type { PageFacts, ThumbRenderer } from './frames/thumbs.ts'
 import { guide, TOPICS } from './guides.ts'
@@ -104,16 +110,18 @@ const MAX_WAIT_S = 50
 export function captureLabel(c: Comment, cap: CommentCapture) {
   const how = cap.live ? 'as the user saw it' : 're-rendered, not the live view the user saw'
   const t = c.target
+  const at = t.kind !== 'objects' && t.width ? ` at ${t.width} px wide` : ''
   if (cap.role === 'attached')
     return `a screenshot the user attached to show the problem (any moment: mid-drag, hover, another window); read it first`
-  if (cap.role === 'detail') return `the element re-rendered at its object's own size (sharper)`
+  if (cap.role === 'detail')
+    return `the element re-rendered${at || ` at its object's own size`} (sharper)`
   if (t.kind === 'element')
     return cap.role === 'crop'
-      ? `the element alone with a margin, ${how}`
+      ? `the element alone with a margin${at}, ${how}`
       : cap.live
-        ? `its whole object, ${how}; the blue outline and chip ${c.n} mark the element`
-        : `its whole object, ${how} (no mark)`
-  if (t.kind === 'object') return `the whole object, ${how}`
+        ? `its whole object${at}, ${how}; the blue outline and chip ${c.n} mark the element`
+        : `its whole object${at}, ${how} (no mark)`
+  if (t.kind === 'object') return `the whole object${at}, ${how}`
   return cap.role === 'context'
     ? `the whole group, ${how}; each object outlined and numbered 1–${t.objects.length} in target order`
     : `object ${cap.object ?? '?'} alone, ${how}`
@@ -609,26 +617,25 @@ export function createMcp(deps: McpDeps) {
     } else content.push({ type: 'text', text: `${c.id} has no picture to compare with` })
     const t = c.target
     if (t.kind !== 'element' || !t.rect) {
+      const width = t.kind === 'object' ? t.width : undefined
       content.push({ type: 'text', text: 'after (now):' })
-      content.push(...(await captureMany(targetObjects(t).slice(0, 4), opts)))
+      content.push(
+        ...(await captureMany(targetObjects(t).slice(0, 4), {
+          ...opts,
+          ...(width ? { widths: [Math.min(width, 2560)] } : {}),
+        })),
+      )
       return content
     }
-    // The element's region in its object, same margin as the comment's crop.
-    const pad = 24
     try {
       const shot = await thumbs.render(t.object, {
         waitMs: opts.waitMs,
         maxEdge: Math.min(MAX_EDGE, opts.maxEdge ?? DEFAULT_EDGE),
-        clip: {
-          x: t.rect.x - pad,
-          y: t.rect.y - pad,
-          width: t.rect.width + pad * 2,
-          height: t.rect.height + pad * 2,
-        },
+        ...pictureOf(t),
       })
       content.push({
         type: 'text',
-        text: `after (the element now, rendered fresh) · ${shot.width}×${shot.height}${
+        text: `after (the element now, rendered fresh${t.width ? ` at ${t.width} px wide` : ''}) · ${shot.width}×${shot.height}${
           shot.errors.length ? ` · errors: ${shot.errors.join(' | ')}` : ''
         }. If the element moved, compare with capture on ${t.object}.`,
       })
@@ -1677,7 +1684,7 @@ export function createMcp(deps: McpDeps) {
                 t.kind === 'element'
                   ? { ...t, object: names([t.object])[0], own_rule: t.rules?.at(-1) ?? null }
                   : t.kind === 'object'
-                    ? { kind: 'object', object: names([t.object])[0] }
+                    ? { ...t, object: names([t.object])[0] }
                     : {
                         kind: 'objects',
                         objects: names(t.objects),

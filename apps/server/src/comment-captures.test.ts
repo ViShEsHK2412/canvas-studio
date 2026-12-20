@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { ShotRequest } from './frames/thumbs.ts'
+import { captureLabel } from './mcp.ts'
 import { startServer } from './server.ts'
 
 let srv: Awaited<ReturnType<typeof startServer>>
@@ -125,6 +126,25 @@ describe('comment captures', () => {
     ])
     // The crop is the element plus 24px; the context is the whole object.
     expect(shots.some((x) => x.clip.x === 16 && x.clip.y === 6 && x.clip.width === 128)).toBe(true)
+  })
+
+  it('seen in the full-screen view: pictured again at that width, found by its path', async () => {
+    const c = await api('/api/comments', 'POST', {
+      target: { ...element, width: 390.4 },
+      text: 'Too tight on a phone',
+      missing: ['crop', 'context'],
+    })
+    await settle()
+    expect(srv.comments.get(c.id).target).toMatchObject({ width: 390 })
+    expect(shots.map((x) => [x.width, !!x.clipFromScript])).toEqual([
+      [390, true],
+      [390, false],
+    ])
+    const labels = srv.comments.get(c.id)
+    expect((labels.captures ?? []).map((x) => captureLabel(labels, x))).toEqual([
+      expect.stringContaining('at 390 px wide'),
+      expect.stringContaining('at 390 px wide'),
+    ])
   })
 
   it('a tiny element gets a sharper re-rendered detail next to its live crop', async () => {

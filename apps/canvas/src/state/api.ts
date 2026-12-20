@@ -76,10 +76,12 @@ export type CommentTarget =
       object: string
       path: string
       label: string
+      /** The page width it was seen at, in the full-screen view. */
+      width?: number
       rect?: { x: number; y: number; width: number; height: number }
       rules?: { file: string; line: number; selector: string; state?: string }[]
     }
-  | { kind: 'object'; object: string }
+  | { kind: 'object'; object: string; width?: number }
   | { kind: 'objects'; objects: string[] }
 export interface Comment {
   id: string

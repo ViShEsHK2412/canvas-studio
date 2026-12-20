@@ -16,6 +16,7 @@ import {
   checkCaptures,
   checkJpeg,
   checkTarget,
+  pictureOf,
   targetObjects,
   type UploadedCaptures,
 } from './comments.ts'
@@ -215,11 +216,11 @@ export async function startServer({
     const shoot = async (
       role: CaptureRole,
       id: string,
-      clip?: { x: number; y: number; width: number; height: number },
+      part: ReturnType<typeof pictureOf> = {},
     ) => {
       if (!store.has(id)) return
       try {
-        const shot = await thumbs.render(id, { clip, maxEdge: CAPTURE_EDGE })
+        const shot = await thumbs.render(id, { ...part, maxEdge: CAPTURE_EDGE })
         comments.addCapture(
           c.id,
           {
@@ -236,19 +237,12 @@ export async function startServer({
       }
     }
     if (t.kind === 'element') {
-      const pad = 24
-      const clip = t.rect && {
-        x: t.rect.x - pad,
-        y: t.rect.y - pad,
-        width: t.rect.width + pad * 2,
-        height: t.rect.height + pad * 2,
-      }
-      if (!has('crop')) await shoot('crop', t.object, clip)
+      if (!has('crop')) await shoot('crop', t.object, pictureOf(t))
       // A tiny element in a zoomed-out grab: the same crop at the object's own size reads better.
-      else if (up.detail) await shoot('detail', t.object, clip)
-      if (!has('context')) await shoot('context', t.object)
+      else if (up.detail) await shoot('detail', t.object, pictureOf(t))
+      if (!has('context')) await shoot('context', t.object, t.width ? { width: t.width } : {})
     } else if (t.kind === 'object') {
-      if (!has('context')) await shoot('context', t.object)
+      if (!has('context')) await shoot('context', t.object, pictureOf(t))
     } else {
       const done = new Set(up.images.filter((i) => i.role === 'crop').map((i) => i.object))
       for (const id of t.objects.slice(0, MAX_GROUP_CROPS))
@@ -294,7 +288,8 @@ export async function startServer({
           : t.kind === 'object'
             ? `${t.object} (whole object)`
             : `${t.objects.join(', ')} (group → new round)`
-      return `${c.n}. [${where}] ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`
+      const seen = t.kind !== 'objects' && t.width ? `, seen at ${t.width} px` : ''
+      return `${c.n}. [${where}${seen}] ${c.text.replace(/\s+/g, ' ').slice(0, 200)}`
     })
     return `Canvas comment batch ${batches.join(', ')}: the user sent ${list.length} comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas comments tool now and work through them in order (each has a capture); resolve each one through comments after its change lands.\n${lines.join('\n')}`
   }
