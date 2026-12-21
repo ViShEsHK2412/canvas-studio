@@ -11,6 +11,7 @@ import { Comments, type CommentsHandle } from './comments/Comments.tsx'
 import { SkillFlow, type SkillFlowHandle } from './flow/SkillFlow.tsx'
 import { api, connectEvents } from './state/api.ts'
 import s from './toolbar.module.css'
+import { SafeMode, TrustDialog, useTrust } from './trust/Trust.tsx'
 
 let toastSeq = 0
 
@@ -40,6 +41,10 @@ export function App() {
   const [panelWidth, setPanelWidth] = useState(0)
   const onPanel = useCallback((open: boolean, w: number) => setPanelWidth(open ? w : 0), [])
   const [picking, setPicking] = useState(false)
+  // First-run questions ask one at a time: agents first, then trust.
+  const [agentsDone, setAgentsDone] = useState(false)
+  const onAgentsDone = useCallback(() => setAgentsDone(true), [])
+  const trust = useTrust(agentsDone)
   const pickingRef = useRef(false)
   pickingRef.current = picking
   /** Which of the two element tools is on while picking: Pick (CSS panel) or Measure. */
@@ -299,7 +304,8 @@ export function App() {
         notify={(level, message) => notifyRef.current(level, message)}
         onBusy={setCommentingIn}
       />
-      <ConnectAgents />
+      <ConnectAgents onDone={onAgentsDone} />
+      <TrustDialog trust={trust} />
       <FilesPanel
         ref={filesRef}
         engine={() => engineRef.current}
@@ -342,6 +348,7 @@ export function App() {
       )}
 
       <div className="status" data-chrome>
+        <SafeMode trust={trust} />
         {!connected && (
           <span className="offline" role="status">
             Offline · reconnecting, changes may not save

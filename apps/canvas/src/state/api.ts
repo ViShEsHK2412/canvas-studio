@@ -240,7 +240,28 @@ export interface AgentRow {
   detail: string
 }
 
+/** The open repo and the facts its trust question shows (planning 17 B1, apps/server project route). */
+export interface ProjectInfo {
+  name: string
+  root: string
+  trusted: boolean
+  asked: boolean
+  facts: {
+    styles: string[]
+    tailwind: string | null
+    designMd: boolean
+    tokens: string | null
+    dev: string | null
+    runs: string[]
+  }
+  agents: string[]
+}
+
 export const api = {
+  /** Fails outside projects mode (one workspace folder): there is no repo to trust. */
+  project: () => call<ProjectInfo>('GET', '/api/project'),
+  setTrust: (trusted: boolean) =>
+    call<{ trusted: boolean; asked: boolean }>('POST', '/api/project/trust', { trusted }),
   workspace: () => call<WorkspaceView>('GET', '/api/workspace'),
   agents: () => call<{ agents: AgentRow[]; show: boolean }>('GET', '/api/agents'),
   connectAgents: (ids: string[]) =>

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { Registry, repoFacts } from '@canvas/projects'
 import { POOLS, stubTag } from '@canvas/runtime'
 import { type WebSocket, WebSocketServer } from 'ws'
 import { cliCommand } from '../../cli/src/connect/connect.ts'
@@ -30,6 +31,7 @@ import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
 import { designMdReader } from './objects/design-system.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
+import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
 import { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
@@ -599,6 +601,34 @@ export async function startServer({
         return json(res, 200, { ok: true })
       }
     }
+    // The trust question (planning 17 B1, B2). Trust lives in the registry, so `canvas trust` and the
+    // app always agree; read it fresh each time.
+    if (parts[1] === 'project' && project) {
+      const registry = new Registry()
+      if (!parts[2] && m === 'GET') {
+        const p = registry.get(project.id)
+        return json(res, 200, {
+          name: project.name,
+          root: project.root,
+          trusted: p?.trusted === true,
+          asked: p?.asked === true,
+          facts: repoFacts(project.root),
+          agents: agentRows(homedir(), cliCommand())
+            .filter((a) => a.state === 'connected')
+            .map((a) => a.name),
+        })
+      }
+      if (parts[2] === 'trust' && m === 'POST') {
+        const { trusted } = await readBody(req)
+        if (typeof trusted !== 'boolean')
+          return json(res, 400, { error: 'invalid', message: 'trusted: boolean' })
+        const p = registry.update(project.id, { trusted, asked: true })
+        if (!p)
+          return json(res, 404, { error: 'not_found', message: 'Project not in the registry' })
+        log(`trust: ${project.name} ${trusted ? 'trusted' : 'safe mode'}`)
+        return json(res, 200, { trusted: p.trusted, asked: true })
+      }
+    }
     if (parts[1] === 'skills' && m === 'GET') return json(res, 200, { skills: flow.skills() })
     if (parts[1] === 'flow') {
       if (!parts[2] && m === 'GET') return json(res, 200, flow.view())
@@ -886,6 +916,10 @@ export async function startServer({
       return void res.end('Misdirected request')
     }
     if (host.kind === 'object') {
+      // The repo's stylesheets, fonts and images, read-only (planning 17 B2).
+      const path = new URL(req.url ?? '/', 'http://x').pathname
+      if (project && path.startsWith(PROJECT_PREFIX))
+        return void serveProjectFile(project.root, path, req.method, res)
       return void serveObject(host.id, req, res, { objectsDir, stubTag: tag, inspectSource }).catch(
         () => {
           if (!res.headersSent) json(res, 500, { error: 'internal' })

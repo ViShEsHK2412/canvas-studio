@@ -8,7 +8,8 @@ import s from './connectAgents.module.css'
 
 const canConnect = (r: AgentRow) => r.state === 'ready' || r.state === 'replace'
 
-export function ConnectAgents() {
+/** onDone: the dialog closed, or wasn't needed, so the next first-run question can ask. */
+export function ConnectAgents({ onDone }: { onDone: () => void }) {
   const [rows, setRows] = useState<AgentRow[] | null>(null)
   const [busy, setBusy] = useState<string[]>([])
   const [error, setError] = useState('')
@@ -16,12 +17,13 @@ export function ConnectAgents() {
   useEffect(() => {
     api
       .agents()
-      .then((r) => r.show && setRows(r.agents))
-      .catch(() => {})
-  }, [])
+      .then((r) => (r.show ? setRows(r.agents) : onDone()))
+      .catch(onDone)
+  }, [onDone])
 
   const close = () => {
     setRows(null)
+    onDone()
     void api.agentsSeen().catch(() => {})
   }
   const connect = async (ids: string[]) => {

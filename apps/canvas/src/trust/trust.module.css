@@ -1,0 +1,69 @@
+/* The trust question (object-308): the repo's facts as hairline rows, then what trusting runs. */
+.root {
+  margin: 0;
+  color: var(--content-tertiary);
+  font: var(--text-code);
+  overflow-wrap: anywhere;
+}
+.list {
+  margin: var(--space-12) 0 0;
+  border-block-start: 1px solid var(--line);
+}
+.row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--space-12);
+  align-items: baseline;
+  padding-block: var(--space-8);
+  border-block-end: 1px solid var(--line);
+}
+.row dt {
+  color: var(--content-tertiary);
+  font: var(--text-label);
+}
+.row dd {
+  margin: 0;
+  font: var(--text-body);
+  overflow-wrap: anywhere;
+}
+.row dd[data-missing] {
+  color: var(--content-tertiary);
+}
+.runs {
+  display: grid;
+  gap: var(--space-4);
+  margin-block-start: var(--space-16);
+}
+.heading {
+  margin: 0;
+  font: var(--text-body);
+  font-weight: 600;
+}
+.files {
+  margin: 0;
+  color: var(--content-secondary);
+  font: var(--text-code);
+  overflow-wrap: anywhere;
+}
+/* A file name never splits across lines; the list wraps between names. */
+.file {
+  white-space: nowrap;
+}
+.grow {
+  flex: 1;
+}
+/* The live region stays mounted so its text is announced; empty, it takes no room. */
+.error {
+  margin: var(--space-8) 0 0;
+  font: var(--text-label);
+}
+.error:empty {
+  display: none;
+}
+.safe {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}

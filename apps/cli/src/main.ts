@@ -5,6 +5,7 @@
 //   canvas disconnect [agent...] take it out again
 //   canvas open [dir]           open a repo's canvas, setting the repo up the first time
 //   canvas init [dir]           set a repo up without opening it (--share, --undo, --yes)
+//   canvas trust [dir] [--off] let the repo's code run in its canvas, or go back to safe mode
 //   canvas status [dir]         the app, this folder's canvas and the agents, in short
 //   canvas doctor [dir]         every check, with what to do about each problem
 //   canvas path add|remove      the installed canvas on the user PATH (installer, uninstaller)
@@ -24,6 +25,9 @@ switch (command) {
   case 'init':
     process.exit(await (await import('./open/command.ts')).setupCommand(command, rest))
     break
+  case 'trust':
+    process.exit((await import('./trust.ts')).trustCommand(rest))
+    break
   case 'path':
     process.exit((await import('./path.ts')).pathCommand(rest))
     break
@@ -37,7 +41,7 @@ switch (command) {
     break
   default:
     process.stderr.write(
-      'Usage: canvas open [dir] | init [dir] [--from <old canvas>] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | mcp | hook <agent> <mode>\n',
+      'Usage: canvas open [dir] | init [dir] [--from <old canvas>] | trust [dir] [--off] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | mcp | hook <agent> <mode>\n',
     )
     process.exit(command ? 1 : 0)
 }

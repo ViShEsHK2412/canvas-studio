@@ -17,6 +17,8 @@ export interface Project {
   port: number
   /** Repo code may run (Tailwind plugins, the dev server) only once the user said so. */
   trusted: boolean
+  /** The user answered the trust question (in the app or with `canvas trust`), so it isn't asked again. */
+  asked?: boolean
   lastOpened: number
 }
 
