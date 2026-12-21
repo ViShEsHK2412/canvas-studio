@@ -52,6 +52,9 @@ const workspaceDir = resolve(
 )
 const workspacePort = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
 const log = (m) => console.error(`[desktop] ${m}`)
+// Installed: agents and hooks run canvas.exe beside the app (planning 17 A9). The server writes it
+// into agent settings when the user connects them.
+if (packaged) process.env.CANVAS_CLI ??= join(dirname(process.execPath), 'canvas.exe')
 /** A project with no window that no agent has called for this long is stopped. */
 const IDLE_MS = Number(process.env.CANVAS_IDLE_MS ?? 15 * 60_000)
 
@@ -293,7 +296,9 @@ function startServer(c) {
       CANVAS_SHELL: 'electron',
       CANVAS_PARENT_PID: String(process.pid),
       CANVAS_HOME: canvasHome,
-      ...(packaged ? { CANVAS_RUNTIME_DIR: join(here, 'server/runtime') } : {}),
+      ...(packaged
+        ? { CANVAS_RUNTIME_DIR: join(here, 'server/runtime'), CANVAS_FIRST_RUN: '1' }
+        : {}),
     },
     stdio: ['ignore', 'inherit', 'pipe', 'ipc'],
   })

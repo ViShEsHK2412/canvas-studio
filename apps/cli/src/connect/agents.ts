@@ -21,6 +21,8 @@ export interface FileChange {
   add(text: string | null): string
   /** The text without canvas's entries. Throws Unreadable. */
   remove(text: string): string
+  /** Like add, but writes over a canvas entry someone else made (the user said Replace). */
+  replace?(text: string | null): string
 }
 
 export interface Agent {
@@ -75,7 +77,17 @@ function jsonServer(
       keepBom(text ?? '', (t) => {
         const now = (readJson(t || '{}')[key] as Record<string, unknown> | undefined)?.canvas
         if (now !== undefined && !isCanvasServer(now, cli))
-          throw new Conflict('already has a server named canvas that Canvas Studio did not add')
+          throw new Conflict(
+            // The workspace app (before planning 17) served every agent from this one address.
+            /127\.0\.0\.1:4317\/mcp/.test(JSON.stringify(now))
+              ? 'already has a canvas server from an older Canvas Studio'
+              : 'already has a server named canvas that Canvas Studio did not add',
+          )
+        return isDeepStrictEqual(now, value) ? t : setJson(t, path, value)
+      }),
+    replace: (text) =>
+      keepBom(text ?? '', (t) => {
+        const now = (readJson(t || '{}')[key] as Record<string, unknown> | undefined)?.canvas
         return isDeepStrictEqual(now, value) ? t : setJson(t, path, value)
       }),
     remove: (text) =>

@@ -1,12 +1,13 @@
 // The `canvas` command (planning 17). Agents are configured with `canvas mcp`; the rest is for people.
 //   canvas mcp                  MCP over stdio, connected to the canvas of the repo the agent works in
 //   canvas hook <agent> <mode>  the agent's hooks (skill flow, comments) for that repo's canvas
-//   canvas connect [agent...]   add canvas to the agents on this machine (--yes, --dry-run)
+//   canvas connect [agent...]   add canvas to the agents on this machine (--yes, --dry-run, --replace)
 //   canvas disconnect [agent...] take it out again
 //   canvas open [dir]           open a repo's canvas, setting the repo up the first time
 //   canvas init [dir]           set a repo up without opening it (--share, --undo, --yes)
 //   canvas status [dir]         the app, this folder's canvas and the agents, in short
 //   canvas doctor [dir]         every check, with what to do about each problem
+//   canvas path add|remove      the installed canvas on the user PATH (installer, uninstaller)
 // Loaded per command: a hook runs on every tool call and must not pay for the MCP SDK.
 
 const [command, ...rest] = process.argv.slice(2)
@@ -23,6 +24,9 @@ switch (command) {
   case 'init':
     process.exit(await (await import('./open/command.ts')).setupCommand(command, rest))
     break
+  case 'path':
+    process.exit((await import('./path.ts')).pathCommand(rest))
+    break
   case 'status':
   case 'doctor':
     process.exit(await (await import('./doctor/command.ts')).doctorCommand(command, rest))
@@ -33,7 +37,7 @@ switch (command) {
     break
   default:
     process.stderr.write(
-      'Usage: canvas open [dir] | init [dir] | status | doctor | connect [agent...] | disconnect [agent...] | mcp | hook <agent> <mode>\n',
+      'Usage: canvas open [dir] | init [dir] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | mcp | hook <agent> <mode>\n',
     )
     process.exit(command ? 1 : 0)
 }

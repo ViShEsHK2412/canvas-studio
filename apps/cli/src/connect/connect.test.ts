@@ -138,11 +138,30 @@ describe('canvas connect', () => {
     expect(copilot?.state).toBe('refused')
     expect(copilot?.reason).toMatch(/doesn't parse as JSON \(line 1\)/)
     expect(cursor?.state).toBe('refused')
-    expect(cursor?.reason).toMatch(/did not add/)
+    expect(cursor?.reason).toBe('already has a canvas server from an older Canvas Studio')
+    expect(cursor?.replaceable).toBe(true)
+    expect(copilot?.replaceable).toBeUndefined()
     apply(planned, canvasHome)
     expect(readFileSync(join(home, '.copilot', 'mcp-config.json'), 'utf8')).toBe(broken)
     expect(
       disconnect(AGENTS, home, canvasHome, cli).find((u) => u.agent.id === 'copilot')?.result,
     ).toBe('refused')
+  })
+
+  it('writes over the old canvas server only when told to Replace, and undoes it', () => {
+    const file = join(home, '.cursor', 'mcp.json')
+    const old =
+      '{"mcpServers":{"canvas":{"url":"http://127.0.0.1:4317/mcp"},"fs":{"command":"fs"}}}'
+    writeFileSync(file, old)
+    const cursor = AGENTS.filter((a) => a.id === 'cursor')
+    const planned = plan(cursor, home, cli, true)
+    expect(planned[0]?.state).toBe('add')
+    apply(planned, canvasHome)
+    const servers = readJson(readFileSync(file, 'utf8')).mcpServers as Record<string, unknown>
+    expect(servers.canvas).toMatchObject({ command: cli.command, args: [...cli.args, 'mcp'] })
+    expect(servers.fs).toEqual({ command: 'fs' })
+    expect(plan(cursor, home, cli)[0]?.state).toBe('same')
+    disconnect(cursor, home, canvasHome, cli)
+    expect(readFileSync(file, 'utf8')).toBe(old)
   })
 })

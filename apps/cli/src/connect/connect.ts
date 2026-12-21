@@ -50,7 +50,16 @@ export function cliCommand(env: NodeJS.ProcessEnv = process.env): Cli {
   const slash = (p: string) => p.replaceAll('\\', '/')
   if (env.CANVAS_CLI) return { command: slash(env.CANVAS_CLI), args: [] }
   const main = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'main.ts')
-  return { command: slash(process.execPath), args: [slash(main)] }
+  // Under Electron (the app's server, run as Node) execPath is the app itself: agents would open a
+  // window. From this checkout use the repo's Node; the installed app sets CANVAS_CLI instead.
+  const node = process.versions.electron
+    ? resolve(
+        main,
+        '../../../../node_modules/node/bin',
+        process.platform === 'win32' ? 'node.exe' : 'node',
+      )
+    : process.execPath
+  return { command: slash(node), args: [slash(main)] }
 }
 
 export interface Planned {
@@ -58,10 +67,13 @@ export interface Planned {
   change: FileChange
   state: 'add' | 'same' | 'refused'
   reason?: string
+  /** Refused only because someone else's canvas entry is there: Replace can write over it. */
+  replaceable?: boolean
   next?: string
 }
 
-export function plan(agents: Agent[], home: string, cli: Cli): Planned[] {
+/** What connect would write. With `replace`, a canvas entry someone else made is written over. */
+export function plan(agents: Agent[], home: string, cli: Cli, replace = false): Planned[] {
   return agents.flatMap((agent) =>
     agent.changes(home, cli).map((change): Planned => {
       const before = readBytes(change.file)?.toString('utf8') ?? null
@@ -69,6 +81,13 @@ export function plan(agents: Agent[], home: string, cli: Cli): Planned[] {
         const next = change.add(before)
         return { agent, change, state: next === before ? 'same' : 'add', next }
       } catch (e) {
+        if (e instanceof Conflict && change.replace) {
+          if (replace) {
+            const next = change.replace(before)
+            return { agent, change, state: next === before ? 'same' : 'add', next }
+          }
+          return { agent, change, state: 'refused', reason: e.message, replaceable: true }
+        }
         if (e instanceof Unreadable || e instanceof Conflict)
           return { agent, change, state: 'refused', reason: e.message }
         throw e
@@ -161,7 +180,7 @@ function pick(names: string[], home: string): Agent[] | string {
   return out
 }
 
-/** `canvas connect [agent...] [--yes] [--dry-run]` and `canvas disconnect [agent...]`. */
+/** `canvas connect [agent...] [--yes] [--dry-run] [--replace]` and `canvas disconnect [agent...]`. */
 export async function connectCommand(
   command: 'connect' | 'disconnect',
   args: string[],
@@ -197,7 +216,7 @@ export async function connectCommand(
     return 0
   }
 
-  const planned = plan(agents, home, cli)
+  const planned = plan(agents, home, cli, args.includes('--replace'))
   say('Canvas Studio: connect agents\n')
   for (const agent of agents) {
     say(agent.name)
@@ -205,7 +224,10 @@ export async function connectCommand(
       const where = short(p.change.file, home)
       if (p.state === 'add') say(`  add ${p.change.what} to ${where}`)
       else if (p.state === 'same') say(`  ${p.change.what} already in ${where}`)
-      else say(`  leave ${where} alone: it ${p.reason}`)
+      else
+        say(
+          `  leave ${where} alone: it ${p.reason}${p.replaceable ? ' (--replace writes over it)' : ''}`,
+        )
     }
     for (const n of agent.notes) say(`  ${n}`)
   }

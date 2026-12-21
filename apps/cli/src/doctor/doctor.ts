@@ -100,8 +100,8 @@ export function diagnose(facts: Facts, w: Where): Check[] {
         'Agents',
         'fail',
         `${name}: ${where} ${p.reason}, so canvas can't be added.`,
-        p.reason?.includes('did not add')
-          ? `Remove or rename that entry, then ${connect}.`
+        p.replaceable
+          ? `${connect} --replace writes over it (put back on disconnect).`
           : `Fix the file, then ${connect}.`,
       )
     else if (!existsSync(p.change.file))

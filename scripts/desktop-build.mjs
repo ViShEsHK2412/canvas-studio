@@ -30,6 +30,8 @@ await build({
   outfile: join(stage, 'server/main.mjs'),
   bundle: true,
   platform: 'node',
+  // jsonc-parser's default (UMD) build loads its parts with require calls a bundle can't follow.
+  mainFields: ['module', 'main'],
   format: 'esm',
   target: 'node24',
   // Dev-only (Vite) or never used inside the app (headless Chrome, optional ws addons).
@@ -56,11 +58,35 @@ await build({
   outfile: join(stage, 'main.mjs'),
   bundle: true,
   platform: 'node',
+  // jsonc-parser's default (UMD) build loads its parts with require calls a bundle can't follow.
+  mainFields: ['module', 'main'],
   format: 'esm',
   target: 'node24',
   external: ['electron'],
   logLevel: 'warning',
 })
+// The `canvas` command (planning 17 A9): one bundle canvas.exe runs on the app's runtime.
+await build({
+  entryPoints: [join(repo, 'apps/cli/src/main.ts')],
+  outfile: join(stage, 'cli/canvas.mjs'),
+  bundle: true,
+  platform: 'node',
+  // jsonc-parser's default (UMD) build loads its parts with require calls a bundle can't follow.
+  mainFields: ['module', 'main'],
+  format: 'esm',
+  target: 'node24',
+  banner: {
+    js: "import { createRequire as __canvasRequire } from 'node:module'; const require = __canvasRequire(import.meta.url);",
+  },
+  logLevel: 'warning',
+})
+// canvas.exe, from the C# compiler that ships with Windows (.NET Framework 4).
+const launcher = join(out, 'canvas.exe')
+const csc = join(process.env.WINDIR ?? 'C:/Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
+execSync(
+  `"${csc}" -nologo -optimize -out:"${launcher}" "${join(repo, 'apps/desktop/installer/canvas-launcher.cs')}"`,
+  { stdio: 'inherit' },
+)
 writeFileSync(
   join(stage, 'package.json'),
   JSON.stringify(
@@ -91,8 +117,15 @@ await electronBuild({
     asar: false,
     npmRebuild: false,
     files: ['**/*'],
+    extraFiles: [{ from: launcher, to: 'canvas.exe' }],
     win: { target: onlyDir ? 'dir' : 'nsis' },
-    nsis: { oneClick: true, perMachine: false },
+    // Pages, for the "Add canvas to PATH" box; per user, so no admin prompt.
+    nsis: {
+      oneClick: false,
+      perMachine: false,
+      allowToChangeInstallationDirectory: false,
+      include: join(repo, 'apps/desktop/installer/installer.nsh'),
+    },
   },
 })
 console.log(`done: ${join(out, 'dist')}`)
