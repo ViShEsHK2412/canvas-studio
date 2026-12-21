@@ -1,10 +1,17 @@
-// Canvas Studio desktop app (roadmap Phase 6). Electron main starts the same server as a child with an
-// IPC channel, opens one window on http://127.0.0.1:<port>/ and takes the pictures the server asks for:
-// the app window with capturePage, objects in a hidden offscreen window (apps/server/src/frames/shell.ts).
-//   electron apps/desktop [--dev] [--workspace DIR] [--port 4317]
+// Canvas Studio desktop app (roadmap Phase 6, planning 17 A2). Electron main starts a server as a child
+// with an IPC channel, opens a window on it and takes the pictures the server asks for: the app window
+// with capturePage, objects in hidden offscreen windows (apps/server/src/frames/shell.ts).
+//
+// Two ways to run:
+//   electron apps/desktop [--dev] [--workspace DIR] [--port 4317]   one workspace folder (as before)
+//   electron apps/desktop [--dev] --project REPO                     a repo's own canvas (planning 17)
+// With --project the app holds any number of repos at once: each gets its own server process (so one
+// crashing never touches another) on its own fixed port, and its own window titled with the repo.
+// Opening a repo that is already open brings its window forward.
 import { fork } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { app, BrowserWindow, dialog, Menu, session } from 'electron'
@@ -13,22 +20,30 @@ const here = dirname(fileURLToPath(import.meta.url))
 const packaged = app.isPackaged
 // Packaged: the server bundle and the built app sit next to this file (scripts/desktop-build.mjs).
 const repo = resolve(here, '../..')
-const { values } = parseArgs({
-  args: process.argv.slice(packaged ? 1 : 2),
-  strict: false,
-  options: {
-    dev: { type: 'boolean', default: false },
-    workspace: { type: 'string' },
-    port: { type: 'string' },
-  },
-})
+/** @param {string[]} argv */
+const parse = (argv) =>
+  parseArgs({
+    args: argv,
+    strict: false,
+    options: {
+      dev: { type: 'boolean', default: false },
+      workspace: { type: 'string' },
+      port: { type: 'string' },
+      project: { type: 'string' },
+    },
+  }).values
+const values = parse(process.argv.slice(packaged ? 1 : 2))
 const dev = !packaged && values.dev === true
+const firstProject = typeof values.project === 'string' ? resolve(values.project) : null
+/** Projects mode: repos with their own canvases. Otherwise one workspace folder, as before. */
+const projectsMode = !!firstProject || process.env.CANVAS_PROJECTS === '1'
+const canvasHome = process.env.CANVAS_HOME ?? join(homedir(), '.canvas-studio')
 const workspaceDir = resolve(
   /** @type {string} */ (values.workspace) ??
     process.env.CANVAS_WORKSPACE ??
     (packaged ? join(app.getPath('documents'), 'Canvas Studio') : join(repo, 'workspace')),
 )
-const port = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
+const workspacePort = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
 const log = (m) => console.error(`[desktop] ${m}`)
 
 // A covered window must keep painting, or captures stall (Phase 6 must-handle 3).
@@ -37,43 +52,61 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 // Objects share one renderer, where Chromium keeps 16 WebGL contexts and drops the oldest beyond that.
 // The canvas keeps up to 28 pages in memory (LIVE_CAP + PAUSED_CAP in engine.ts).
 app.commandLine.appendSwitch('max-active-webgl-contexts', '32')
-// One profile per workspace, like the Chrome window had (.canvas/chrome-profile).
-mkdirSync(join(workspaceDir, '.canvas'), { recursive: true })
-app.setPath('userData', join(workspaceDir, '.canvas/electron'))
+// One profile per workspace, like the Chrome window had (.canvas/chrome-profile). In projects mode one
+// profile serves every repo: each repo has its own port, so its origins and storage are its own.
+const userData = projectsMode
+  ? join(canvasHome, 'electron')
+  : join(workspaceDir, '.canvas/electron')
+mkdirSync(userData, { recursive: true })
+app.setPath('userData', userData)
 // The default menu owns Ctrl+R (reload loses canvas state), Ctrl+W, zoom keys and more.
 Menu.setApplicationMenu(null)
 
-if (!app.requestSingleInstanceLock()) {
+/**
+ * One open canvas: its server process, its window and the hidden windows that take its pictures.
+ * @typedef {{
+ *   requested: string | null,
+ *   server: import('node:child_process').ChildProcess | null,
+ *   win: BrowserWindow | null,
+ *   shotWins: Map<string, BrowserWindow>,
+ *   full: boolean,
+ *   port: number | null,
+ *   info: { id: string, name: string, root: string, port: number } | null,
+ *   closing: boolean,
+ * }} Canvas
+ */
+/** @type {Set<Canvas>} */
+const canvases = new Set()
+let quitting = false
+
+const lockData = { project: firstProject }
+if (!app.requestSingleInstanceLock(lockData)) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (!win) return
-    if (win.isMinimized()) win.restore()
-    win.focus()
+  app.on('second-instance', (_e, argv, cwd, data) => {
+    // A second launch hands its folder over and exits; open that repo here, or bring a window forward.
+    const asked =
+      /** @type {{ project?: string | null } | undefined} */ (data)?.project ??
+      (typeof parse(argv.slice(packaged ? 1 : 2)).project === 'string'
+        ? resolve(cwd, /** @type {string} */ (parse(argv.slice(packaged ? 1 : 2)).project))
+        : null)
+    if (asked && projectsMode) return void openProject(asked)
+    const any = [...canvases].find((c) => c.win && !c.win.isDestroyed())
+    if (any) focus(any)
   })
   app.whenReady().then(start)
 }
 
-/** @type {BrowserWindow | null} */
-let win = null
-/** Hidden offscreen windows that render objects, one per slot (thumbs.ts runs them at once). */
-/** @type {Map<number, BrowserWindow>} */
-const shotWins = new Map()
-const closeShots = () => {
-  for (const w of shotWins.values()) if (!w.isDestroyed()) w.destroy()
-  shotWins.clear()
-}
-/** @type {import('node:child_process').ChildProcess | null} */
-let server = null
-let quitting = false
-
 // --- guards ------------------------------------------------------------------------------------
 const objectHost = /^[a-z0-9-]+\.(?:obj|h[1-4])\.localhost$/
+/** Pages may only be the open canvases' own: the app and its objects, on those ports. */
 function allowedUrl(raw) {
   if (raw === 'about:blank' || raw === 'about:srcdoc') return true
   try {
     const u = new URL(raw)
-    if (u.protocol !== 'http:' || u.port !== String(port)) return false
+    if (u.protocol !== 'http:') return false
+    const ports = new Set([...canvases].map((c) => String(c.port)))
+    if (!ports.has(u.port)) return false
     return u.hostname === '127.0.0.1' || objectHost.test(u.hostname)
   } catch {
     return false
@@ -105,6 +138,90 @@ function guard() {
   })
 }
 
+// --- canvases ----------------------------------------------------------------------------------
+const lower = (p) => (process.platform === 'win32' ? p.toLowerCase() : p)
+/** One spelling per folder (8.3 short names, links and junctions followed), as the server's own. */
+const real = (p) => {
+  try {
+    return realpathSync.native(resolve(p))
+  } catch {
+    return resolve(p)
+  }
+}
+/** `dir` is `root` or inside it. */
+const inside = (dir, root) => {
+  const d = lower(dir)
+  const r = lower(root)
+  return d === r || d.startsWith(r.endsWith(sep) ? r : r + sep)
+}
+
+/** @param {Canvas} c */
+function focus(c) {
+  if (!c.win || c.win.isDestroyed()) return
+  if (c.win.isMinimized()) c.win.restore()
+  c.win.show()
+  c.win.focus()
+}
+
+/** Opens the canvas of the repo `dir` belongs to, or brings it forward when it is open. */
+function openProject(dir) {
+  const asked = real(dir)
+  for (const c of canvases) {
+    if ((c.info && inside(asked, c.info.root)) || (!c.info && c.requested === asked)) {
+      focus(c)
+      return
+    }
+  }
+  /** @type {Canvas} */
+  const c = {
+    requested: asked,
+    server: null,
+    win: null,
+    shotWins: new Map(),
+    full: false,
+    port: null,
+    info: null,
+    closing: false,
+  }
+  canvases.add(c)
+  startServer(c)
+}
+
+function openWorkspace() {
+  /** @type {Canvas} */
+  const c = {
+    requested: null,
+    server: null,
+    win: null,
+    shotWins: new Map(),
+    full: false,
+    port: workspacePort,
+    info: null,
+    closing: false,
+  }
+  canvases.add(c)
+  startServer(c)
+}
+
+/** @param {Canvas} c */
+const closeShots = (c) => {
+  for (const w of c.shotWins.values()) if (!w.isDestroyed()) w.destroy()
+  c.shotWins.clear()
+}
+
+/**
+ * One canvas closes: its server stops; the app ends with its last canvas.
+ * @param {Canvas} c @param {{ keepApp?: boolean }} [opts]
+ */
+async function closeCanvas(c, opts = {}) {
+  if (c.closing) return
+  c.closing = true
+  closeShots(c)
+  await stopServer(c)
+  canvases.delete(c)
+  if (!canvases.size && !opts.keepApp) void quit()
+}
+
 // --- server ------------------------------------------------------------------------------------
 function serverEntry() {
   const bundled = join(here, 'server/main.mjs')
@@ -112,50 +229,84 @@ function serverEntry() {
   return join(repo, 'apps/server/src/main.ts')
 }
 
-function startServer() {
-  const args = ['--workspace', workspaceDir, '--port', String(port)]
+/** @param {Canvas} c */
+function startServer(c) {
+  const args = c.requested
+    ? ['--project', c.requested]
+    : ['--workspace', workspaceDir, '--port', String(workspacePort)]
   if (dev) args.push('--dev')
   if (packaged) args.push('--app-dist', join(here, 'app'))
   let stderr = ''
   let ready = false
-  server = fork(serverEntry(), args, {
+  const server = fork(serverEntry(), args, {
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
       CANVAS_SHELL: 'electron',
       CANVAS_PARENT_PID: String(process.pid),
+      CANVAS_HOME: canvasHome,
       ...(packaged ? { CANVAS_RUNTIME_DIR: join(here, 'server/runtime') } : {}),
     },
     stdio: ['ignore', 'inherit', 'pipe', 'ipc'],
   })
+  c.server = server
   server.stderr?.on('data', (d) => {
     process.stderr.write(d)
     stderr = (stderr + d).slice(-4000)
   })
-  server.on('message', (m) => void onServerMessage(m))
-  server.on('exit', (code) => {
-    server = null
-    if (quitting) return
-    const last = stderr.trim().split('\n').slice(-6).join('\n')
-    dialog.showErrorBox(
-      ready ? 'Canvas Studio stopped' : 'Canvas Studio could not start',
-      `${last || `The server exited (${code}).`}`,
-    )
-    app.exit(1)
+  server.on('message', (m) => {
+    if (m?.t === 'ready' && !ready) {
+      ready = true
+      onReady(c, m)
+      return
+    }
+    void onServerMessage(c, m)
   })
-  return {
-    onReady: (fn) =>
-      server?.on('message', (m) => {
-        if (m?.t === 'ready' && !ready) {
-          ready = true
-          fn(m.url)
-        }
-      }),
-  }
+  server.on('exit', (code) => {
+    if (c.server === server) c.server = null
+    if (quitting || c.closing) return
+    const last = stderr.trim().split('\n').slice(-6).join('\n')
+    const what = c.info?.name ?? c.requested ?? 'Canvas Studio'
+    const heading = ready ? `${what} stopped` : `${what} could not start`
+    const detail = `${last || `The server exited (${code}).`}`
+    if (!projectsMode) {
+      dialog.showErrorBox(heading, detail)
+      app.exit(1)
+      return
+    }
+    // One repo's server going down leaves the others open. The error box would block every other
+    // window until dismissed, so this message waits on its own while the rest keeps working.
+    if (c.win && !c.win.isDestroyed()) c.win.destroy()
+    void closeCanvas(c, { keepApp: true })
+    void dialog
+      .showMessageBox({ type: 'error', title: heading, message: heading, detail })
+      .then(() => {
+        if (!canvases.size) void quit()
+      })
+  })
 }
 
-function stopServer() {
-  const child = server
+/** @param {Canvas} c */
+function onReady(c, m) {
+  // The server takes another free port when its own is in use: pages are allowed on the one it got.
+  if (typeof m.port === 'number') c.port = m.port
+  if (m.project) {
+    // Two folders of one repo were asked for at once: keep the first canvas, drop this one.
+    const twin = [...canvases].find((o) => o !== c && o.info?.id === m.project.id)
+    if (twin) {
+      void closeCanvas(c)
+      focus(twin)
+      return
+    }
+    c.info = m.project
+    c.port = m.project.port
+  }
+  openWindow(c, m.url)
+}
+
+/** @param {Canvas} c */
+function stopServer(c) {
+  const child = c.server
   if (!child) return Promise.resolve()
   return new Promise((done) => {
     const timer = setTimeout(() => {
@@ -175,29 +326,34 @@ function stopServer() {
 async function quit() {
   if (quitting) return
   quitting = true
-  closeShots()
-  await stopServer()
+  await Promise.all(
+    [...canvases].map((c) => {
+      closeShots(c)
+      return stopServer(c)
+    }),
+  )
   app.exit(0)
 }
 
 // --- pictures ----------------------------------------------------------------------------------
-async function onServerMessage(m) {
+/** @param {Canvas} c */
+async function onServerMessage(c, m) {
   if (!m || typeof m !== 'object') return
   if (m.t === 'idle') {
-    closeShots()
+    closeShots(c)
     return
   }
   if (m.t !== 'req') return
-  const reply = (r) => server?.connected && server.send({ t: 'res', id: m.id, ...r })
+  const reply = (r) => c.server?.connected && c.server.send({ t: 'res', id: m.id, ...r })
   try {
     if (m.op === 'window') {
-      if (!win || win.isDestroyed()) return reply({ ok: false, error: 'no window' })
-      const img = await win.webContents.capturePage()
+      if (!c.win || c.win.isDestroyed()) return reply({ ok: false, error: 'no window' })
+      const img = await c.win.webContents.capturePage()
       return reply({ ok: true, data: img.toJPEG(90).toString('base64') })
     }
-    if (m.op === 'shoot') return reply({ ok: true, ...(await shoot(m)) })
-    if (m.op === 'stop-objects') return reply({ ok: await stopObjects(m.pool) })
-    if (m.op === 'full-screen') return reply({ ok: setFull(m.on === true) })
+    if (m.op === 'shoot') return reply({ ok: true, ...(await shoot(c, m)) })
+    if (m.op === 'stop-objects') return reply({ ok: await stopObjects(c, m.pool) })
+    if (m.op === 'full-screen') return reply({ ok: setFull(c, m.on === true) })
     reply({ ok: false, error: `unknown op ${m.op}` })
   } catch (e) {
     reply({ ok: false, error: String(e?.message ?? e) })
@@ -208,12 +364,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // The canvas's full-screen view (planning/24). The window fills the monitor itself instead of the
 // page asking the browser to: the browser would take Esc for its own, and the page never see it.
-let full = false
-/** @param {boolean} on */
-function setFull(on) {
-  if (!win || win.isDestroyed()) return false
-  full = on
-  win.setFullScreen(on)
+/** @param {Canvas} c @param {boolean} on */
+function setFull(c, on) {
+  if (!c.win || c.win.isDestroyed()) return false
+  c.full = on
+  c.win.setFullScreen(on)
   return true
 }
 
@@ -221,8 +376,9 @@ function setFull(on) {
 // (poolOf in packages/runtime), never the app's own. End that renderer (each of its frames shows as crashed; the canvas reloads
 // them). Returns whether one was found, once it has exited: a frame reloaded before then is put
 // back in the dying process and never loads.
-/** @param {number} pool */
-async function stopObjects(pool) {
+/** @param {Canvas} c @param {number} pool */
+async function stopObjects(c, pool) {
+  const win = c.win
   if (!win || win.isDestroyed()) return false
   const own = win.webContents.getOSProcessId()
   const pids = new Set()
@@ -257,18 +413,19 @@ async function stopObjects(pool) {
 const SHOT_LIMIT_MS = 15_000
 
 /** One object in a hidden offscreen window at scale 1 (what headless Chrome did in thumbs.ts). */
-async function shoot(r) {
+/** @param {Canvas} c */
+async function shoot(c, r) {
   const slot = Number(r.slot ?? 0)
   let timer
   const limit = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('the page stopped responding')), SHOT_LIMIT_MS)
   })
   try {
-    return await Promise.race([shootIn(r, slot), limit])
+    return await Promise.race([shootIn(c, r, slot), limit])
   } catch (e) {
     const key = `${slot}:${r.dpr === 2 ? 2 : 1}`
-    const stuck = shotWins.get(key)
-    shotWins.delete(key)
+    const stuck = c.shotWins.get(key)
+    c.shotWins.delete(key)
     if (stuck && !stuck.isDestroyed()) {
       // Closing a window its debugger is still attached to takes the whole app down.
       const dbg = stuck.webContents.debugger
@@ -298,11 +455,12 @@ async function forceState(dbg, force) {
   })
 }
 
-async function shootIn(r, slot) {
+/** @param {Canvas} c */
+async function shootIn(c, r, slot) {
   const dpr = r.dpr === 2 ? 2 : 1
   // A window's pixel ratio is fixed when it is made, so each ratio gets its own window.
   const key = `${slot}:${dpr}`
-  let shotWin = shotWins.get(key)
+  let shotWin = c.shotWins.get(key)
   if (!shotWin || shotWin.isDestroyed()) {
     shotWin = new BrowserWindow({
       show: false,
@@ -312,7 +470,7 @@ async function shootIn(r, slot) {
       webPreferences: { offscreen: { deviceScaleFactor: dpr }, backgroundThrottling: false },
     })
     shotWin.webContents.setAudioMuted(true)
-    shotWins.set(key, shotWin)
+    c.shotWins.set(key, shotWin)
     // Until a first page is loaded, the debugger below gets no answers.
     await shotWin.webContents.loadURL('about:blank')
   }
@@ -380,23 +538,27 @@ async function shootIn(r, slot) {
 }
 
 // --- window ------------------------------------------------------------------------------------
-/** @param {string} url the server's launch address: it signs this window in, once */
-function openWindow(url) {
-  win = new BrowserWindow({
+/** @param {Canvas} c @param {string} url the server's launch address: it signs this window in, once */
+function openWindow(c, url) {
+  // Which repo a window is for must show in the taskbar, so the page can't retitle it.
+  const title = c.info ? `${c.info.name} · Canvas Studio` : 'Canvas Studio'
+  const win = new BrowserWindow({
     width: 1600,
     height: 1000,
     show: false,
-    title: 'Canvas Studio',
+    title,
     backgroundColor: '#0a0a0a',
     // Keep a script's compiled code from its first run: variants of a round load the same libraries.
     webPreferences: { backgroundThrottling: false, v8CacheOptions: 'bypassHeatCheck' },
   })
+  c.win = win
   const wc = win.webContents
-  win.once('ready-to-show', () => win?.show())
+  if (c.info) win.on('page-title-updated', (e) => e.preventDefault())
+  win.once('ready-to-show', () => win.show())
   // Hidden windows keep rendering here (the backgrounding switches above), so tell the page and it
   // pauses every live object until the window is back.
   const visibility = (hidden) =>
-    win?.webContents
+    wc
       .executeJavaScript(
         `window.dispatchEvent(new CustomEvent('canvas:visibility',{detail:{hidden:${hidden}}}))`,
       )
@@ -409,17 +571,17 @@ function openWindow(url) {
   wc.on('did-finish-load', () => void wc.setVisualZoomLevelLimits(1, 1))
   // The system can end full screen too; the page then puts the design back on the canvas.
   const fullEnded = () =>
-    win?.webContents
+    wc
       .executeJavaScript(`window.dispatchEvent(new Event('canvas:full-screen-ended'))`)
       .catch(() => {})
   win.on('leave-full-screen', () => {
-    if (!full) return
-    full = false
+    if (!c.full) return
+    c.full = false
     void fullEnded()
   })
   // A page that (re)loads starts on the canvas.
   wc.on('did-finish-load', () => {
-    if (full) setFull(false)
+    if (c.full) setFull(c, false)
   })
   // Holding Esc always leaves, even when the design blocks its keys or hangs: they come here first.
   let escAt = 0
@@ -427,7 +589,7 @@ function openWindow(url) {
     if (input.key === 'Escape') {
       if (input.type !== 'keyDown') escAt = 0
       else if (!input.isAutoRepeat) escAt = Date.now()
-      else if (full && escAt && Date.now() - escAt >= 600) {
+      else if (c.full && escAt && Date.now() - escAt >= 600) {
         escAt = 0
         void fullEnded()
       }
@@ -436,20 +598,28 @@ function openWindow(url) {
   })
   wc.on('render-process-gone', (_e, d) => log(`renderer gone: ${d.reason}`))
   win.on('closed', () => {
-    win = null
-    void quit()
+    c.win = null
+    void closeCanvas(c)
   })
   void win.loadURL(url)
 }
 
-function start() {
+async function start() {
   guard()
-  // Offscreen windows closing must not quit the app; the main window's 'closed' does.
+  // Offscreen windows closing must not quit the app; the last canvas closing does.
   app.on('window-all-closed', () => {})
   app.on('before-quit', (e) => {
     if (quitting) return
     e.preventDefault()
     void quit()
   })
-  startServer().onReady(openWindow)
+  if (!projectsMode) return openWorkspace()
+  if (firstProject) return openProject(firstProject)
+  // Projects mode with no folder given: ask for one.
+  const picked = await dialog.showOpenDialog({
+    title: 'Open a project folder',
+    properties: ['openDirectory'],
+  })
+  if (picked.canceled || !picked.filePaths[0]) return app.exit(0)
+  openProject(picked.filePaths[0])
 }

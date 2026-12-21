@@ -17,18 +17,26 @@ type Reply = {
   height?: number
 }
 export type ShellMessage =
-  | { t: 'ready'; url: string }
+  | { t: 'ready'; url: string; port: number; project?: ShellProject }
   | { t: 'req'; id: number; op: 'window' }
   | { t: 'req'; id: number; op: 'stop-objects'; pool: number }
   | { t: 'req'; id: number; op: 'full-screen'; on: boolean }
   | ({ t: 'req'; id: number; op: 'shoot' } & ShotRequest)
   | { t: 'idle' }
 
+/** The repo a project server serves (planning 17), so the app can title and find its window. */
+export interface ShellProject {
+  id: string
+  name: string
+  root: string
+  port: number
+}
+
 export interface Shell {
   window: AppWindow
   shooter: Shooter
-  /** The server is up; `url` opens the app once, with its key. */
-  ready(url: string): void
+  /** The server is up on `port` (not always the one asked for); `url` opens the app once, with its key. */
+  ready(url: string, port: number, project?: ShellProject): void
   /** Main asked us to stop (window closed). */
   onStop(fn: () => void): void
 }
@@ -99,8 +107,8 @@ export function electronShell(): Shell | null {
       // Electron renders objects in a small pool of hidden windows (desktop main.mjs).
       slots: Number(process.env.CANVAS_THUMB_SLOTS ?? 3),
     },
-    ready(url) {
-      send({ t: 'ready', url } satisfies ShellMessage)
+    ready(url, port, project) {
+      send({ t: 'ready', url, port, ...(project ? { project } : {}) } satisfies ShellMessage)
     },
     onStop(fn) {
       stops.push(fn)
