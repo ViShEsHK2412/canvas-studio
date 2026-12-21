@@ -1,11 +1,20 @@
-// `canvas open [dir]` and `canvas init [dir] [--share] [--undo]` (planning 17 A7).
+// `canvas open [dir]` and `canvas init [dir] [--share] [--undo] [--from <old canvas>]` (planning 17 A7, A10).
 import { spawn } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { cliCommand } from '../connect/connect.ts'
 import { appCommand, hubPlace, hubState, hubToken } from '../hub.ts'
-import { applySetup, objectCount, type SetupPlan, setupPlan, undoSetup } from './setup.ts'
+import {
+  applySetup,
+  moveProblem,
+  moveWorkspace,
+  objectCount,
+  type SetupPlan,
+  setupPlan,
+  undoSetup,
+  workspaceObjects,
+} from './setup.ts'
 
 const say = (s = '') => process.stdout.write(`${s}\n`)
 
@@ -75,9 +84,44 @@ async function running(root: string): Promise<boolean | null> {
 export async function setupCommand(command: 'open' | 'init', args: string[]): Promise<number> {
   const home = homedir()
   const canvasHome = process.env.CANVAS_HOME ?? join(home, '.canvas-studio')
-  const dir = resolve(args.find((a) => !a.startsWith('--')) ?? '.')
+  const fromAt = args.indexOf('--from')
+  const from = fromAt >= 0 ? args[fromAt + 1] : undefined
+  const dir = resolve(args.find((a, i) => !a.startsWith('--') && i !== fromAt + 1) ?? '.')
   const share = args.includes('--share')
   const p = setupPlan(dir, home, cliCommand())
+
+  if (command === 'init' && fromAt >= 0) {
+    if (!from) {
+      say('Usage: canvas init [dir] --from <old canvas folder>')
+      return 1
+    }
+    const source = resolve(from)
+    const problem = moveProblem(source, p.root)
+    if (problem) {
+      say(problem)
+      return 1
+    }
+    const n = workspaceObjects(source)
+    say(`Project: ${p.name}  (${p.root})`)
+    say(
+      `\nWill move ${source} (${n} design${n === 1 ? '' : 's'}, with rounds, comments and history)`,
+    )
+    say(`into ${join(p.root, '.canvas')}, and set the repo up.`)
+    if (!(await confirm(args, 'Move it?'))) return 0
+    try {
+      moveWorkspace(source, p.root, canvasHome)
+      say(`\nMoved. Open it with: canvas open ${p.root}`)
+      return 0
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      say(
+        code === 'EBUSY' || code === 'EPERM'
+          ? `\nA file in ${source} is in use. Close the app that has it open, then run this again. Nothing was moved.`
+          : `\nNothing was moved: ${(e as Error).message}`,
+      )
+      return 1
+    }
+  }
 
   if (command === 'init' && args.includes('--undo')) {
     if (p.fresh) {

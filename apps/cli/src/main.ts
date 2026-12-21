@@ -37,7 +37,7 @@ switch (command) {
     break
   default:
     process.stderr.write(
-      'Usage: canvas open [dir] | init [dir] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | mcp | hook <agent> <mode>\n',
+      'Usage: canvas open [dir] | init [dir] [--from <old canvas>] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | mcp | hook <agent> <mode>\n',
     )
     process.exit(command ? 1 : 0)
 }

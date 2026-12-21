@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { canvasDir, makeCanvasDir, projectRoot, Registry, readCanvasFile } from '@canvas/projects'
 import { AGENTS, type Cli } from '../connect/agents.ts'
 import { plan as connectPlan } from '../connect/connect.ts'
@@ -135,4 +135,66 @@ export function undoSetup(root: string, canvasHome: string, now = new Date()): U
   const p = registry.byRoot(root)
   if (p) registry.remove(p.id)
   return { trashed, objects }
+}
+
+/** Whether a folder is an old-style canvas: a workspace.json or an objects folder at its top. */
+export const isWorkspace = (dir: string) =>
+  existsSync(join(dir, 'workspace.json')) || existsSync(join(dir, 'objects'))
+
+const entries = (dir: string) => (existsSync(dir) ? readdirSync(dir) : [])
+
+/** How many designs an old canvas folder holds. */
+export const workspaceObjects = (dir: string) => entries(join(dir, 'objects')).length
+
+/** A folder that only holds empty folders (what the app makes on its first start). */
+function emptyish(dir: string): boolean {
+  try {
+    return readdirSync(dir).every((name) => emptyish(join(dir, name)))
+  } catch {
+    return false
+  }
+}
+
+/** What --from would refuse, or null when the move can go ahead. */
+export function moveProblem(from: string, root: string): string | null {
+  if (!existsSync(from)) return `${from} does not exist.`
+  if (!isWorkspace(from)) return `${from} is not a canvas folder (no workspace.json or objects).`
+  const dest = canvasDir(root)
+  if (resolve(from) === resolve(dest)) return `${from} is already this repo's canvas.`
+  if (objectCount(root) > 0) return `${root} already has designs in .canvas. Nothing was moved.`
+  for (const name of entries(from)) {
+    const there = join(dest, name)
+    if (existsSync(there) && !emptyish(there))
+      return `${there} already has files in it. Nothing was moved.`
+  }
+  return null
+}
+
+/**
+ * Moves an old canvas folder (today's `workspace/`) into the repo's `.canvas`, then sets the repo up.
+ * The whole folder is renamed aside first: on Windows that fails while the old app still has a file
+ * in it open, so a canvas in use is never half moved. Inside, the layout already matches `.canvas`,
+ * so designs, rounds, comments and history open as they were.
+ */
+export function moveWorkspace(from: string, root: string, canvasHome: string) {
+  const problem = moveProblem(from, root)
+  if (problem) throw new Error(problem)
+  const objects = workspaceObjects(from)
+  const aside = join(dirname(resolve(from)), `.${basename(resolve(from))}-moving`)
+  renameSync(from, aside)
+  const project = applySetup(root, canvasHome)
+  const dest = canvasDir(root)
+  for (const name of entries(aside)) {
+    const there = join(dest, name)
+    if (existsSync(there)) rmSync(there, { recursive: true })
+    try {
+      renameSync(join(aside, name), there)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e
+      cpSync(join(aside, name), there, { recursive: true })
+      rmSync(join(aside, name), { recursive: true })
+    }
+  }
+  rmSync(aside, { recursive: true })
+  return { project, objects }
 }
