@@ -232,8 +232,20 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T
 }
 
+/** One agent on the "Connect your agents" screen (apps/cli/src/connect/view.ts). */
+export interface AgentRow {
+  id: string
+  name: string
+  state: 'connected' | 'ready' | 'replace' | 'blocked' | 'missing'
+  detail: string
+}
+
 export const api = {
   workspace: () => call<WorkspaceView>('GET', '/api/workspace'),
+  agents: () => call<{ agents: AgentRow[]; show: boolean }>('GET', '/api/agents'),
+  connectAgents: (ids: string[]) =>
+    call<{ agents: AgentRow[] }>('POST', '/api/agents/connect', { ids }),
+  agentsSeen: () => call('POST', '/api/agents/seen'),
   object: (id: string) =>
     call<{
       files: Record<string, string>

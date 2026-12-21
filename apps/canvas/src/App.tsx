@@ -2,6 +2,7 @@ import { RULER_SIZE } from '@canvas/geometry'
 import { Button, IconButton, type ToastItem, Toasts } from '@canvas/ui'
 import { Hand, MessageSquare, MousePointer2, Plus, Ruler, SquareMousePointer } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { ConnectAgents } from './agents/ConnectAgents.tsx'
 import { CanvasEngine, type LayerStatus, type Tool } from './canvas/engine.ts'
 import { RoundStrip } from './canvas/roundStrip.ts'
 import { FilesPanel, type FilesPanelHandle } from './code/FilesPanel.tsx'
@@ -298,6 +299,7 @@ export function App() {
         notify={(level, message) => notifyRef.current(level, message)}
         onBusy={setCommentingIn}
       />
+      <ConnectAgents />
       <FilesPanel
         ref={filesRef}
         engine={() => engineRef.current}

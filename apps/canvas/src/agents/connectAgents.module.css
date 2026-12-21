@@ -1,0 +1,62 @@
+/* Connect your agents (object-306): rows split by hairlines, the action on the trailing edge. */
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-block-start: 1px solid var(--line);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  min-height: 52px;
+  padding-block: var(--space-8);
+  border-block-end: 1px solid var(--line);
+}
+.text {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  flex: 1;
+}
+.name {
+  font: var(--text-body);
+}
+.detail {
+  color: var(--content-tertiary);
+  font: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+/* Something is in the way: brighter, and marked, so it doesn't rest on colour alone. */
+.row[data-state="replace"] .detail,
+.row[data-state="blocked"] .detail {
+  color: var(--content-secondary);
+}
+.row[data-state="replace"] .detail::before,
+.row[data-state="blocked"] .detail::before {
+  content: "! ";
+  font-weight: 600;
+}
+.row[data-state="missing"] .name {
+  color: var(--content-tertiary);
+}
+.row > button {
+  flex: none;
+}
+.done {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--content-secondary);
+  font: var(--text-label);
+  white-space: nowrap;
+}
+/* The live region stays mounted so its text is announced; empty, it takes no room. */
+.error {
+  margin: 0;
+  font: var(--text-label);
+}
+.error:empty {
+  display: none;
+}

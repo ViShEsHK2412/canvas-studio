@@ -7,6 +7,8 @@ import { extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { POOLS, stubTag } from '@canvas/runtime'
 import { type WebSocket, WebSocketServer } from 'ws'
+import { cliCommand } from '../../cli/src/connect/connect.ts'
+import { agentRows, agentsSeen, connectAgents, markAgentsSeen } from '../../cli/src/connect/view.ts'
 import { Activity } from './activity.ts'
 import { AppKey } from './app-key.ts'
 import {
@@ -571,6 +573,30 @@ export async function startServer({
           res.on('close', gone)
         })
         return
+      }
+    }
+    // The installed app's first start: "Connect your agents" (planning 17 A9).
+    if (parts[1] === 'agents') {
+      const home = homedir()
+      const canvasHome = process.env.CANVAS_HOME ?? join(home, '.canvas-studio')
+      const cli = cliCommand()
+      if (!parts[2] && m === 'GET')
+        return json(res, 200, {
+          agents: agentRows(home, cli),
+          // Only the installed app asks; from this checkout it would rewrite the developer's setup.
+          show: process.env.CANVAS_FIRST_RUN === '1' && !agentsSeen(canvasHome),
+        })
+      if (parts[2] === 'connect' && m === 'POST') {
+        const { ids } = await readBody(req)
+        if (!Array.isArray(ids))
+          return json(res, 400, { error: 'invalid', message: 'ids: string[]' })
+        const agents = connectAgents(ids.map(String), home, canvasHome, cli)
+        markAgentsSeen(canvasHome)
+        return json(res, 200, { agents })
+      }
+      if (parts[2] === 'seen' && m === 'POST') {
+        markAgentsSeen(canvasHome)
+        return json(res, 200, { ok: true })
       }
     }
     if (parts[1] === 'skills' && m === 'GET') return json(res, 200, { skills: flow.skills() })
