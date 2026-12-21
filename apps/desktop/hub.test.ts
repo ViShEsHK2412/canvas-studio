@@ -141,6 +141,12 @@ describe('hub', () => {
     expect((await r.json()).hint).toContain('canvas open')
   })
 
+  it('refuses a relative folder, which would resolve against the hub’s own folder', async () => {
+    expect((await resolve('Inc\\site')).status).toBe(400)
+    expect((await resolve('src', true)).status).toBe(400)
+    expect(opened).toEqual([])
+  })
+
   it('starts a project when asked', async () => {
     const r = await resolve(repo('alpha'), true)
     expect((await r.json()).project.running).toBe(true)

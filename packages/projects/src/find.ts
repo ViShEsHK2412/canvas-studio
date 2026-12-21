@@ -22,6 +22,8 @@ export function normalizePath(p: string): string {
   }
   if (out.length > 1 && out.endsWith(sep) && !/^[a-zA-Z]:\\$/.test(out)) out = out.slice(0, -1)
   if (/^[A-Z]:/.test(out)) out = out[0]?.toLowerCase() + out.slice(1)
+  // Windows reaches a WSL distro as \\wsl$\ and as \\wsl.localhost\: one folder, two spellings.
+  out = out.replace(/^\\\\wsl(?:\$|\.localhost)\\/i, '\\\\wsl.localhost\\')
   return out
 }
 

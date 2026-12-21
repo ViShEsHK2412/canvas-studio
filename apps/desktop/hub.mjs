@@ -11,7 +11,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { projectRoot, Registry, readCanvasFile } from '@canvas/projects'
 
 export const HUB_PORT = 4317
@@ -122,8 +122,9 @@ export function startHub({
 
       if (url.pathname === '/api/resolve' && req.method === 'POST') {
         const body = await readJson(req)
-        if (typeof body.dir !== 'string' || !body.dir)
-          return send(res, 400, { error: 'dir needed' })
+        // A relative folder would resolve against the hub's own folder, which can be any repo.
+        if (typeof body.dir !== 'string' || !isAbsolute(body.dir))
+          return send(res, 400, { error: 'dir must be a full path' })
         const p = resolveProject(body.dir, registry)
         if (!p)
           return send(res, 404, {
