@@ -298,8 +298,17 @@ describe('around the flow, for real', { timeout: 30_000 }, () => {
   })
 
   it('a settings change that drops the hooks is not loaded, and is written down', async () => {
-    const project = resolve(import.meta.dirname, '../../../.claude/settings.json')
-    const shipped = readFileSync(project, 'utf8')
+    // Project settings that load the script's four flow hooks, as this repo shipped before A10.
+    const hook4 = (m: string) => ({
+      hooks: [{ type: 'command', command: 'node', args: ['scripts/flow-hook.mjs', m] }],
+    })
+    const shipped = JSON.stringify({
+      hooks: {
+        UserPromptSubmit: [hook4('prompt')],
+        PreToolUse: [hook4('pre'), hook4('guard')],
+        Stop: [hook4('stop')],
+      },
+    })
     const settings = join(root, '.claude', 'settings.json')
     const local = join(root, '.claude', 'settings.local.json')
     writeFileSync(settings, shipped)

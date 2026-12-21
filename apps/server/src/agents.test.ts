@@ -16,7 +16,8 @@ const req = async (path: string, body?: unknown) => {
     headers: { 'content-type': 'application/json', cookie: srv.appCookie(), origin: base },
     ...(body ? { body: JSON.stringify(body) } : {}),
   })
-  return { status: r.status, body: await r.json() }
+  // biome-ignore lint/suspicious/noExplicitAny: JSON bodies
+  return { status: r.status, body: (await r.json()) as any }
 }
 
 beforeAll(async () => {
