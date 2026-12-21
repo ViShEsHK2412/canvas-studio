@@ -55,6 +55,8 @@ export interface ServerOptions {
   templatesFile?: string
   /** Claude Code's transcripts: the proof that a skill really ran. */
   transcriptsDir?: string
+  /** The repo this canvas belongs to (planning 17); none = a plain workspace folder. */
+  project?: { id: string; name: string; root: string }
 }
 
 /** What the app tells the server about the user's view, for get_workspace (planning/04). */
@@ -99,6 +101,7 @@ export async function startServer({
   ],
   templatesFile = join(homedir(), '.canvas-studio', 'flow-templates.json'),
   transcriptsDir = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects'),
+  project,
 }: ServerOptions) {
   const store = new Store(workspaceDir)
   const flow = new Flow(workspaceDir, skillDirs)
@@ -329,6 +332,7 @@ export async function startServer({
     canRender: thumbsEnabled,
     activity,
     taste,
+    ...(project ? { project: { name: project.name, root: project.root } } : {}),
     // The project's DESIGN.md is the lint's rules (planning 20); until plan 17 links a project, it
     // is the one in the workspace folder. Never the app's own DESIGN.md.
     lintOptions: (() => {

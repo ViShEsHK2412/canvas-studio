@@ -1,7 +1,10 @@
 // canvas-studio server: one process for the app, object origins, REST/WebSocket and (Phase 3) MCP.
-//   node apps/server/src/main.ts [--workspace DIR] [--port 4317] [--dev] [--open] [--app-dist DIR]
-import { resolve } from 'node:path'
+//   node apps/server/src/main.ts [--workspace DIR | --project REPO] [--port 4317] [--dev] [--open] [--app-dist DIR]
+// --project serves a repo's own canvas (planning 17): <repo>/.canvas, on that project's fixed port.
+import { homedir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { makeCanvasDir, projectRoot, Registry } from '@canvas/projects'
 import { electronShell } from './frames/shell.ts'
 import { openAppWindow } from './frames/window.ts'
 import { startServer } from './server.ts'
@@ -9,6 +12,7 @@ import { startServer } from './server.ts'
 const { values } = parseArgs({
   options: {
     workspace: { type: 'string', short: 'w' },
+    project: { type: 'string' },
     port: { type: 'string' },
     dev: { type: 'boolean', default: false },
     open: { type: 'boolean', default: false },
@@ -17,10 +21,18 @@ const { values } = parseArgs({
 })
 
 const repo = resolve(import.meta.dirname, '../../..')
-const workspaceDir = resolve(
-  values.workspace ?? process.env.CANVAS_WORKSPACE ?? resolve(repo, 'workspace'),
-)
-const port = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
+const project = values.project
+  ? (() => {
+      const root = projectRoot(values.project)
+      const p = new Registry().ensure(root)
+      makeCanvasDir(root, p)
+      return p
+    })()
+  : null
+const workspaceDir = project
+  ? join(project.root, '.canvas')
+  : resolve(values.workspace ?? process.env.CANVAS_WORKSPACE ?? resolve(repo, 'workspace'))
+const port = Number(values.port ?? process.env.CANVAS_PORT ?? project?.port ?? 4317)
 const log = (m: string) => console.error(`[server] ${m}`)
 // Started by the desktop app: it owns the window and takes the pictures.
 const shell = electronShell()
@@ -35,6 +47,17 @@ try {
       : { appDist: resolve(values['app-dist'] ?? resolve(repo, 'apps/canvas/dist')) }),
     staticDirs: { '/spike/': resolve(repo, 'scripts/spike') },
     ...(shell ? { shooter: shell.shooter } : {}),
+    ...(project
+      ? {
+          project: { id: project.id, name: project.name, root: project.root },
+          // The user's skills, the project's own, then this app's.
+          skillDirs: [
+            join(homedir(), '.claude', 'skills'),
+            join(project.root, '.claude', 'skills'),
+            resolve(repo, '.claude/skills'),
+          ],
+        }
+      : {}),
     // Benchmarks turn the background renderer off to measure the canvas alone.
     ...(process.env.CANVAS_THUMBNAILS === '0' ? { thumbnails: false } : {}),
     ...(process.env.CANVAS_FLOW_TEMPLATES

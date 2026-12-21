@@ -246,6 +246,8 @@ export interface McpDeps {
   taste?: Taste
   /** The user's lint policy (planning 20): rules switched off, a project system's tokens. */
   lintOptions?: () => LintOptions
+  /** The repo this canvas belongs to (planning 17), so an agent can tell which canvas it reached. */
+  project?: { name: string; root: string }
 }
 
 /** Page snapshots kept for the next edit's "before". */
@@ -842,6 +844,7 @@ export function createMcp(deps: McpDeps) {
           store.has(id) ? store.manifest(id).name : undefined,
         )
         return text({
+          ...(deps.project ? { project: deps.project } : {}),
           ...(flow ? { flow } : {}),
           app_open: deps.appOpen(),
           ...(activity?.length ? { user_did: activity } : {}),
