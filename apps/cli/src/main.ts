@@ -5,6 +5,8 @@
 //   canvas disconnect [agent...] take it out again
 //   canvas open [dir]           open a repo's canvas, setting the repo up the first time
 //   canvas init [dir]           set a repo up without opening it (--share, --undo, --yes)
+//   canvas status [dir]         the app, this folder's canvas and the agents, in short
+//   canvas doctor [dir]         every check, with what to do about each problem
 // Loaded per command: a hook runs on every tool call and must not pay for the MCP SDK.
 
 const [command, ...rest] = process.argv.slice(2)
@@ -21,13 +23,17 @@ switch (command) {
   case 'init':
     process.exit(await (await import('./open/command.ts')).setupCommand(command, rest))
     break
+  case 'status':
+  case 'doctor':
+    process.exit(await (await import('./doctor/command.ts')).doctorCommand(command, rest))
+    break
   case 'connect':
   case 'disconnect':
     process.exit(await (await import('./connect/connect.ts')).connectCommand(command, rest))
     break
   default:
     process.stderr.write(
-      'Usage: canvas open [dir] | init [dir] | connect [agent...] | disconnect [agent...] | mcp | hook <agent> <mode>\n',
+      'Usage: canvas open [dir] | init [dir] | status | doctor | connect [agent...] | disconnect [agent...] | mcp | hook <agent> <mode>\n',
     )
     process.exit(command ? 1 : 0)
 }
