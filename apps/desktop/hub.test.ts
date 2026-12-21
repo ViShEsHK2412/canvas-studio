@@ -14,6 +14,7 @@ let token: string
 let hub: { port: number; close: () => Promise<void> }
 const fakes: http.Server[] = []
 const opened: string[] = []
+const hooked: unknown[][] = []
 
 /** A stand-in project server that echoes which project answered. */
 const fake = (name: string) =>
@@ -57,6 +58,10 @@ beforeEach(async () => {
       return { port: ports.get(p.id) }
     },
     status: (id: string) => ({ running: ports.has(id), window: false }),
+    hook: async (agent: string, mode: string, input: Record<string, unknown>) => {
+      hooked.push([agent, mode, input])
+      return mode === 'guard' ? { decision: 'block' } : {}
+    },
   })
 })
 
@@ -64,6 +69,7 @@ afterEach(async () => {
   await hub.close()
   for (const s of fakes.splice(0)) s.close()
   opened.length = 0
+  hooked.length = 0
   rmSync(base, { recursive: true, force: true })
 })
 
@@ -155,5 +161,18 @@ describe('hub', () => {
     expect((await rb.json()).name).toBe('beta')
     expect(opened).toEqual(['alpha', 'beta'])
     expect((await call('/p/0123456789/mcp')).status).toBe(404)
+  })
+
+  it("answers Claude Code's HTTP hooks for the per-call modes only, with the token", async () => {
+    const body = JSON.stringify({ cwd: 'C:\\x', tool_name: 'Write' })
+    const r = await call('/hooks/claude/guard', { method: 'POST', body })
+    expect(await r.json()).toEqual({ decision: 'block' })
+    expect(hooked).toEqual([['claude', 'guard', { cwd: 'C:\\x', tool_name: 'Write' }]])
+    const anon = await fetch(`http://127.0.0.1:${hub.port}/hooks/claude/pre`, {
+      method: 'POST',
+      body,
+    })
+    expect(anon.status).toBe(401)
+    expect((await call('/hooks/claude/wait', { method: 'POST', body })).status).toBe(404)
   })
 })

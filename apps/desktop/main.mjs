@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { Registry } from '@canvas/projects'
 import { app, BrowserWindow, dialog, Menu, session } from 'electron'
+import { runHook } from '../cli/src/hook/run.ts'
 import { HUB_PORT, hubToken, startHub } from './hub.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -702,6 +703,14 @@ async function runHub() {
       touch: (id) => {
         const c = byId(id)
         if (c) c.lastUse = Date.now()
+      },
+      // Claude Code's HTTP hooks. The folder comes from the hook's input only: this app may have been
+      // started from an agent session whose project folder is another repo.
+      hook: async (agent, mode, input) => {
+        const env = { ...process.env, CANVAS_HOME: canvasHome, CANVAS_HUB_PORT: String(port) }
+        delete env.CLAUDE_PROJECT_DIR
+        const cwd = typeof input.cwd === 'string' ? input.cwd : homedir()
+        return (await runHook({ agent, mode, input, env, cwd })).out
       },
       log,
     })

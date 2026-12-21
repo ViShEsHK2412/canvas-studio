@@ -4,6 +4,8 @@
 //   GET  /api/health                    is the app running (no token needed)
 //   POST /api/resolve {dir, start}      the project a folder belongs to
 //   ANY  /p/<id>/<path>                 that project's server, e.g. /p/<id>/mcp
+//   POST /hooks/<agent>/<mode>          a hook that runs on every tool call (pre, guard), answered
+//                                       here: an HTTP hook costs no process start (planning 17 A5)
 // Only programs of this user get in: every route but health needs the token in ~/.canvas-studio, the
 // Host must be this machine (DNS rebinding) and a browser page (any Origin header) is refused.
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -83,6 +85,7 @@ const readJson = (req, limit = 64 * 1024) =>
  *   open: (project: { id: string, root: string, port: number, name: string }) => Promise<{ port: number }>,
  *   status: (id: string) => { running: boolean, window: boolean },
  *   touch?: (id: string) => void,
+ *   hook?: (agent: string, mode: string, input: Record<string, unknown>) => Promise<Record<string, unknown>>,
  *   log?: (m: string) => void,
  * }} opts
  *   open starts the project's server with no window when it isn't running, resolving once it serves.
@@ -94,6 +97,7 @@ export function startHub({
   open,
   status,
   touch,
+  hook,
   log = () => {},
 }) {
   const want = Buffer.from(token)
@@ -128,6 +132,13 @@ export function startHub({
           })
         if (body.start === true) await open(p)
         return send(res, 200, { project: info(p) })
+      }
+
+      const h = /^\/hooks\/(claude|codex|copilot|cursor)\/(pre|guard)$/.exec(url.pathname)
+      if (h && hook && req.method === 'POST') {
+        // A Write hook carries the whole file it writes.
+        const input = await readJson(req, 16 * 1024 * 1024)
+        return send(res, 200, await hook(h[1], h[2], input))
       }
 
       const m = /^\/p\/([0-9a-f]{6,40})(\/.*)?$/.exec(url.pathname)
