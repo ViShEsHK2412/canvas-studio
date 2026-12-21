@@ -78,7 +78,9 @@ export async function ensureHub(
   const child = spawn(exe, args, {
     detached: true,
     stdio: 'ignore',
-    windowsHide: true,
+    // Not hidden: Windows would apply it to the first window the app opens later, which then stays
+    // invisible. The app is a GUI program, so no console shows either way.
+    windowsHide: false,
     env: childEnv,
   })
   child.unref()
