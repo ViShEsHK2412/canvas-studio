@@ -101,6 +101,7 @@ try {
   if (shell) {
     server.setWindow(shell.window)
     shell.onStop(() => void shutdown())
+    shell.onLaunch(() => server.launchUrl())
     shell.ready(
       server.launchUrl(),
       port,

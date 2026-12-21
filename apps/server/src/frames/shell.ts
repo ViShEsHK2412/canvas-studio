@@ -23,6 +23,7 @@ export type ShellMessage =
   | { t: 'req'; id: number; op: 'full-screen'; on: boolean }
   | ({ t: 'req'; id: number; op: 'shoot' } & ShotRequest)
   | { t: 'idle' }
+  | { t: 'launch-url'; url: string }
 
 /** The repo a project server serves (planning 17), so the app can title and find its window. */
 export interface ShellProject {
@@ -39,6 +40,8 @@ export interface Shell {
   ready(url: string, port: number, project?: ShellProject): void
   /** Main asked us to stop (window closed). */
   onStop(fn: () => void): void
+  /** Main needs a fresh launch address: a project started with no window gets one later (planning 17). */
+  onLaunch(fn: () => string): void
 }
 
 export function electronShell(): Shell | null {
@@ -47,9 +50,12 @@ export function electronShell(): Shell | null {
   let next = 0
   const pending = new Map<number, (r: Reply) => void>()
   const stops: (() => void)[] = []
-  process.on('message', (m: Reply | { t: 'stop' }) => {
+  let launch: (() => string) | null = null
+  process.on('message', (m: Reply | { t: 'stop' } | { t: 'launch' }) => {
     if (m.t === 'stop') for (const f of stops) f()
-    else if (m.t === 'res') {
+    else if (m.t === 'launch') {
+      if (launch) send({ t: 'launch-url', url: launch() } satisfies ShellMessage)
+    } else if (m.t === 'res') {
       pending.get(m.id)?.(m)
       pending.delete(m.id)
     }
@@ -109,6 +115,9 @@ export function electronShell(): Shell | null {
     },
     ready(url, port, project) {
       send({ t: 'ready', url, port, ...(project ? { project } : {}) } satisfies ShellMessage)
+    },
+    onLaunch(fn) {
+      launch = fn
     },
     onStop(fn) {
       stops.push(fn)

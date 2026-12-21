@@ -50,7 +50,17 @@ for (const dir of ['objects', 'quality'])
       cpSync(join(repo, 'apps/server/src', dir, f), join(stage, 'server', f))
 
 console.log('3/4 stage')
-cpSync(join(repo, 'apps/desktop/main.mjs'), join(stage, 'main.mjs'))
+// Bundled, not copied: main imports the hub and @canvas/projects (planning 17).
+await build({
+  entryPoints: [join(repo, 'apps/desktop/main.mjs')],
+  outfile: join(stage, 'main.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  external: ['electron'],
+  logLevel: 'warning',
+})
 writeFileSync(
   join(stage, 'package.json'),
   JSON.stringify(

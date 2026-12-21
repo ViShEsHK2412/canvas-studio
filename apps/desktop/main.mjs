@@ -8,13 +8,18 @@
 // With --project the app holds any number of repos at once: each gets its own server process (so one
 // crashing never touches another) on its own fixed port, and its own window titled with the repo.
 // Opening a repo that is already open brings its window forward.
+//   electron apps/desktop --hub                                    no window: agents call the hub
+// In projects mode the hub (hub.mjs) listens on 4317, so an agent in any repo reaches that repo's
+// canvas; a project an agent asks for starts with no window and stops after a while unused.
 import { fork } from 'node:child_process'
 import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { Registry } from '@canvas/projects'
 import { app, BrowserWindow, dialog, Menu, session } from 'electron'
+import { HUB_PORT, hubToken, startHub } from './hub.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const packaged = app.isPackaged
@@ -30,13 +35,14 @@ const parse = (argv) =>
       workspace: { type: 'string' },
       port: { type: 'string' },
       project: { type: 'string' },
+      hub: { type: 'boolean', default: false },
     },
   }).values
 const values = parse(process.argv.slice(packaged ? 1 : 2))
 const dev = !packaged && values.dev === true
 const firstProject = typeof values.project === 'string' ? resolve(values.project) : null
 /** Projects mode: repos with their own canvases. Otherwise one workspace folder, as before. */
-const projectsMode = !!firstProject || process.env.CANVAS_PROJECTS === '1'
+const projectsMode = !!firstProject || values.hub === true || process.env.CANVAS_PROJECTS === '1'
 const canvasHome = process.env.CANVAS_HOME ?? join(homedir(), '.canvas-studio')
 const workspaceDir = resolve(
   /** @type {string} */ (values.workspace) ??
@@ -45,6 +51,8 @@ const workspaceDir = resolve(
 )
 const workspacePort = Number(values.port ?? process.env.CANVAS_PORT ?? 4317)
 const log = (m) => console.error(`[desktop] ${m}`)
+/** A project with no window that no agent has called for this long is stopped. */
+const IDLE_MS = Number(process.env.CANVAS_IDLE_MS ?? 15 * 60_000)
 
 // A covered window must keep painting, or captures stall (Phase 6 must-handle 3).
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
@@ -73,6 +81,12 @@ Menu.setApplicationMenu(null)
  *   port: number | null,
  *   info: { id: string, name: string, root: string, port: number } | null,
  *   closing: boolean,
+ *   wantWindow: boolean,
+ *   launching: boolean,
+ *   lastUse: number,
+ *   whenReady: Promise<Canvas>,
+ *   markReady: (c: Canvas) => void,
+ *   markFailed: (e: Error) => void,
  * }} Canvas
  */
 /** @type {Set<Canvas>} */
@@ -90,7 +104,7 @@ if (!app.requestSingleInstanceLock(lockData)) {
       (typeof parse(argv.slice(packaged ? 1 : 2)).project === 'string'
         ? resolve(cwd, /** @type {string} */ (parse(argv.slice(packaged ? 1 : 2)).project))
         : null)
-    if (asked && projectsMode) return void openProject(asked)
+    if (asked && projectsMode) return void openProject(asked).catch(() => {})
     const any = [...canvases].find((c) => c.win && !c.win.isDestroyed())
     if (any) focus(any)
   })
@@ -163,44 +177,77 @@ function focus(c) {
   c.win.focus()
 }
 
-/** Opens the canvas of the repo `dir` belongs to, or brings it forward when it is open. */
-function openProject(dir) {
-  const asked = real(dir)
-  for (const c of canvases) {
-    if ((c.info && inside(asked, c.info.root)) || (!c.info && c.requested === asked)) {
-      focus(c)
-      return
-    }
-  }
-  /** @type {Canvas} */
-  const c = {
-    requested: asked,
+/** @param {Canvas} c */
+const hasWindow = (c) => !!c.win && !c.win.isDestroyed()
+
+/**
+ * @param {string | null} requested @param {number | null} port @param {boolean} wantWindow
+ * @returns {Canvas}
+ */
+function newCanvas(requested, port, wantWindow) {
+  /** @type {(c: Canvas) => void} */
+  let markReady = () => {}
+  /** @type {(e: Error) => void} */
+  let markFailed = () => {}
+  const whenReady = new Promise((ok, fail) => {
+    markReady = ok
+    markFailed = fail
+  })
+  // Nobody may be waiting (a window opened from the command line): a failure is shown, not thrown.
+  whenReady.catch(() => {})
+  return {
+    requested,
     server: null,
     win: null,
     shotWins: new Map(),
     full: false,
-    port: null,
+    port,
     info: null,
     closing: false,
+    wantWindow,
+    launching: false,
+    lastUse: Date.now(),
+    whenReady,
+    markReady,
+    markFailed,
   }
+}
+
+/**
+ * Opens the canvas of the repo `dir` belongs to, or brings it forward when it is open. With
+ * `window: false` (an agent asked through the hub) it only makes sure the server runs.
+ * @param {string} dir @param {{ window?: boolean }} [opts] @returns {Promise<Canvas>}
+ */
+function openProject(dir, { window = true } = {}) {
+  const asked = real(dir)
+  for (const c of canvases) {
+    if (c.closing) continue
+    if ((c.info && inside(asked, c.info.root)) || (!c.info && c.requested === asked)) {
+      if (window) showWindow(c)
+      return c.whenReady
+    }
+  }
+  const c = newCanvas(asked, null, window)
+  canvases.add(c)
+  startServer(c)
+  return c.whenReady
+}
+
+function openWorkspace() {
+  const c = newCanvas(null, workspacePort, true)
   canvases.add(c)
   startServer(c)
 }
 
-function openWorkspace() {
-  /** @type {Canvas} */
-  const c = {
-    requested: null,
-    server: null,
-    win: null,
-    shotWins: new Map(),
-    full: false,
-    port: workspacePort,
-    info: null,
-    closing: false,
-  }
-  canvases.add(c)
-  startServer(c)
+/** Brings the canvas's window forward, or opens one (a fresh launch address signs it in). */
+/** @param {Canvas} c */
+function showWindow(c) {
+  c.wantWindow = true
+  if (hasWindow(c)) return focus(c)
+  // Not ready yet: onReady opens it. Already asking: the answer opens it.
+  if (!c.info || c.launching || !c.server?.connected) return
+  c.launching = true
+  c.server.send({ t: 'launch' })
 }
 
 /** @param {Canvas} c */
@@ -260,10 +307,17 @@ function startServer(c) {
       onReady(c, m)
       return
     }
+    if (m?.t === 'launch-url') {
+      c.launching = false
+      if (c.wantWindow && !hasWindow(c) && !c.closing) openWindow(c, m.url)
+      return
+    }
     void onServerMessage(c, m)
   })
   server.on('exit', (code) => {
     if (c.server === server) c.server = null
+    if (!ready)
+      c.markFailed(new Error(stderr.trim().split('\n').slice(-3).join(' ') || `exit ${code}`))
     if (quitting || c.closing) return
     const last = stderr.trim().split('\n').slice(-6).join('\n')
     const what = c.info?.name ?? c.requested ?? 'Canvas Studio'
@@ -294,14 +348,16 @@ function onReady(c, m) {
     // Two folders of one repo were asked for at once: keep the first canvas, drop this one.
     const twin = [...canvases].find((o) => o !== c && o.info?.id === m.project.id)
     if (twin) {
-      void closeCanvas(c)
-      focus(twin)
+      void closeCanvas(c, { keepApp: true })
+      if (c.wantWindow) showWindow(twin)
+      twin.whenReady.then(c.markReady, c.markFailed)
       return
     }
     c.info = m.project
     c.port = m.project.port
   }
-  openWindow(c, m.url)
+  c.markReady(c)
+  if (c.wantWindow) openWindow(c, m.url)
 }
 
 /** @param {Canvas} c */
@@ -614,12 +670,52 @@ async function start() {
     void quit()
   })
   if (!projectsMode) return openWorkspace()
-  if (firstProject) return openProject(firstProject)
+  void runHub()
+  if (firstProject) return void openProject(firstProject)
+  if (values.hub === true) return
   // Projects mode with no folder given: ask for one.
   const picked = await dialog.showOpenDialog({
     title: 'Open a project folder',
     properties: ['openDirectory'],
   })
   if (picked.canceled || !picked.filePaths[0]) return app.exit(0)
-  openProject(picked.filePaths[0])
+  void openProject(picked.filePaths[0])
+}
+
+/** The hub on 4317 (hub.mjs). Another app holding the port leaves this one without it. */
+async function runHub() {
+  const port = Number(process.env.CANVAS_HUB_PORT ?? HUB_PORT)
+  const byId = (id) => [...canvases].find((c) => !c.closing && c.info?.id === id)
+  try {
+    await startHub({
+      port,
+      token: hubToken(canvasHome),
+      registry: new Registry(canvasHome),
+      open: async (p) => {
+        const c = await openProject(p.root, { window: false })
+        return { port: /** @type {number} */ (c.port) }
+      },
+      status: (id) => {
+        const c = byId(id)
+        return { running: !!c?.server, window: !!c && hasWindow(c) }
+      },
+      touch: (id) => {
+        const c = byId(id)
+        if (c) c.lastUse = Date.now()
+      },
+      log,
+    })
+    log(`hub on 127.0.0.1:${port}`)
+  } catch (e) {
+    log(`hub not started on ${port}: ${e?.message ?? e}`)
+  }
+  // Projects started for an agent, with no window, stop once nobody has called them for a while.
+  setInterval(
+    () => {
+      for (const c of canvases)
+        if (c.info && !hasWindow(c) && !c.launching && Date.now() - c.lastUse > IDLE_MS)
+          void closeCanvas(c)
+    },
+    Math.min(60_000, Math.max(1000, IDLE_MS / 4)),
+  ).unref()
 }
