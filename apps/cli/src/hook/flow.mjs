@@ -75,15 +75,24 @@ const CLIENT =
 const SERVER =
   /(?:127\.0\.0\.1|localhost|\[::1\]):(?:4317|44\d\d)\/+(?:p\/+[\w-]+\/+)?(?:mcp|api\/+(?:flow|hook))(?![\w-])/i
 
+const isCanvasFile = (file) =>
+  new RegExp(`^${OURS}`, 'i').test(file.replace(/\s/g, '_')) || /[\\/]\.canvas[\\/]/i.test(file)
+
 export function guardReason({ tool_name, tool_input: t = {} }) {
   const file = t.file_path ?? t.notebook_path
   const tools = 'Use the canvas tools (create_objects, update_objects, set_style).'
   if (typeof file === 'string')
-    return new RegExp(`^${OURS}`, 'i').test(file.replace(/\s/g, '_')) ||
-      /[\\/]\.canvas[\\/]/i.test(file)
+    return isCanvasFile(file)
       ? `Canvas files are written by the canvas server, so the skill flow, history and open canvas stay right. ${tools}`
       : null
   const cmd = t.command
+  // Codex edits files with a patch: the files are named on its *** lines.
+  if (tool_name === 'apply_patch' && typeof cmd === 'string')
+    return [...cmd.matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm)].some(
+      ([, f]) => isCanvasFile(f.trim()),
+    )
+      ? `Canvas files are written by the canvas server, so the skill flow, history and open canvas stay right. ${tools}`
+      : null
   if ((tool_name !== 'Bash' && tool_name !== 'PowerShell') || typeof cmd !== 'string') return null
   if (CLIENT.test(cmd) && SERVER.test(cmd))
     return `This calls the canvas server around its tools and the skill flow. ${tools}`

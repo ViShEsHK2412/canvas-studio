@@ -132,6 +132,28 @@ describe('canvas hook', () => {
       env: env(),
     })
     expect(cursor.out).toMatchObject({ permission: 'deny' })
+    // Codex writes files with a patch.
+    const patch = (path: string) => ({
+      cwd: repo,
+      tool_name: 'apply_patch',
+      tool_input: {
+        command: `*** Begin Patch\r\n*** Update File: ${path}\r\n@@\r\n-a\r\n+b\r\n*** End Patch`,
+      },
+    })
+    const codex = await runHook({
+      agent: 'codex',
+      mode: 'guard',
+      input: patch('.canvas/canvas.json'),
+      env: env(),
+    })
+    expect(codex.out).toHaveProperty('hookSpecificOutput.permissionDecision', 'deny')
+    const fine = await runHook({
+      agent: 'codex',
+      mode: 'guard',
+      input: patch('src/app.ts'),
+      env: env(),
+    })
+    expect(fine.out).toEqual({})
   })
 
   it("asks that repo's canvas through the hub, with the token", async () => {
