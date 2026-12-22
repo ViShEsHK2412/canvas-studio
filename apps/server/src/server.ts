@@ -30,6 +30,7 @@ import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
+import { ProjectComponents } from './project-components.ts'
 import { ProjectDesign } from './project-design.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
 import { ourTailwind, ProjectStyle } from './project-style.ts'
@@ -174,6 +175,30 @@ export async function startServer({
           }
         : {}),
       ...(stale.length ? { stale } : {}),
+    }
+  }
+  // The repo's components (planning 17 B5): only for a project, never the canvas's own objects.
+  const components = project ? new ProjectComponents({ root: project.root }) : null
+  const componentsInfo = (query?: string) => {
+    const list = components?.current()
+    if (!list) return undefined
+    const q = query?.trim().toLowerCase()
+    const hits = q
+      ? list.components.filter((c) =>
+          [c.name, c.path, c.title ?? ''].some((s) => s.toLowerCase().includes(q)),
+        )
+      : list.components
+    const shown = hits.slice(0, 40)
+    return {
+      source: list.source,
+      count: list.components.length,
+      items: shown,
+      ...(hits.length > shown.length
+        ? {
+            not_listed: hits.length - shown.length,
+            hint: 'Pass query to find one by name or path.',
+          }
+        : {}),
     }
   }
   const thumbsDir = join(store.canvasDir, 'thumbs')
@@ -409,6 +434,7 @@ export async function startServer({
     // repo root's for a project, else the workspace folder's. Never the app's own DESIGN.md.
     lintOptions: () => ({ design: design.current() }),
     designInfo,
+    componentsInfo,
   })
 
   // --- vite (dev) ----------------------------------------------------------------------------

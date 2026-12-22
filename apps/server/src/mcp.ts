@@ -252,6 +252,8 @@ export interface McpDeps {
   projectStyle?: () => Promise<Record<string, unknown> | undefined>
   /** The repo's design system: its source, changed tokens and the objects still using old values. */
   designInfo?: () => Record<string, unknown> | undefined
+  /** The repo's components (Storybook or a scan), filtered by get_workspace's query. */
+  componentsInfo?: (query?: string) => Record<string, unknown> | undefined
 }
 
 /** Page snapshots kept for the next edit's "before". */
@@ -767,7 +769,10 @@ export function createMcp(deps: McpDeps) {
         description: `Start here. Selection (with files and errors for up to ${MAX_FOCUS}), visible, picked (an element the user clicked: its CSS rules at file:line, each line marked [overloaded] when another wins), what the user did since your last look, the skill flow, rounds (id, name, count) and objects (id, name, round, revision). Over ${MAX_LISTED} objects and no filter: rounds plus selected and visible only; narrow with round, query, scope or since. No file contents.`,
         inputSchema: z.object({
           round: z.string().optional().describe('Only this round id'),
-          query: z.string().optional().describe('Only rounds and objects whose name contains this'),
+          query: z
+            .string()
+            .optional()
+            .describe('Only rounds, objects and repo components whose name contains this'),
           scope: z
             .enum(['all', 'selection', 'visible'])
             .optional()
@@ -849,8 +854,17 @@ export function createMcp(deps: McpDeps) {
         )
         const style = await deps.projectStyle?.()
         const design = deps.designInfo?.()
+        const components = deps.componentsInfo?.(query)
         return text({
-          ...(deps.project ? { project: { ...deps.project, ...(style ? { style } : {}) } } : {}),
+          ...(deps.project
+            ? {
+                project: {
+                  ...deps.project,
+                  ...(style ? { style } : {}),
+                  ...(components ? { components } : {}),
+                },
+              }
+            : {}),
           ...(design ? { design } : {}),
           ...(flow ? { flow } : {}),
           app_open: deps.appOpen(),
