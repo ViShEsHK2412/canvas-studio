@@ -29,8 +29,8 @@ import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
-import { designMdReader } from './objects/design-system.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
+import { ProjectDesign } from './project-design.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
 import { ourTailwind, ProjectStyle } from './project-style.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
@@ -109,7 +109,7 @@ export async function startServer({
   project,
 }: ServerOptions) {
   const store = new Store(workspaceDir)
-  const flow = new Flow(workspaceDir, skillDirs)
+  const flow = new Flow(workspaceDir, skillDirs, project?.root ?? workspaceDir)
   const templates = new Templates(templatesFile)
   for (const w of store.warnings) log(`workspace: ${w}`)
   const objectsDir = store.objectsDir
@@ -133,6 +133,47 @@ export async function startServer({
       files: p.files,
       mode: r.mode,
       ...(r.error ? { error: r.error } : {}),
+    }
+  }
+  const design = new ProjectDesign({
+    root: project?.root ?? workspaceDir,
+    label: project?.name ?? 'workspace',
+    stateFile: join(store.canvasDir, 'design-state.json'),
+  })
+  /** Per object revision: the retired token values it still uses. */
+  const staleSeen = new Map<string, { key: string; tokens: string[] }>()
+  const designInfo = () => {
+    const d = design.current()
+    if (!d) return undefined
+    const changed = design.changes()
+    const stale: { id: string; tokens: string[] }[] = []
+    if (changed.length)
+      for (const o of store.view().objects) {
+        const key = `${o.revision}:${changed.length}:${changed[0]?.at}`
+        let hit = staleSeen.get(o.id)
+        if (hit?.key !== key) {
+          let files: Record<string, string> = {}
+          try {
+            files = store.readObject(o.id).files
+          } catch {}
+          const tokens = design
+            .stale(files)
+            .map((c) => `${c.token} was ${c.was}${c.now ? `, now ${c.now}` : ', removed'}`)
+          hit = { key, tokens }
+          staleSeen.set(o.id, hit)
+        }
+        if (hit.tokens.length) stale.push({ id: o.id, tokens: hit.tokens })
+      }
+    return {
+      source: d.source,
+      ...(changed.length
+        ? {
+            changed: changed
+              .slice(0, 10)
+              .map((c) => ({ token: c.token, was: c.was, now: c.now ?? null, at: c.at })),
+          }
+        : {}),
+      ...(stale.length ? { stale } : {}),
     }
   }
   const thumbsDir = join(store.canvasDir, 'thumbs')
@@ -364,12 +405,10 @@ export async function startServer({
     taste,
     ...(project ? { project: { name: project.name, root: project.root } } : {}),
     projectStyle: styleInfo,
-    // The project's DESIGN.md is the lint's rules (planning 20); until plan 17 links a project, it
-    // is the one in the workspace folder. Never the app's own DESIGN.md.
-    lintOptions: (() => {
-      const read = designMdReader(join(workspaceDir, 'DESIGN.md'), 'DESIGN.md (workspace)')
-      return () => ({ design: read() })
-    })(),
+    // The project's DESIGN.md and token files are the lint's rules (planning 20, plan 17 B4): the
+    // repo root's for a project, else the workspace folder's. Never the app's own DESIGN.md.
+    lintOptions: () => ({ design: design.current() }),
+    designInfo,
   })
 
   // --- vite (dev) ----------------------------------------------------------------------------

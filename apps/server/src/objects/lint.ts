@@ -212,7 +212,9 @@ export function lintObject(files: Record<string, string>, opts: LintOptions = {}
             rule: 'no-new-tokens',
             ...where,
             text: short(`${d.prop}: ${value}`),
-            fix: `${d.prop} is ${want} in ${design.source}: copy that value; change it there, not here.`,
+            fix: retiredBy(value, design)
+              ? `${d.prop} changed from ${value.trim()} to ${want} in ${design.source}: copy the new value.`
+              : `${d.prop} is ${want} in ${design.source}: copy that value; change it there, not here.`,
           })
       }
       if (isToken) continue
@@ -224,15 +226,18 @@ export function lintObject(files: Record<string, string>, opts: LintOptions = {}
       for (const c of colors) {
         rawColors++
         const tok = colorTokens.get(normColor(c))
+        const old = design && retiredBy(c, design)
         const f: Finding = {
           rule: 'no-raw-colors',
           ...where,
           text: short(`${d.prop}: ${value}`),
           fix: tok
             ? `${c} is ${tok}: write var(${tok}).`
-            : colorTokens.size
-              ? `${c} isn't a token: ${closest(c, colorTokens)}, or define a new role token in :root.`
-              : `Define the colours as tokens in :root (e.g. --color-accent: ${c}) and use var(--…).`,
+            : old
+              ? `${c} was ${old.token} until ${design?.source} changed it${old.now ? ` to ${old.now}` : ''}: write var(${old.token}).`
+              : colorTokens.size
+                ? `${c} isn't a token: ${closest(c, colorTokens)}, or define a new role token in :root.`
+                : `Define the colours as tokens in :root (e.g. --color-accent: ${c}) and use var(--…).`,
         }
         if (colorTokens.size) add(f)
         else firstRaw ??= f
@@ -470,6 +475,14 @@ function closest(c: string, tokens: Map<string, string>): string {
     ? `closest are ${near.map((x) => `var(${x.name}) ${x.v}`).join(' and ')} (pick by the job, not the look)`
     : 'use a colour token'
 }
+
+/** The token that had this value before the repo changed it (plan 17 B4). */
+function retiredBy(value: string, design: DesignSystem) {
+  const v = value.trim()
+  return design.retired?.get(isColorValue(v) ? normColor(v) : v)
+}
+const isColorValue = (v: string) =>
+  /^#[0-9a-f]{3,8}$/i.test(v) || /^(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\(/i.test(v)
 
 /** A token value that differs from DESIGN.md's, judged only where both resolve (colours, lengths). */
 function drifted(here: string, want: string) {

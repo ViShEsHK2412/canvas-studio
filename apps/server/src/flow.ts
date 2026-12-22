@@ -405,9 +405,10 @@ export class Flow {
   /** Whether an object is still on the canvas: the user kept it. */
   exists: (object: string) => boolean = () => true
 
-  constructor(workspaceDir: string, skillDirs: readonly string[]) {
+  /** designDir: where the project's DESIGN.md is, the repo root for a project (plan 17 B4). */
+  constructor(workspaceDir: string, skillDirs: readonly string[], designDir = workspaceDir) {
     this.skillDirs = skillDirs
-    this.designFile = join(workspaceDir, 'DESIGN.md')
+    this.designFile = join(designDir, 'DESIGN.md')
     this.file = join(workspaceDir, '.canvas', 'flow.json')
     this.log = new TurnLog(join(workspaceDir, '.canvas', 'flow-log'))
     this.trusted = this.onDisk()

@@ -25,6 +25,9 @@ export interface DesignSystem {
   fontSize: Scale[]
   /** Lint rules the user switched off: front matter `lint: { off: [...] }`. Policy is the user's. */
   off: string[]
+  /** Values the repo's tokens no longer have (plan 17 B4): normalised old value → the token that
+   *  had it and what it is now. Objects still using one were made before the change. */
+  retired?: Map<string, { token: string; now?: string }>
 }
 
 type Group = Record<string, unknown>

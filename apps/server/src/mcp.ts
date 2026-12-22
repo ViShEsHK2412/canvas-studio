@@ -250,6 +250,8 @@ export interface McpDeps {
   project?: { name: string; root: string }
   /** How objects get the repo's look (planning 17 B3). */
   projectStyle?: () => Promise<Record<string, unknown> | undefined>
+  /** The repo's design system: its source, changed tokens and the objects still using old values. */
+  designInfo?: () => Record<string, unknown> | undefined
 }
 
 /** Page snapshots kept for the next edit's "before". */
@@ -846,8 +848,10 @@ export function createMcp(deps: McpDeps) {
           store.has(id) ? store.manifest(id).name : undefined,
         )
         const style = await deps.projectStyle?.()
+        const design = deps.designInfo?.()
         return text({
           ...(deps.project ? { project: { ...deps.project, ...(style ? { style } : {}) } } : {}),
+          ...(design ? { design } : {}),
           ...(flow ? { flow } : {}),
           app_open: deps.appOpen(),
           ...(activity?.length ? { user_did: activity } : {}),
