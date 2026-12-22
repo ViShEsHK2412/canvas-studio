@@ -20,6 +20,29 @@ export interface Manifest {
   updatedAt: string
   createdBy: Author
   lastEditBy: Author
+  /** A live screen (planning 17 C2/C3): the page is this route of the repo's dev server. */
+  live?: Live
+}
+
+export interface Live {
+  /** Path on the dev server, starting with "/", e.g. "/settings?tab=billing". */
+  route: string
+}
+
+/** A route as a live screen keeps it: one leading slash, no scheme, host or backslashes. */
+export function checkRoute(route: unknown): string {
+  if (
+    typeof route !== 'string' ||
+    !route.startsWith('/') ||
+    route.startsWith('//') ||
+    route.length > 500 ||
+    /[\\\s\0]/.test(route)
+  )
+    throw new StoreError(
+      'invalid',
+      `live.route must be a path like "/settings", got ${JSON.stringify(route)}`,
+    )
+  return route
 }
 
 export interface Round {
@@ -78,6 +101,7 @@ export interface ObjectView extends Layout {
   viewport: Viewport
   updatedAt: string
   lastEditBy: Author
+  live?: Live
 }
 
 export interface WorkspaceView {

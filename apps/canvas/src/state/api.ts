@@ -36,6 +36,8 @@ export interface ObjectView {
   lastEditBy: 'agent' | 'user' | 'external'
   /** Content hash of the stored snapshot, or null when there is none yet. */
   snapshot: string | null
+  /** A live screen: this route of the repo's dev server (planning 17 C2/C3). */
+  live?: { route: string }
 }
 export interface WorkspaceView {
   camera: Camera
@@ -257,7 +259,21 @@ export interface ProjectInfo {
   agents: string[]
 }
 
+/** The repo's dev server (planning 17 C1), as GET /api/project/dev-server reports it. */
+export interface DevStatus {
+  state: 'none' | 'static' | 'stopped' | 'starting' | 'running' | 'failed'
+  kind?: string
+  command?: string
+  url?: string
+  reused?: boolean
+  error?: string
+  log?: string[]
+}
+
 export const api = {
+  devServer: () => call<DevStatus>('GET', '/api/project/dev-server'),
+  /** Resolves once it answers or fails (up to 90 s); poll devServer meanwhile for the log. */
+  startDevServer: () => call<DevStatus>('POST', '/api/project/dev-server', { action: 'start' }),
   /** Fails outside projects mode (one workspace folder): there is no repo to trust. */
   project: () => call<ProjectInfo>('GET', '/api/project'),
   setTrust: (trusted: boolean) =>

@@ -85,6 +85,19 @@ export class DevServer {
     return this.plan()?.port ?? null
   }
 
+  private baseAt = 0
+  private baseUrl: Promise<string | null> | null = null
+
+  /** Where live screens send their requests: the running server's address, looked up at most every
+   * 2 s (each page load asks for dozens of files). */
+  base(): Promise<string | null> {
+    if (!this.baseUrl || Date.now() - this.baseAt > 2000) {
+      this.baseAt = Date.now()
+      this.baseUrl = this.status().then((s) => (s.state === 'running' ? (s.url ?? null) : null))
+    }
+    return this.baseUrl
+  }
+
   async status(): Promise<DevStatus> {
     const plan = this.plan()
     if (!plan) return { state: 'none' }

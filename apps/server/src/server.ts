@@ -30,6 +30,7 @@ import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
 import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
+import { proxyLive, proxyLiveUpgrade } from './objects/live.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
 import { ProjectComponents } from './project-components.ts'
 import { ProjectDesign } from './project-design.ts'
@@ -294,7 +295,12 @@ export async function startServer({
     target: (id) => {
       if (!store.has(id)) return null
       const m = store.manifest(id)
-      return { hash: m.contentHash, width: m.viewport.width, height: m.viewport.height }
+      return {
+        hash: m.contentHash,
+        width: m.viewport.width,
+        height: m.viewport.height,
+        ...(m.live ? { route: m.live.route } : {}),
+      }
     },
     current: (id) => snapshots.latest(id)?.hash ?? null,
     save: saveSnapshot,
@@ -1049,6 +1055,30 @@ export async function startServer({
       if (project && path.startsWith(PROJECT_PREFIX))
         return void serveProjectFile(project.root, path, req.method, res)
       const projectCss = style ? async () => (await style.css()).css : undefined
+      // A live screen (planning 17 C2/C3): everything but the canvas's own files comes from the
+      // repo's dev server; while it is down, the object's own page answers.
+      if (
+        dev &&
+        !path.startsWith('/__canvas/') &&
+        store.has(host.id) &&
+        store.manifest(host.id).live
+      )
+        return void dev
+          .base()
+          .then((base) => {
+            if (base) return proxyLive(req, res, base, tag)
+            // Down: any route of the app is the object's own page.
+            if (!/\.[a-z0-9]+$/i.test(path)) req.url = '/'
+            return serveObject(host.id, req, res, {
+              objectsDir,
+              stubTag: tag,
+              inspectSource,
+              projectCss,
+            })
+          })
+          .catch(() => {
+            if (!res.headersSent) json(res, 502, { error: 'dev_server' })
+          })
       return void serveObject(host.id, req, res, {
         objectsDir,
         stubTag: tag,
@@ -1106,6 +1136,13 @@ export async function startServer({
   server.on('upgrade', (req, socket, head) => {
     const host = classifyHost(req.headers.host, port)
     const url = new URL(req.url ?? '/', 'http://x')
+    if (host.kind === 'object' && dev && store.has(host.id) && store.manifest(host.id).live) {
+      void dev.base().then((base) => {
+        if (base) proxyLiveUpgrade(req, socket, head, base)
+        else socket.destroy()
+      })
+      return
+    }
     if (host.kind !== 'app' || url.pathname !== '/ws') return // Vite's HMR socket handles its own path
     if (!isAppOrigin(req.headers.origin, appOrigins)) {
       socket.destroy()

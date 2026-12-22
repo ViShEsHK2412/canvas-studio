@@ -17,11 +17,13 @@ import {
   type Author,
   type Camera,
   checkObjectPath,
+  checkRoute,
   clampViewport,
   DEFAULT_VIEWPORT,
   type Guide,
   type Layout,
   LIMITS,
+  type Live,
   type Manifest,
   type ObjectView,
   type Round,
@@ -72,6 +74,8 @@ export interface NewObject {
   from?: string | undefined
   edits?: Edit[] | undefined
   viewport?: Partial<Viewport> | undefined
+  /** A live screen of the repo's dev server; index.html is then only a fallback page. */
+  live?: Live | undefined
 }
 
 export interface UpdateInput {
@@ -105,6 +109,21 @@ function applyEdits(
       })
     next[e.file] = text.replace(e.oldText, () => e.newText)
   }
+}
+
+/** A stored live field, kept only when its route is still a valid path. */
+function liveOf(v: unknown): Live | null {
+  try {
+    return v && typeof v === 'object' ? { route: checkRoute((v as Live).route) } : null
+  } catch {
+    return null
+  }
+}
+
+/** A live screen's own page: what its origin serves when the dev server can't be reached. */
+function livePage(route: string): string {
+  const esc = route.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+  return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${esc}</title>\n</head>\n<body>\n<p>Live screen of ${esc}. It shows once the dev server runs.</p>\n</body>\n</html>\n`
 }
 
 /** The same error with a prefix saying which item of a batch it came from. */
@@ -403,6 +422,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       updatedAt: typeof m.updatedAt === 'string' ? m.updatedAt : created,
       createdBy: m.createdBy ?? 'external',
       lastEditBy: m.lastEditBy ?? m.createdBy ?? 'external',
+      ...(liveOf(m.live) ? { live: liveOf(m.live) as Live } : {}),
     }
     // Files changed while the server was off: count it as an external edit. An empty hash is a create
     // that a crash interrupted before its hash was written, not an edit.
@@ -509,6 +529,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
         viewport: m.viewport,
         updatedAt: m.updatedAt,
         lastEditBy: m.lastEditBy,
+        ...(m.live ? { live: m.live } : {}),
       })
     }
     return { camera: this.ws.camera, guides: this.ws.guides ?? [], rounds: this.ws.rounds, objects }
@@ -607,16 +628,19 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
   private buildNew(o: NewObject): {
     files: Record<string, string | Uint8Array>
     viewport?: Viewport
+    live?: Live
   } {
     if (typeof o.name !== 'string' || !o.name.trim())
       throw new StoreError('invalid', 'Every object needs a name')
+    const live = o.live ? { route: checkRoute(o.live.route) } : undefined
     if (!o.from) {
       if (o.edits?.length) throw new StoreError('invalid', 'edits need from: <object id> to copy')
       const files = Object.fromEntries(
         Object.entries(o.files ?? {}).filter(([, t]) => t !== null),
       ) as Record<string, string>
+      if (live && files['index.html'] === undefined) files['index.html'] = livePage(live.route)
       this.validateFiles(files, true)
-      return { files }
+      return { files, ...(live ? { live } : {}) }
     }
     this.catchUp(o.from)
     const source = this.manifest(o.from)
@@ -641,7 +665,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       throw new StoreError('invalid', 'Every object needs index.html')
     if (Object.keys(files).length > LIMITS.files)
       throw new StoreError('invalid', `Too many files (max ${LIMITS.files})`)
-    return { files, viewport: source.viewport }
+    const kept = live ?? source.live
+    return { files, viewport: source.viewport, ...(kept ? { live: kept } : {}) }
   }
 
   /** Create one or more objects, all or nothing (planning/04 create_objects). */
@@ -704,6 +729,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
           updatedAt: t,
           createdBy: by,
           lastEditBy: by,
+          ...(contents[i]?.live ? { live: contents[i]?.live as Live } : {}),
         }
         writeJsonAtomic(join(dir, 'manifest.json'), manifest)
       }

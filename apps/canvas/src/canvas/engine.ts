@@ -36,6 +36,7 @@ import { createMountGate, pickEvictions } from '../frames/liveViews.ts'
 import { BACKGROUND_HZ, createPace } from '../frames/pace.ts'
 import {
   api,
+  type DevStatus,
   type ObjectView,
   type Round,
   type ServerMessage,
@@ -52,6 +53,7 @@ import {
   nudge,
   sameGuides,
 } from './guides.ts'
+import { liveStateView } from './live.ts'
 import {
   chainPairs,
   gapSegments,
@@ -165,6 +167,8 @@ interface Obj {
   touchedAt: number
   /** Updates a second the page was last told to keep to; 0 is full speed. */
   hz: number
+  /** A live screen's dev server state over its last picture (planning 17 C2); null while running. */
+  liveState: HTMLDivElement | null
 }
 
 /** Canvas tools a page relays keys and the pointer for: none of them show in the full-screen view. */
@@ -236,6 +240,8 @@ export interface EngineEvents {
   rulers?: (on: boolean) => void
   /** X-ray and spacing lint: which are on, and what the lint found in the objects it covers. */
   layers?: (s: LayerStatus) => void
+  /** A live screen's Start, Retry or Trust and start (planning 17 C2): trust first when asked. */
+  devStart?: (trust: boolean) => void
 }
 
 export interface LayerStatus {
@@ -264,6 +270,8 @@ export interface FrameBox {
 export type Tool = 'select' | 'hand' | 'comment'
 
 const objectOrigin = (id: string) => `${location.protocol}//${objectHost(id)}:${location.port}`
+/** Where an object's page loads: a live screen opens at its route on the dev server. */
+const pageUrl = (v: ObjectView) => `${objectOrigin(v.id)}${v.live?.route ?? '/'}`
 
 export class CanvasEngine {
   readonly stage: HTMLElement
@@ -825,6 +833,7 @@ export class CanvasEngine {
       snapHash: null,
       lastCapture: 0,
       errors: 0,
+      liveState: null,
     }
     snap.addEventListener('load', () => el.classList.add('has-snap'))
     this.objects.set(v.id, o)
@@ -933,7 +942,10 @@ export class CanvasEngine {
     s.setProperty('--w', String(v.width))
     const name = v.name.trim() || 'Untitled'
     ;(o.label.firstElementChild as HTMLElement).textContent = name
-    o.label.title = `${name} · ${v.id}`
+    o.label.title = v.live ? `${name} · ${v.live.route} · ${v.id}` : `${name} · ${v.id}`
+    this.labelRoute(o)
+    o.el.classList.toggle('live', !!v.live)
+    this.renderLive(o)
     if (sizeChanged && o.snapHash !== v.contentHash) o.lastCapture = 0
     this.full.fit(v)
   }
@@ -1678,7 +1690,7 @@ export class CanvasEngine {
       o.pongAt = 0
       o.touchedAt = performance.now()
       // Not a reload: that would keep its scroll position and what was typed.
-      o.frame.src = `${objectOrigin(o.view.id)}/`
+      o.frame.src = pageUrl(o.view)
       return
     }
     if (key === 'bar') return this.bar.focused ? this.fullPage() : this.bar.focus()
@@ -1932,6 +1944,56 @@ export class CanvasEngine {
     }
   }
 
+  // --- live screens (planning 17 C2) -------------------------------------------------------------
+
+  private dev: DevStatus | null = null
+  private devTrusted = true
+
+  /** The repo's dev server changed: live screens load, unload or show their state. */
+  setDev(s: DevStatus | null, trusted: boolean) {
+    const was = this.dev
+    this.dev = s
+    this.devTrusted = trusted
+    const up = s?.state === 'running'
+    const moved = up && was?.state === 'running' && was.url !== s.url
+    for (const o of this.objects.values()) {
+      if (!o.view.live) continue
+      if ((!up || moved) && o.state !== 'unloaded') this.unmount(o)
+      this.renderLive(o)
+    }
+    if (up && was?.state !== 'running') this.lod()
+  }
+
+  private labelRoute(o: Obj) {
+    let route = o.label.querySelector<HTMLElement>('.obj-route')
+    if (!o.view.live) return route?.remove()
+    if (!route) {
+      route = document.createElement('span')
+      route.className = 'obj-route'
+      o.label.firstElementChild?.after(route)
+    }
+    route.textContent = o.view.live.route
+  }
+
+  /** What a live screen shows while its page can't load: the card picked in C2 (object-314). */
+  private renderLive(o: Obj) {
+    const s = this.dev
+    const show = !!o.view.live && !!s && s.state !== 'running'
+    o.el.classList.toggle('live-off', show)
+    if (!show || !s) {
+      o.liveState?.remove()
+      o.liveState = null
+      return
+    }
+    const key = JSON.stringify([s.state, s.error, s.command, s.log?.slice(-12), this.devTrusted])
+    if (o.liveState?.dataset.key === key) return
+    const el = liveStateView(s, this.devTrusted, (trust) => this.on.devStart?.(trust))
+    el.dataset.key = key
+    if (o.liveState) o.liveState.replaceWith(el)
+    else o.label.before(el)
+    o.liveState = el
+  }
+
   // --- frames ------------------------------------------------------------------------------------
 
   private post(o: Obj, msg: ToObject) {
@@ -1939,8 +2001,10 @@ export class CanvasEngine {
   }
 
   private mount(o: Obj) {
+    // A live screen loads only while the dev server answers; until then its state shows instead.
+    if (o.view.live && this.dev?.state !== 'running') return
     const f = document.createElement('iframe')
-    f.src = `${objectOrigin(o.view.id)}/`
+    f.src = pageUrl(o.view)
     f.setAttribute('sandbox', SANDBOX)
     f.setAttribute('allow', 'clipboard-write; fullscreen')
     f.title = o.view.name.trim() || 'Untitled'

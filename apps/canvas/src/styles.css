@@ -158,6 +158,149 @@ html[data-capturing] .obj.resizing::after {
   );
 }
 
+/* A live screen (planning 17 C2, object-314). While the dev server is down its last picture dims
+   under a card; while it starts, its log fills the frame. Text keeps its screen size up to the size
+   that still fits the frame (--k). */
+.obj.live-off .snap {
+  filter: brightness(0.4);
+}
+.live-state {
+  --k: min(var(--inv), calc(var(--w) / 400));
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-16);
+  color: var(--content-secondary);
+  pointer-events: none;
+}
+.live-card {
+  zoom: var(--k);
+  display: grid;
+  gap: var(--space-12);
+  width: 248px;
+  max-width: 100%;
+  padding: var(--space-16);
+  border: 1px solid transparent;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  pointer-events: auto;
+}
+.live-card.wide {
+  width: 336px;
+}
+.live-title {
+  margin: 0;
+  font: var(--text-body);
+  color: var(--content-primary);
+  overflow-wrap: anywhere;
+}
+.live-bad {
+  color: var(--danger);
+}
+.live-warn {
+  color: var(--warning);
+}
+.live-cmd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--text-tag);
+  color: var(--content-tertiary);
+}
+.live-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-12);
+}
+.live-foot .live-cmd {
+  flex: 1;
+}
+.live-log {
+  margin: 0;
+  font: var(--text-tag);
+  line-height: 1.5;
+  color: var(--content-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.live-well {
+  padding: var(--space-8);
+  background: var(--surface-canvas);
+}
+.live-btn {
+  flex: none;
+  height: var(--size-control-m);
+  padding: 0 var(--space-12);
+  border: 0;
+  border-radius: var(--radius-none);
+  background: var(--accent-solid);
+  color: var(--content-on-accent);
+  font: var(--text-label);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.live-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.live-btn:disabled {
+  background: var(--fill-control);
+  color: var(--content-disabled);
+  cursor: default;
+}
+.live-state[data-state="starting"] {
+  place-items: stretch;
+  padding: 0;
+  background: var(--surface-raised);
+}
+.live-term {
+  zoom: var(--k);
+  display: grid;
+  align-content: start;
+  gap: var(--space-12);
+  padding: var(--space-12) var(--space-16);
+  overflow: hidden;
+}
+.live-st {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  font: var(--text-xs);
+  color: var(--content-secondary);
+}
+.live-dot {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot {
+    animation: live-breathe 1.2s ease-in-out infinite;
+  }
+}
+@keyframes live-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+/* The route after a live screen's name: mono, and it gives way before the name does. */
+.obj-route {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: var(--text-tag);
+  color: var(--content-tertiary);
+}
+.obj-route::before {
+  content: "\00a0·\00a0";
+  font: var(--text-xs);
+}
+
 /* Name above each object, constant screen size. */
 .obj-label {
   font: var(--text-xs);

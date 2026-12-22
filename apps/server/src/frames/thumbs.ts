@@ -85,6 +85,8 @@ export interface ThumbTarget {
   hash: string
   width: number
   height: number
+  /** A live screen's route on the dev server (planning 17 C2/C3). */
+  route?: string
 }
 
 /** One picture of one page: load `url` at width×height, wait, then capture `clip` scaled by `scale`. */
@@ -296,7 +298,7 @@ export class ThumbRenderer {
   }
 
   private url(id: string) {
-    return `${objectOrigin(id, this.opts.port)}/`
+    return `${objectOrigin(id, this.opts.port)}${this.opts.target(id)?.route ?? '/'}`
   }
 
   private rest() {

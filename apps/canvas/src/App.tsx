@@ -10,6 +10,7 @@ import { Inspector, type InspectorHandle } from './code/Inspector.tsx'
 import { Comments, type CommentsHandle } from './comments/Comments.tsx'
 import { SkillFlow, type SkillFlowHandle } from './flow/SkillFlow.tsx'
 import { api, connectEvents } from './state/api.ts'
+import { useDevServer } from './state/useDevServer.ts'
 import s from './toolbar.module.css'
 import { SafeMode, TrustDialog, useTrust } from './trust/Trust.tsx'
 
@@ -45,6 +46,14 @@ export function App() {
   const [agentsDone, setAgentsDone] = useState(false)
   const onAgentsDone = useCallback(() => setAgentsDone(true), [])
   const trust = useTrust(agentsDone)
+  const devStart = useDevServer(
+    () => engineRef.current,
+    trust.info?.trusted ?? true,
+    () => trust.answer(true),
+    (m) => notifyRef.current('error', m),
+  )
+  const devStartRef = useRef(devStart)
+  devStartRef.current = devStart
   const pickingRef = useRef(false)
   pickingRef.current = picking
   /** Which of the two element tools is on while picking: Pick (CSS panel) or Measure. */
@@ -116,6 +125,7 @@ export function App() {
         notice: notify,
         rulers: setRulers,
         layers: (l) => setLayers(l.xray || l.lint ? l : null),
+        devStart: (t) => void devStartRef.current(t),
       },
       // Never snapshot a frame covered by app chrome (the snapshot would include it).
       () =>
