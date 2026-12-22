@@ -60,13 +60,15 @@ export interface ObjectServeOptions {
   stubTag: () => string
   /** Source of the inspector the stub loads while the canvas picks (served at /__canvas/inspect.js). */
   inspectSource?: () => string
+  /** The repo's look (planning 17 B3), served at /__canvas/project.css. */
+  projectCss?: (() => Promise<string>) | undefined
 }
 
 export async function serveObject(
   id: string,
   req: IncomingMessage,
   res: ServerResponse,
-  { objectsDir, stubTag, inspectSource }: ObjectServeOptions,
+  { objectsDir, stubTag, inspectSource, projectCss }: ObjectServeOptions,
 ): Promise<void> {
   const send = (status: number, text: string) => {
     res.writeHead(status, {
@@ -82,6 +84,16 @@ export async function serveObject(
     const body = Buffer.from(inspectSource())
     res.writeHead(200, {
       'content-type': 'text/javascript; charset=utf-8',
+      'cache-control': 'no-store',
+      'content-length': String(body.length),
+      'x-content-type-options': 'nosniff',
+    })
+    return void res.end(req.method === 'HEAD' ? undefined : body)
+  }
+  if (url.pathname === '/__canvas/project.css' && projectCss) {
+    const body = Buffer.from(await projectCss())
+    res.writeHead(200, {
+      'content-type': 'text/css; charset=utf-8',
       'cache-control': 'no-store',
       'content-length': String(body.length),
       'x-content-type-options': 'nosniff',

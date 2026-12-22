@@ -1,4 +1,5 @@
 export * from './canvasDir.ts'
 export * from './find.ts'
 export * from './registry.ts'
+export * from './style.ts'
 export * from './trust.ts'

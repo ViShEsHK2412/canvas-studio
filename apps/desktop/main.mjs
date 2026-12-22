@@ -85,6 +85,7 @@ Menu.setApplicationMenu(null)
  *   port: number | null,
  *   info: { id: string, name: string, root: string, port: number } | null,
  *   closing: boolean,
+ *   restarting: boolean,
  *   wantWindow: boolean,
  *   launching: boolean,
  *   lastUse: number,
@@ -208,6 +209,7 @@ function newCanvas(requested, port, wantWindow) {
     port,
     info: null,
     closing: false,
+    restarting: false,
     wantWindow,
     launching: false,
     lastUse: Date.now(),
@@ -324,7 +326,7 @@ function startServer(c) {
     if (c.server === server) c.server = null
     if (!ready)
       c.markFailed(new Error(stderr.trim().split('\n').slice(-3).join(' ') || `exit ${code}`))
-    if (quitting || c.closing) return
+    if (quitting || c.closing || c.restarting) return
     const last = stderr.trim().split('\n').slice(-6).join('\n')
     const what = c.info?.name ?? c.requested ?? 'Canvas Studio'
     const heading = ready ? `${what} stopped` : `${what} could not start`
@@ -363,7 +365,25 @@ function onReady(c, m) {
     c.port = m.project.port
   }
   c.markReady(c)
-  if (c.wantWindow) openWindow(c, m.url)
+  // After a restart the window stays and loads the new server's address (it has a new app key).
+  if (hasWindow(c)) void c.win.loadURL(m.url)
+  else if (c.wantWindow) openWindow(c, m.url)
+}
+
+/**
+ * Undoing trust (planning 17 B3): the repo's Tailwind and plugins can't be unloaded from a running
+ * server, so it is replaced by a fresh one on the same port.
+ * @param {Canvas} c
+ */
+async function restartServer(c) {
+  if (c.restarting || quitting || c.closing) return
+  c.restarting = true
+  try {
+    await stopServer(c)
+  } finally {
+    c.restarting = false
+  }
+  if (!quitting && !c.closing) startServer(c)
 }
 
 /** @param {Canvas} c */
@@ -405,6 +425,7 @@ async function onServerMessage(c, m) {
     closeShots(c)
     return
   }
+  if (m.t === 'restart') return void restartServer(c)
   if (m.t !== 'req') return
   const reply = (r) => c.server?.connected && c.server.send({ t: 'res', id: m.id, ...r })
   try {

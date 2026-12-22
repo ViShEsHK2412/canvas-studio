@@ -93,6 +93,16 @@ describe('project server', () => {
       expect((await get(`/_project/${p}`, objectHost())).status, p).toBe(404)
   })
 
+  it('gives objects the repo look at /__canvas/project.css (safe mode: sheets as written)', async () => {
+    const r = await get('/__canvas/project.css', objectHost())
+    expect(r.status).toBe(200)
+    expect(r.type).toMatch(/^text\/css/)
+    expect(r.body).toContain('/* src/app.css */\nbody{color:red}')
+    expect((await get('/__canvas/project.css', `127.0.0.1:${port}`)).body).not.toContain(
+      'color:red',
+    )
+  })
+
   it('is not served on the app origin', async () => {
     expect((await get('/_project/src/app.css', `127.0.0.1:${port}`)).body).not.toBe(
       'body{color:red}',

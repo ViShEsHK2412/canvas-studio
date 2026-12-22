@@ -45,6 +45,9 @@ await build({
 // The server reads the object stub and inspector at run time (CANVAS_RUNTIME_DIR, set by main.mjs).
 for (const f of ['stub.js', 'inspect.js'])
   cpSync(join(repo, 'packages/runtime/src', f), join(stage, 'server/runtime', f))
+// Tailwind's own sheets, for the approximate build of a trusted repo without its compiler (17 B3).
+for (const f of ['index.css', 'theme.css', 'preflight.css', 'utilities.css'])
+  cpSync(join(repo, 'node_modules/tailwindcss', f), join(stage, 'server/tailwind', f))
 // Page scripts the bundle reads from its own folder at startup.
 for (const dir of ['objects', 'quality'])
   for (const f of readdirSync(join(repo, 'apps/server/src', dir)))

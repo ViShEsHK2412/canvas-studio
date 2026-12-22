@@ -248,6 +248,8 @@ export interface McpDeps {
   lintOptions?: () => LintOptions
   /** The repo this canvas belongs to (planning 17), so an agent can tell which canvas it reached. */
   project?: { name: string; root: string }
+  /** How objects get the repo's look (planning 17 B3). */
+  projectStyle?: () => Promise<Record<string, unknown> | undefined>
 }
 
 /** Page snapshots kept for the next edit's "before". */
@@ -843,8 +845,9 @@ export function createMcp(deps: McpDeps) {
         const activity = deps.activity?.takeSummary((id) =>
           store.has(id) ? store.manifest(id).name : undefined,
         )
+        const style = await deps.projectStyle?.()
         return text({
-          ...(deps.project ? { project: deps.project } : {}),
+          ...(deps.project ? { project: { ...deps.project, ...(style ? { style } : {}) } } : {}),
           ...(flow ? { flow } : {}),
           app_open: deps.appOpen(),
           ...(activity?.length ? { user_did: activity } : {}),

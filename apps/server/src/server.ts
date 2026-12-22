@@ -32,6 +32,7 @@ import { callLogger } from './mcp-log.ts'
 import { designMdReader } from './objects/design-system.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
+import { ourTailwind, ProjectStyle } from './project-style.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
 import { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
@@ -112,6 +113,28 @@ export async function startServer({
   const templates = new Templates(templatesFile)
   for (const w of store.warnings) log(`workspace: ${w}`)
   const objectsDir = store.objectsDir
+  // The repo's look for objects (planning 17 B3). Trust is read fresh, so `canvas trust` counts too.
+  const style = project
+    ? new ProjectStyle({
+        root: project.root,
+        objectsDir,
+        trusted: () => new Registry().get(project.id)?.trusted === true,
+        ourTailwind: ourTailwind(import.meta.dirname),
+      })
+    : null
+  const styleInfo = async () => {
+    if (!style) return undefined
+    const r = await style.css()
+    const p = style.current()
+    if (r.mode === 'none') return undefined
+    return {
+      link: '<link rel="stylesheet" href="/__canvas/project.css">',
+      kind: p.kind,
+      files: p.files,
+      mode: r.mode,
+      ...(r.error ? { error: r.error } : {}),
+    }
+  }
   const thumbsDir = join(store.canvasDir, 'thumbs')
   const appOrigin = `http://127.0.0.1:${port}`
   const appOrigins = new Set([appOrigin])
@@ -314,6 +337,9 @@ export async function startServer({
   flow.exists = (id) => store.has(id)
   store.on('change', (e) => {
     broadcast({ type: 'store', event: e })
+    if (e.type === 'object.changed') style?.touch(e.id)
+    else if (e.type === 'objects.created' || e.type === 'objects.deleted')
+      for (const id of e.ids) style?.touch(id)
     if (!thumbsEnabled) return
     if (e.type === 'objects.created') for (const id of e.ids) queueThumb(id, 300)
     else if (e.type === 'object.changed') queueThumb(e.id, 2500)
@@ -337,6 +363,7 @@ export async function startServer({
     activity,
     taste,
     ...(project ? { project: { name: project.name, root: project.root } } : {}),
+    projectStyle: styleInfo,
     // The project's DESIGN.md is the lint's rules (planning 20); until plan 17 links a project, it
     // is the one in the workspace folder. Never the app's own DESIGN.md.
     lintOptions: (() => {
@@ -613,6 +640,7 @@ export async function startServer({
           trusted: p?.trusted === true,
           asked: p?.asked === true,
           facts: repoFacts(project.root),
+          style: (await styleInfo()) ?? null,
           agents: agentRows(homedir(), cliCommand())
             .filter((a) => a.state === 'connected')
             .map((a) => a.name),
@@ -626,7 +654,14 @@ export async function startServer({
         if (!p)
           return json(res, 404, { error: 'not_found', message: 'Project not in the registry' })
         log(`trust: ${project.name} ${trusted ? 'trusted' : 'safe mode'}`)
-        return json(res, 200, { trusted: p.trusted, asked: true })
+        style?.reset()
+        json(res, 200, { trusted: p.trusted, asked: true })
+        // The repo's code can't be unloaded from this process: the app starts a fresh one.
+        if (!trusted && style?.loadedRepoCode && process.send) {
+          log('trust: restarting to unload the repo code')
+          process.send({ t: 'restart' })
+        }
+        return
       }
     }
     if (parts[1] === 'skills' && m === 'GET') return json(res, 200, { skills: flow.skills() })
@@ -920,11 +955,15 @@ export async function startServer({
       const path = new URL(req.url ?? '/', 'http://x').pathname
       if (project && path.startsWith(PROJECT_PREFIX))
         return void serveProjectFile(project.root, path, req.method, res)
-      return void serveObject(host.id, req, res, { objectsDir, stubTag: tag, inspectSource }).catch(
-        () => {
-          if (!res.headersSent) json(res, 500, { error: 'internal' })
-        },
-      )
+      const projectCss = style ? async () => (await style.css()).css : undefined
+      return void serveObject(host.id, req, res, {
+        objectsDir,
+        stubTag: tag,
+        inspectSource,
+        projectCss,
+      }).catch(() => {
+        if (!res.headersSent) json(res, 500, { error: 'internal' })
+      })
     }
     const url = new URL(req.url ?? '/', 'http://x')
     // MCP answers on any loopback name (no redirect: a client may not re-POST after a 308).
