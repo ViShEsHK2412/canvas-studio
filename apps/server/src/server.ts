@@ -360,7 +360,11 @@ export async function startServer({
       if (!has('crop')) await shoot('crop', t.object, pictureOf(t))
       // A tiny element in a zoomed-out grab: the same crop at the object's own size reads better.
       else if (up.detail) await shoot('detail', t.object, pictureOf(t))
-      if (!has('context')) await shoot('context', t.object, t.width ? { width: t.width } : {})
+      if (!has('context'))
+        await shoot('context', t.object, {
+          ...(t.width ? { width: t.width } : {}),
+          ...(t.route ? { route: t.route } : {}),
+        })
     } else if (t.kind === 'object') {
       if (!has('context')) await shoot('context', t.object, pictureOf(t))
     } else {
@@ -598,7 +602,11 @@ export async function startServer({
       if (!parts[2] && m === 'GET') return json(res, 200, { comments: comments.list() })
       if (!parts[2] && m === 'POST') {
         const b = await readBody(req)
-        const target = checkTarget(b.target, (id) => store.has(id))
+        const target = checkTarget(
+          b.target,
+          (id) => store.has(id),
+          (id) => !!store.manifest(id).live,
+        )
         const up = checkCaptures(b, targetObjects(target))
         const c = comments.add(target, b.text)
         captureComment(c, up)

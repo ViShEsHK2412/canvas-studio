@@ -297,8 +297,10 @@ export class ThumbRenderer {
     return id
   }
 
-  private url(id: string) {
-    return `${objectOrigin(id, this.opts.port)}${this.opts.target(id)?.route ?? '/'}`
+  private url(id: string, route?: string) {
+    const own = this.opts.target(id)?.route
+    // Another route only for a live screen: a plain object has one page.
+    return `${objectOrigin(id, this.opts.port)}${(own && route) || own || '/'}`
   }
 
   private rest() {
@@ -328,6 +330,8 @@ export class ThumbRenderer {
       dpr?: number | undefined
       colorScheme?: 'light' | 'dark' | undefined
       state?: 'hover' | 'focus' | 'focus-visible' | 'active' | undefined
+      /** A live screen at another route than its own (a comment made after navigating). */
+      route?: string | undefined
     } = {},
   ): Promise<{
     data: Buffer
@@ -361,7 +365,7 @@ export class ThumbRenderer {
         const scale = Math.min(1, maxEdge / (Math.max(box.width, box.height) * dpr))
         const format = opts.format ?? 'jpeg'
         const { data, errors, result, ...size } = await this.shooter.shoot({
-          url: this.url(id),
+          url: this.url(id, opts.route),
           width: vw,
           height: vh,
           waitMs: Math.min(10_000, Math.max(0, opts.waitMs ?? SETTLE_MS)),

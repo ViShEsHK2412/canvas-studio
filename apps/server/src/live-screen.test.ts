@@ -10,6 +10,7 @@ import { Registry } from '@canvas/projects'
 import { objectHost } from '@canvas/runtime'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { expect, it } from 'vitest'
+import { checkTarget, pictureOf } from './comments.ts'
 import { localLocation } from './objects/live.ts'
 import { startServer } from './server.ts'
 import { Store } from './store/store.ts'
@@ -187,4 +188,32 @@ it('the store keeps a live route: checked, copied by variants, reported in the v
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+it('a comment on a live screen keeps its route; captures re-render that route', () => {
+  const live = (id: string) => id === 'object-001'
+  const has = () => true
+  const t = checkTarget(
+    {
+      kind: 'element',
+      object: 'object-001',
+      path: '#save',
+      label: 'button',
+      route: '/billing?tab=2',
+    },
+    has,
+    live,
+  )
+  expect(t).toMatchObject({ route: '/billing?tab=2' })
+  expect(pictureOf(t)).toMatchObject({ route: '/billing?tab=2' })
+  expect(
+    pictureOf({ ...t, rect: { x: 10, y: 10, width: 20, height: 20 } } as typeof t),
+  ).toMatchObject({ route: '/billing?tab=2', clip: { x: -14 } })
+  // A plain object has one page; a bad route is dropped, not stored.
+  expect(
+    checkTarget({ kind: 'object', object: 'object-002', route: '/x' }, has, live),
+  ).not.toHaveProperty('route')
+  expect(
+    checkTarget({ kind: 'object', object: 'object-001', route: '//evil' }, has, live),
+  ).not.toHaveProperty('route')
 })

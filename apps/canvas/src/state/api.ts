@@ -80,10 +80,12 @@ export type CommentTarget =
       label: string
       /** The page width it was seen at, in the full-screen view. */
       width?: number
+      /** A live screen: the app's route it was made on. */
+      route?: string
       rect?: { x: number; y: number; width: number; height: number }
       rules?: { file: string; line: number; selector: string; state?: string }[]
     }
-  | { kind: 'object'; object: string; width?: number }
+  | { kind: 'object'; object: string; width?: number; route?: string }
   | { kind: 'objects'; objects: string[] }
 export interface Comment {
   id: string

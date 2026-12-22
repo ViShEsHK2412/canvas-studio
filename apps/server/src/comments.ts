@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic, writeJsonAtomic } from './store/atomic.ts'
-import { StoreError } from './store/types.ts'
+import { checkRoute, StoreError } from './store/types.ts'
 
 export type CommentTarget =
   | {
@@ -18,12 +18,14 @@ export type CommentTarget =
       label: string
       /** The page width it was seen at, in the full-screen view. */
       width?: number
+      /** A live screen: the app's route it was made on. */
+      route?: string
       /** The element's box in the object's CSS pixels, for the capture. */
       rect?: { x: number; y: number; width: number; height: number }
       /** Its rules, most important last (same shape as the picker's). */
       rules?: { file: string; line: number; selector: string; state?: string }[]
     }
-  | { kind: 'object'; object: string; width?: number }
+  | { kind: 'object'; object: string; width?: number; route?: string }
   | { kind: 'objects'; objects: string[] }
 
 export type CommentStatus = 'draft' | 'sent' | 'working' | 'done'
@@ -147,8 +149,21 @@ export function checkCaptures(b: unknown, objects: string[]): UploadedCaptures {
 const str = (v: unknown, n: number) => (typeof v === 'string' ? v.slice(0, n) : '')
 
 /** Validate a target coming from the app (data from a browser: trust nothing). */
-export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTarget {
+export function checkTarget(
+  t: unknown,
+  has: (id: string) => boolean,
+  /** Live screens keep the route a comment was made on. */
+  live: (id: string) => boolean = () => false,
+): CommentTarget {
   const o = (t ?? {}) as Record<string, unknown>
+  const routeOf = (id: string) => {
+    if (!live(id) || typeof o.route !== 'string') return {}
+    try {
+      return { route: checkRoute(o.route) }
+    } catch {
+      return {}
+    }
+  }
   const need = (id: unknown) => {
     if (typeof id !== 'string' || !has(id))
       throw new StoreError('not_found', `No object ${String(id)}`)
@@ -158,7 +173,10 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
     typeof o.width === 'number' && Number.isFinite(o.width)
       ? { width: Math.round(Math.max(240, Math.min(o.width, 4096))) }
       : {}
-  if (o.kind === 'object') return { kind: 'object', object: need(o.object), ...width }
+  if (o.kind === 'object') {
+    const object = need(o.object)
+    return { kind: 'object', object, ...width, ...routeOf(object) }
+  }
   if (o.kind === 'objects') {
     const ids = Array.isArray(o.objects) ? [...new Set(o.objects)].slice(0, 200) : []
     if (ids.length < 2) throw new StoreError('invalid', 'A group comment needs at least 2 objects')
@@ -169,12 +187,14 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
     const path = str(o.path, 400)
     if (!path) throw new StoreError('invalid', 'An element comment needs a path')
+    const object = need(o.object)
     return {
       kind: 'element',
-      object: need(o.object),
+      object,
       path,
       label: str(o.label, 120) || path.split(' ').at(-1) || path,
       ...width,
+      ...routeOf(object),
       ...(r
         ? {
             rect: {
@@ -204,12 +224,13 @@ export function checkTarget(t: unknown, has: (id: string) => boolean): CommentTa
  * path at that width: its box there depends on how far the page was scrolled. */
 export function pictureOf(t: CommentTarget) {
   if (t.kind === 'objects') return {}
-  const width = t.width ? { width: t.width } : {}
+  const width = { ...(t.width ? { width: t.width } : {}), ...(t.route ? { route: t.route } : {}) }
   if (t.kind === 'object') return width
   if (t.width) return { ...width, selector: t.path }
   const pad = 24
   return t.rect
     ? {
+        ...(t.route ? { route: t.route } : {}),
         clip: {
           x: t.rect.x - pad,
           y: t.rect.y - pad,
@@ -217,7 +238,9 @@ export function pictureOf(t: CommentTarget) {
           height: t.rect.height + pad * 2,
         },
       }
-    : {}
+    : t.route
+      ? { route: t.route }
+      : {}
 }
 
 export const targetObjects = (t: CommentTarget) => (t.kind === 'objects' ? t.objects : [t.object])

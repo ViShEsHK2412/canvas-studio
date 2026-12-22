@@ -24,7 +24,8 @@ import { imageFiles, MAX_SHOTS, releaseShot, type Shot, toShot } from './shots.t
 
 type Box = { x: number; y: number; width: number; height: number }
 /** `hidden`: off = scrolled out of sight, gone = not on the page at this width. */
-type Placed = Box & { hidden?: 'off' | 'gone' }
+/** off: scrolled out of sight; gone: not at this width; away: on another route of the app. */
+type Placed = Box & { hidden?: 'off' | 'gone' | 'away' }
 type At =
   | { kind: 'object'; id: string; label: boolean; client: { x: number; y: number } }
   | { kind: 'group'; ids: string[] }
@@ -180,6 +181,8 @@ export function Comments({
     full: null as string | null,
     commenting: false,
     followed: {} as Record<string, (Box & { out?: boolean }) | null>,
+    /** The route the page in the full-screen view is on (path and query). */
+    href: '',
     followKey: '',
     /** Half-typed comments put aside, by what they are about. */
     kept: new Map<string, Draft>(),
@@ -251,6 +254,9 @@ export function Comments({
       if (!id || !fb || !targetIds(t).includes(id)) return null
       const { scale: _, ...page } = fb
       if (t.kind === 'objects') return { ...page, hidden: 'off' }
+      // A live screen's app moved to another route: the comment belongs to its own.
+      const away = !!t.route && !!live.current.href && t.route !== live.current.href
+      if (away) return { x: page.x, y: page.y, width: 0, height: 0, hidden: 'away' }
       if (t.kind === 'object') return page
       const b = live.current.followed[t.path]
       if (b === null) return { x: page.x, y: page.y, width: 0, height: 0, hidden: 'gone' }
@@ -801,9 +807,12 @@ export function Comments({
         const inFull = id === live.current.full
         if (inFull && msg.type === 'followed') {
           live.current.followed = msg.boxes
+          live.current.href = msg.href
           return
         }
         if (inFull && msg.type === 'ready') {
+          const u = new URL(msg.href)
+          live.current.href = u.pathname + u.search
           live.current.followed = {}
           live.current.followKey = ''
           follow()
@@ -829,6 +838,7 @@ export function Comments({
             object: id,
             path: msg.path,
             label: msg.name,
+            route: msg.href,
             ...(inFull ? { width: engine()?.fullWidth ?? 0 } : {}),
             rect: msg.box,
           }
@@ -891,6 +901,7 @@ export function Comments({
         const was = live.current.full
         if (was && was !== id) engine()?.postTo(was, { type: 'follow', paths: [] })
         live.current.full = id
+        live.current.href = ''
         live.current.followed = {}
         live.current.followKey = ''
         setFull(id)
@@ -910,7 +921,11 @@ export function Comments({
       whole(id) {
         if (!mayLeave()) return
         const width = engine()?.fullWidth ?? 0
-        open({ target: { kind: 'object', object: id, width }, text: '' })
+        const route = live.current.href
+        open({
+          target: { kind: 'object', object: id, width, ...(route ? { route } : {}) },
+          text: '',
+        })
       },
       mayLeave,
     }),
@@ -1156,6 +1171,11 @@ export function Comments({
                           )}
                           {boxes[c.id]?.hidden === 'gone' && (
                             <span className={s.rowStatus}>· hidden at this width</span>
+                          )}
+                          {boxes[c.id]?.hidden === 'away' && c.target.kind !== 'objects' && (
+                            <span className={s.rowRoute} title={c.target.route}>
+                              · on {c.target.route}
+                            </span>
                           )}
                         </span>
                       )}

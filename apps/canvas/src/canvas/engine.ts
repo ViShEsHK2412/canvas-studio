@@ -1539,8 +1539,11 @@ export class CanvasEngine {
     if (!id || this.full.id || this.drag || this.stopping) return
     this.stopFlight()
     this.on.presenting?.()
-    this.enter(id)
     const o = this.objects.get(id)
+    // Its card on the canvas says why and holds the button: the press is answered, not repeated.
+    if (o?.view.live && this.dev?.state !== 'running')
+      return this.on.notice('info', 'Start the dev server to open this live screen.')
+    this.enter(id)
     if (!o?.frame) return
     this.full.open(id, o.frame, o.view, fade)
     this.post(o, { type: 'presenting', on: true })
@@ -1956,6 +1959,9 @@ export class CanvasEngine {
     this.devTrusted = trusted
     const up = s?.state === 'running'
     const moved = up && was?.state === 'running' && was.url !== s.url
+    // Its page is about to go: back to the canvas, where the live screen shows why.
+    const shown = this.full.id ? this.objects.get(this.full.id) : null
+    if ((!up || moved) && shown?.view.live) this.leave()
     for (const o of this.objects.values()) {
       if (!o.view.live) continue
       if ((!up || moved) && o.state !== 'unloaded') this.unmount(o)

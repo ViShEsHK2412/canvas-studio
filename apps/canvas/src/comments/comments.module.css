@@ -447,6 +447,14 @@
   .rowStatus {
     flex: none;
   }
+  /* A route can be long; it gives way before the row's other parts. */
+  .rowRoute {
+    flex: 0 100 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .rowCrumb {
     min-width: 0;
     font: var(--text-tag);

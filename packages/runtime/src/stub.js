@@ -687,10 +687,12 @@
             }
           : null
     }
-    const key = JSON.stringify(boxes)
+    // A live screen's app can move to another route without a reload: pins belong to theirs.
+    const href = location.pathname + location.search
+    const key = JSON.stringify([href, boxes])
     if (key === followKey) return
     followKey = key
-    send({ type: 'followed', boxes })
+    send({ type: 'followed', boxes, href })
   }
   const follow = (paths) => {
     sight?.disconnect()

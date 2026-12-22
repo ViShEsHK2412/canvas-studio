@@ -581,6 +581,7 @@
       name: nameOf(el),
       crumbs: crumbs(el),
       path: pathOf(el),
+      href: location.pathname + location.search,
       box: measured(el),
       ...(at ? { at } : {}),
       tag: el.tagName.toLowerCase(),

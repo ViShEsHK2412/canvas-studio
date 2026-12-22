@@ -40,7 +40,7 @@ export type FromObject =
   | { type: 'links-moved' }
   /** Boxes of the elements asked for with `follow`, by path: null when there is none to see at this
    * width, `out` when it is scrolled out of sight. */
-  | { type: 'followed'; boxes: Record<string, (Box & { out?: boolean }) | null> }
+  | { type: 'followed'; boxes: Record<string, (Box & { out?: boolean }) | null>; href: string }
   /** A click for a comment landed on the empty page. */
   | { type: 'pick-empty' }
   /** Answer to `where`. */
@@ -70,6 +70,8 @@ export type FromObject =
       crumbs: string[]
       /** Finds the element again after a reload. */
       path: string
+      /** The page's path and query, for live screens whose app has routes. */
+      href: string
       box: Box
       /** Where it was clicked, for a comment; none from the keyboard. */
       at?: { x: number; y: number }
