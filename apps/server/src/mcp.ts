@@ -250,6 +250,8 @@ export interface McpDeps {
   project?: { name: string; root: string }
   /** How objects get the repo's look (planning 17 B3). */
   projectStyle?: () => Promise<Record<string, unknown> | undefined>
+  /** The repo's dev server: running (with its url), stopped, starting or failed (planning 17 C1). */
+  devServer?: () => Promise<Record<string, unknown> | undefined>
   /** The repo's design system: its source, changed tokens and the objects still using old values. */
   designInfo?: () => Record<string, unknown> | undefined
   /** The repo's components (Storybook or a scan), filtered by get_workspace's query. */
@@ -855,12 +857,14 @@ export function createMcp(deps: McpDeps) {
         const style = await deps.projectStyle?.()
         const design = deps.designInfo?.()
         const components = deps.componentsInfo?.(query)
+        const devServer = await deps.devServer?.()
         return text({
           ...(deps.project
             ? {
                 project: {
                   ...deps.project,
                   ...(style ? { style } : {}),
+                  ...(devServer ? { dev_server: devServer } : {}),
                   ...(components ? { components } : {}),
                 },
               }

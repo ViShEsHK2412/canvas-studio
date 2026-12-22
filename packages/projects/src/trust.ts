@@ -2,6 +2,7 @@
 // design object-308). Read from the files only: nothing here loads or runs the repo's code.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { detectDevServer } from './devserver.ts'
 
 export interface RepoFacts {
   /** Stylesheets found where apps keep them, repo-relative with forward slashes. */
@@ -37,13 +38,6 @@ const list = (dir: string) => {
   }
 }
 
-function packageManager(root: string): string {
-  if (existsSync(join(root, 'pnpm-lock.yaml'))) return 'pnpm'
-  if (existsSync(join(root, 'yarn.lock'))) return 'yarn'
-  if (existsSync(join(root, 'bun.lockb')) || existsSync(join(root, 'bun.lock'))) return 'bun'
-  return 'npm'
-}
-
 export function repoFacts(root: string): RepoFacts {
   const pkg = packageJson(root)
   const deps = {
@@ -51,8 +45,7 @@ export function repoFacts(root: string): RepoFacts {
     ...(pkg.devDependencies as Record<string, string> | undefined),
   }
   const twVersion = deps.tailwindcss?.match(/\d+/)?.[0]
-  const scripts = (pkg.scripts ?? {}) as Record<string, string>
-  const dev = typeof scripts.dev === 'string' ? `${packageManager(root)} run dev` : null
+  const dev = detectDevServer(root)?.display ?? null
 
   const top = list(root)
   const configs = top

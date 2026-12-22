@@ -24,6 +24,7 @@ import {
   type UploadedCaptures,
 } from './comments.ts'
 import { checkInbox, Delivery, SESSION_EVENTS } from './delivery.ts'
+import { DevServer } from './dev-server.ts'
 import { callHash, Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
@@ -200,6 +201,23 @@ export async function startServer({
           }
         : {}),
     }
+  }
+  // The repo's dev server (planning 17 C1): reused when running, started only by the app.
+  const dev = project
+    ? new DevServer({
+        root: project.root,
+        trusted: () => new Registry().get(project.id)?.trusted === true,
+        logFile: join(store.canvasDir, 'dev-server.log'),
+        log,
+      })
+    : null
+  const devInfo = async () => {
+    if (!dev) return undefined
+    const { log: _lines, ...s } = await dev.status()
+    if (s.state === 'none') return undefined
+    return s.state === 'stopped' || s.state === 'failed'
+      ? { ...s, start: 'Only the user can start it, from the app. Ask them.' }
+      : s
   }
   const thumbsDir = join(store.canvasDir, 'thumbs')
   const appOrigin = `http://127.0.0.1:${port}`
@@ -430,6 +448,7 @@ export async function startServer({
     taste,
     ...(project ? { project: { name: project.name, root: project.root } } : {}),
     projectStyle: styleInfo,
+    devServer: devInfo,
     // The project's DESIGN.md and token files are the lint's rules (planning 20, plan 17 B4): the
     // repo root's for a project, else the workspace folder's. Never the app's own DESIGN.md.
     lintOptions: () => ({ design: design.current() }),
@@ -710,6 +729,15 @@ export async function startServer({
             .filter((a) => a.state === 'connected')
             .map((a) => a.name),
         })
+      }
+      if (parts[2] === 'dev-server' && dev) {
+        if (m === 'GET') return json(res, 200, await dev.status())
+        if (m === 'POST') {
+          const { action } = await readBody(req)
+          if (action === 'start') return json(res, 200, await dev.start())
+          if (action === 'stop') return json(res, 200, await dev.stop())
+          return json(res, 400, { error: 'invalid', message: 'action: "start" | "stop"' })
+        }
       }
       if (parts[2] === 'trust' && m === 'POST') {
         const { trusted } = await readBody(req)
@@ -1132,6 +1160,7 @@ export async function startServer({
       await thumbs.close()
       for (const c of clients) c.terminate()
       await vite?.close()
+      await dev?.stop()
       appWindow?.close()
       await new Promise<void>((ok) => server.close(() => ok()))
     },
