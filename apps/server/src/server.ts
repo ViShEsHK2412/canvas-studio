@@ -470,6 +470,8 @@ export async function startServer({
               name: round?.name ?? m.round,
               ...(round?.prompt ? { prompt: round.prompt } : {}),
               ...(round?.brief ? { must: round.brief.must } : {}),
+              ...(round?.branch ? { branch: round.branch } : {}),
+              ...(round?.worktree ? { worktree: round.worktree } : {}),
             },
             ...(route ? { route } : {}),
             open: comments

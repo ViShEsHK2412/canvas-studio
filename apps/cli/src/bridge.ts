@@ -76,7 +76,14 @@ export async function runBridge(opts: BridgeOptions = {}): Promise<void> {
 
   const connectUpstream = async (project: HubProject) => {
     const t = new StreamableHTTPClientTransport(projectMcpUrl(hub, project.id), {
-      requestInit: { headers: { authorization: `Bearer ${hubToken(hub)}` } },
+      requestInit: {
+        headers: {
+          authorization: `Bearer ${hubToken(hub)}`,
+          // The folder this session works in (planning 17 C8): a round it starts records the branch
+          // and, from a Claude Code worktree, which one. Encoded: a header can't carry every path.
+          'x-canvas-folder': encodeURIComponent(opts.cwd ?? process.cwd()),
+        },
+      },
     })
     t.onmessage = (m) => void local.send(m)
     t.onerror = (e) => log(`canvas connection: ${e.message}`)

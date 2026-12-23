@@ -33,6 +33,7 @@ import {
 } from './objects/lint.ts'
 import { cascadeView, cssOutline, inspectScript } from './objects/outline.ts'
 import { applyStyle } from './objects/style.ts'
+import { FOLDER_HEADER, placeOf } from './place.ts'
 import { BRIEF_LIMITS, briefMissing, briefScript, parseBrief, type Seen } from './quality/brief.ts'
 import { qualityDelta } from './quality/delta.ts'
 import { DIRECTION_AXES, type Direction, tooClose } from './quality/directions.ts'
@@ -711,7 +712,10 @@ export function createMcp(deps: McpDeps) {
         })
       }
 
-  const factory = () => {
+  const factory = (ctx?: { requestInfo?: Request }) => {
+    // The session's folder (planning 17 C8): read only when a round starts, since it runs git.
+    const placeNow = () =>
+      deps.project ? placeOf(deps.project.root, ctx?.requestInfo?.headers.get(FOLDER_HEADER)) : {}
     const server = new McpServer(
       { name: 'canvas', version: '0.3.0' },
       { instructions: INSTRUCTIONS },
@@ -916,6 +920,8 @@ export function createMcp(deps: McpDeps) {
             ...(r.prompt ? { prompt: round ? r.prompt : clip(r.prompt, 120) } : {}),
             ...(round && r.brief ? { brief: r.brief } : {}),
             ...(r.collapsed ? { collapsed: true } : {}),
+            ...(r.branch ? { branch: r.branch } : {}),
+            ...(r.worktree ? { worktree: r.worktree } : {}),
           })),
           objects: listed.map((o) => ({
             id: o.id,
@@ -1272,7 +1278,7 @@ export function createMcp(deps: McpDeps) {
           )
           const res = store.createObjects(
             {
-              round,
+              round: 'id' in round ? round : { ...round, place: placeNow() },
               objects: objects.map((o, i) => ({
                 ...o,
                 edits: toEdits(o.edits),

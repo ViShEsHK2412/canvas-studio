@@ -54,6 +54,10 @@ export interface Round {
   createdAt: string
   origin: { x: number; y: number }
   collapsed: boolean
+  /** The branch the agent's session had checked out when it started the round (planning 17 C8). */
+  branch?: string
+  /** Started from a Claude Code worktree: its folder, relative to the project. */
+  worktree?: string
 }
 
 export interface Layout {

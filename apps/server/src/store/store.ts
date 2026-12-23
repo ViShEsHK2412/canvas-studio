@@ -570,7 +570,12 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     return b
   }
 
-  private newRound(name: string, prompt?: string, must: string[] = []): Round {
+  private newRound(
+    name: string,
+    prompt?: string,
+    must: string[] = [],
+    place?: { branch?: string; worktree?: string },
+  ): Round {
     const id = `round-${String(this.ws.nextRound++).padStart(3, '0')}`
     const b = this.bottom()
     const round: Round = {
@@ -582,6 +587,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     }
     if (prompt) round.prompt = prompt.slice(0, 2000)
     if (must.length) round.brief = { must }
+    if (place?.branch) round.branch = place.branch
+    if (place?.worktree) round.worktree = place.worktree
     this.ws.rounds.push(round)
     return round
   }
@@ -680,7 +687,13 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
   createObjects(
     input: {
       round:
-        | { name: string; prompt?: string | undefined; brief?: { must: string[] } | undefined }
+        | {
+            name: string
+            prompt?: string | undefined
+            brief?: { must: string[] } | undefined
+            /** Set by the server from the session's folder, never by the agent. */
+            place?: { branch?: string; worktree?: string } | undefined
+          }
         | { id: string }
       objects: NewObject[]
     },
@@ -710,6 +723,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
         input.round.name.trim(),
         input.round.prompt,
         input.round.brief?.must.map((m) => m.trim()).filter(Boolean),
+        input.round.place,
       )
     }
     // Stage every folder first, then move them in, so a failure leaves nothing behind.

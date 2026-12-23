@@ -28,7 +28,7 @@ export interface Handoff {
 export interface HandoffInput {
   id: string
   object: { id: string; name: string; files: Record<string, string> }
-  round: { name: string; prompt?: string; must?: string[] }
+  round: { name: string; prompt?: string; must?: string[]; branch?: string; worktree?: string }
   route?: string
   /** Comments on the object the agent has not finished. */
   open: string[]
@@ -55,6 +55,16 @@ export function handoffMarkdown(h: HandoffInput): string {
         : 'No route is known: put it where the round brief points, and name the route when you resolve.'
     }`,
     '',
+    ...(h.round.worktree
+      ? [
+          `This round was designed from the worktree ${h.round.worktree}${
+            h.round.branch ? ` (branch ${h.round.branch})` : ''
+          }: build it there, not in the main checkout.`,
+          '',
+        ]
+      : h.round.branch
+        ? [`This round was designed on the branch ${h.round.branch}.`, '']
+        : []),
     `When it is built, resolve ${h.id} through the canvas comments tool${
       h.route ? '' : ' with route set to where it can be seen'
     }. The canvas then opens the route next to the design and lists what differs.`,
