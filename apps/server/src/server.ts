@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
@@ -28,6 +28,14 @@ import { DevServer } from './dev-server.ts'
 import { callHash, Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
+import {
+  compareFacts,
+  type Difference,
+  type Fact,
+  factsScript,
+  handoffMarkdown,
+  handoffPrompt,
+} from './handoff.ts'
 import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
 import { proxyLive, proxyLiveUpgrade } from './objects/live.ts'
@@ -38,6 +46,7 @@ import { ProjectDesign } from './project-design.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
 import { ourTailwind, ProjectStyle } from './project-style.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
+import { writeFileAtomic } from './store/atomic.ts'
 import { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
 import { Taste } from './taste.ts'
@@ -411,6 +420,8 @@ export async function startServer({
     const list = comments.pending().filter((c) => batches.includes(c.batch as string))
     const lines = list.map((c) => {
       const t = c.target
+      if (c.handoff && t.kind === 'object')
+        return `${c.n}. [${t.object} → build it${c.handoff.route ? ` into ${c.handoff.route}` : ''}] ${c.handoff.fixes ? 'Fix what differs from the design' : 'Use this one'}: read ${join(store.canvasDir, c.handoff.file)}, then resolve ${c.id}`
       const where =
         t.kind === 'element'
           ? `${t.object} › ${t.label}`
@@ -423,6 +434,109 @@ export async function startServer({
     return `Canvas comment batch ${batches.join(', ')}: the user sent ${list.length} comment${list.length === 1 ? '' : 's'} from the canvas. Call the canvas comments tool now and work through them in order (each has a capture); resolve each one through comments after its change lands.\n${lines.join('\n')}`
   }
   const delivery = new Delivery(comments, wakeText)
+
+  // --- "Use this one" (planning 17 C7) --------------------------------------------------------
+  /** The route a variant builds into: the one live screen in its round, when there is one. */
+  const routeOf = (object: string) => {
+    const round = store.view().objects.find((o) => o.id === object)?.round
+    const routes = new Set(
+      store
+        .view()
+        .objects.filter((o) => o.round === round && o.live)
+        .map((o) => o.live?.route as string),
+    )
+    return routes.size === 1 ? [...routes][0] : undefined
+  }
+  const handOff = (object: string, fixes?: Difference[]) => {
+    if (!store.has(object)) throw new StoreError('not_found', `No object ${object}`)
+    const m = store.manifest(object)
+    if (m.live) throw new StoreError('invalid', `${object} is a live screen: it is built already`)
+    const o = store.readObject(object)
+    const round = store.view().rounds.find((r) => r.id === m.round)
+    const route = routeOf(object)
+    const d = design.current()
+    mkdirSync(join(store.canvasDir, 'handoffs'), { recursive: true })
+    const c = comments.handoff(
+      object,
+      fixes ? `Fix ${fixes.length} differences` : 'Use this one',
+      (id) => {
+        const file = `handoffs/${id}.md`
+        writeFileAtomic(
+          join(store.canvasDir, file),
+          handoffMarkdown({
+            id,
+            object: { id: object, name: m.name, files: o.files },
+            round: {
+              name: round?.name ?? m.round,
+              ...(round?.prompt ? { prompt: round.prompt } : {}),
+              ...(round?.brief ? { must: round.brief.must } : {}),
+            },
+            ...(route ? { route } : {}),
+            open: comments
+              .pending()
+              .filter((x) => !x.handoff && targetObjects(x.target).includes(object))
+              .map((x) => x.text),
+            components: (components?.current()?.components ?? [])
+              .slice(0, 60)
+              .map((x) => ({ name: x.name, path: x.path })),
+            tokens: d ? { source: d.source, names: [...d.tokens.keys()].slice(0, 200) } : undefined,
+            ...(fixes ? { fixes } : {}),
+          }),
+        )
+        return { file, ...(route ? { route } : {}), ...(fixes ? { fixes } : {}) }
+      },
+    )
+    captureComment(c, { images: [], missing: [], detail: false })
+    return c
+  }
+  /** Built: open the route next to the design, measure both and keep what differs. */
+  const checkHandoff = async (c: Comment) => {
+    const h = c.handoff
+    if (!h || c.couldNotDo || c.target.kind !== 'object') return
+    const object = c.target.object
+    const at = () => new Date().toISOString()
+    try {
+      if (!h.route) throw new Error('No route to open: the agent did not name one')
+      const state = (await dev?.status())?.state
+      if (state !== 'running' && state !== 'static')
+        throw new Error(`The dev server is ${state ?? 'not set up'}`)
+      const v = store.view()
+      const variant = v.objects.find((o) => o.id === object)
+      if (!variant) return
+      let built = v.objects.find((o) => o.round === variant.round && o.live?.route === h.route)
+      if (!built) {
+        const res = store.createObjects(
+          {
+            round: { id: variant.round },
+            objects: [
+              {
+                name: `Built · ${variant.name}`,
+                live: { route: h.route },
+                viewport: variant.viewport,
+              },
+            ],
+          },
+          'agent',
+        )
+        const id = res.ids[0] as string
+        store.setLayout([{ id, x: variant.x + variant.width + 80, y: variant.y }], 'agent')
+        built = store.view().objects.find((o) => o.id === id)
+      }
+      if (!built) return
+      const [a, b] = await Promise.all([
+        thumbs.evaluate(object, factsScript()),
+        thumbs.evaluate(built.id, factsScript(), 1500),
+      ])
+      comments.setCheck(c.id, {
+        at: at(),
+        built: built.id,
+        differences: compareFacts(a.result as Fact[], b.result as Fact[]),
+      })
+    } catch (e) {
+      comments.setCheck(c.id, { at: at(), error: (e as Error).message })
+    }
+  }
+  comments.on('resolved', (c) => void checkHandoff(c))
 
   // --- websocket events ----------------------------------------------------------------------
   const wss = new WebSocketServer({ noServer: true })
@@ -602,6 +716,23 @@ export async function startServer({
     if (parts[1] === 'window' && parts[2] === 'full-screen' && m === 'POST') {
       const { on } = await readBody(req)
       return json(res, 200, { done: (await appWindow?.fullScreen?.(on === true)) ?? false })
+    }
+    if (parts[1] === 'handoffs') {
+      if (!parts[2] && m === 'POST') {
+        const b = await readBody(req)
+        return json(res, 200, handOff(String(b?.object ?? '')))
+      }
+      const c = parts[2] ? comments.get(parts[2]) : null
+      if (c?.handoff && parts[3] === 'prompt' && m === 'GET')
+        return json(res, 200, {
+          text: handoffPrompt(join(store.canvasDir, c.handoff.file), c.id),
+        })
+      if (c?.handoff && parts[3] === 'fixes' && m === 'POST') {
+        const check = c.handoff.check
+        if (!check || !('differences' in check) || !check.differences.length)
+          return json(res, 400, { error: 'invalid', message: 'Nothing differs to fix' })
+        return json(res, 200, handOff(targetObjects(c.target)[0] as string, check.differences))
+      }
     }
     if (parts[1] === 'comments') {
       if (!parts[2] && m === 'GET') return json(res, 200, { comments: comments.list() })

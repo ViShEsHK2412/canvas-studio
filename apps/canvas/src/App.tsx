@@ -156,6 +156,10 @@ export function App() {
         .then((ws) => {
           if (!alive) return
           engine.load(ws, { keepCamera: loadedOnce })
+          api
+            .comments()
+            .then((r) => alive && engine.setHandoffs(r.comments))
+            .catch(() => {})
           if (!loadedOnce) setZoom(ws.camera.zoom)
           loadedOnce = true
           setLoadError(null)

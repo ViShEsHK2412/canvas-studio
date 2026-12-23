@@ -36,6 +36,7 @@ import { createMountGate, pickEvictions } from '../frames/liveViews.ts'
 import { BACKGROUND_HZ, createPace } from '../frames/pace.ts'
 import {
   api,
+  type Comment,
   type DevStatus,
   type ObjectView,
   type Round,
@@ -53,6 +54,7 @@ import {
   nudge,
   sameGuides,
 } from './guides.ts'
+import { type HandoffAction, handoffNote, type NoteState } from './handoffNote.ts'
 import { liveStateView } from './live.ts'
 import {
   chainPairs,
@@ -169,6 +171,8 @@ interface Obj {
   hz: number
   /** A live screen's dev server state over its last picture (planning 17 C2); null while running. */
   liveState: HTMLDivElement | null
+  /** "Use this one" note under the frame (planning 17 C7, object-320). */
+  handoff: HTMLDivElement | null
 }
 
 /** Canvas tools a page relays keys and the pointer for: none of them show in the full-screen view. */
@@ -540,6 +544,7 @@ export class CanvasEngine {
       if (o) this.loadSnapshot(o, msg.at, msg.contentHash)
       return
     }
+    if (msg.type === 'comments') return this.setHandoffs(msg.comments)
     if (msg.type !== 'store') return
     const e = msg.event
     const before = new Map([...this.objects].map(([id, o]) => [id, o.view.contentHash]))
@@ -834,6 +839,7 @@ export class CanvasEngine {
       lastCapture: 0,
       errors: 0,
       liveState: null,
+      handoff: null,
     }
     snap.addEventListener('load', () => el.classList.add('has-snap'))
     this.objects.set(v.id, o)
@@ -946,6 +952,7 @@ export class CanvasEngine {
     this.labelRoute(o)
     o.el.classList.toggle('live', !!v.live)
     this.renderLive(o)
+    this.renderHandoff(o)
     if (sizeChanged && o.snapHash !== v.contentHash) o.lastCapture = 0
     this.full.fit(v)
   }
@@ -1101,7 +1108,10 @@ export class CanvasEngine {
       if (x > s.width || y > s.height || x + v.width * zoom < 0 || y + v.height * zoom < -40)
         continue
       // Selected objects also show a ring and a handle; everyone else only needs the name.
-      put(this.selection.has(v.id) ? o.el : o.label)
+      const sel = this.selection.has(v.id)
+      put(sel ? o.el : o.label)
+      // The note scales the same way; only it, not the whole object, takes the write.
+      if (o.handoff && !sel) put(o.handoff)
     }
     // Round labels too, by where their line starts: they sit just above it and run right, under 800 px.
     for (const { round, el } of this.rounds.values()) {
@@ -1492,6 +1502,7 @@ export class CanvasEngine {
     for (const { round, el } of this.rounds.values())
       el.classList.toggle('active', active.has(round.id))
     this.placeOpenButtons()
+    for (const o of this.objects.values()) this.renderHandoff(o)
     this.on.selection([...this.selection])
     this.pushSession()
     this.syncLayers()
@@ -1968,6 +1979,110 @@ export class CanvasEngine {
       this.renderLive(o)
     }
     if (up && was?.state !== 'running') this.lod()
+    for (const o of this.objects.values()) this.renderHandoff(o)
+  }
+
+  // --- "Use this one" (planning 17 C7) -----------------------------------------------------------
+
+  /** Each object's latest handoff (the server lists one per object). */
+  private handoffs = new Map<string, Comment>()
+  /** Handoffs whose list of differences is open. */
+  private handoffOpen = new Set<string>()
+
+  setHandoffs(list: Comment[]) {
+    const next = new Map<string, Comment>()
+    for (const c of list) if (c.handoff && c.target.kind === 'object') next.set(c.target.object, c)
+    // A check that arrives while the canvas is open opens its list once; later the user's Hide holds.
+    for (const [id, c] of next) {
+      const was = this.handoffs.get(id)
+      if (c.handoff?.check && was?.id === c.id && !was.handoff?.check) this.handoffOpen.add(c.id)
+    }
+    this.handoffs = next
+    for (const o of this.objects.values()) this.renderHandoff(o)
+  }
+
+  /** The route a design builds into: the one live screen in its round. */
+  private routeFor(o: Obj) {
+    const routes = new Set<string>()
+    for (const x of this.objects.values())
+      if (x.view.round === o.view.round && x.view.live) routes.add(x.view.live.route)
+    return routes.size === 1 ? [...routes][0] : undefined
+  }
+
+  private renderHandoff(o: Obj) {
+    const c = this.handoffs.get(o.view.id)
+    const only = this.selection.size === 1 && this.selection.has(o.view.id)
+    let state: NoteState | null = null
+    if (c) state = { kind: 'handoff', c }
+    else if (only && this.dev && !o.view.live && !this.full.id) {
+      const route = this.routeFor(o)
+      state = { kind: 'ready', object: o.view.id, ...(route ? { route } : {}) }
+    }
+    const key = state && JSON.stringify([state, this.handoffOpen.has(c?.id ?? '')])
+    if (o.handoff?.dataset.key === key) return
+    if (!state || !key) {
+      o.handoff?.remove()
+      o.handoff = null
+      return
+    }
+    const fresh = handoffNote(state, this.handoffOpen, (a) => this.handoffAct(a))
+    let root = o.handoff
+    const focused = !!root?.contains(document.activeElement)
+    if (!root) {
+      root = fresh
+      // ds-allow raw-element: the engine builds object chrome as plain DOM, outside React
+      const live = document.createElement('span')
+      live.className = 'visually-hidden hn-live'
+      live.setAttribute('role', 'status')
+      root.prepend(live)
+      o.el.append(root)
+      o.handoff = root
+    } else {
+      // The note stays and only its contents change: the status region was already in the page
+      // (so the change is announced) and focus can move to the new action instead of the page.
+      const live = root.querySelector('.hn-live') as HTMLElement
+      root.className = fresh.className
+      root.replaceChildren(live, ...fresh.childNodes)
+    }
+    root.dataset.key = key
+    const live = root.querySelector('.hn-live') as HTMLElement
+    const parts = root.querySelector('.hn-text')?.children ?? []
+    const said =
+      state.kind === 'handoff'
+        ? [...parts]
+            .map((p) => p.textContent)
+            .filter(Boolean)
+            .join(' ')
+        : ''
+    if (live.textContent !== said) live.textContent = said
+    if (focused) {
+      const next = root.querySelector<HTMLElement>('.hn-action')
+      if (next) next.focus()
+      else {
+        root.tabIndex = -1
+        root.focus()
+      }
+    }
+  }
+
+  private handoffAct(a: HandoffAction): Promise<unknown> | undefined {
+    const fail = (e: unknown) => {
+      this.on.notice('error', (e as Error).message)
+      throw e
+    }
+    if (a.kind === 'open') {
+      if (!this.objects.has(a.object)) return
+      this.select([a.object], false)
+      this.fitSelection()
+      return
+    }
+    if (a.kind === 'use') return api.handOff(a.object).catch(fail)
+    if (a.kind === 'cancel') return api.removeComment(a.id).catch(fail)
+    if (a.kind === 'fixes') return api.handoffFixes(a.id).catch(fail)
+    return api
+      .handoffPrompt(a.id)
+      .then((r) => navigator.clipboard.writeText(r.text))
+      .catch(fail)
   }
 
   private labelRoute(o: Obj) {

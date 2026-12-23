@@ -198,7 +198,7 @@ export function Comments({
   useEffect(() => {
     api
       .comments()
-      .then((r) => setList(r.comments))
+      .then((r) => setList(r.comments.filter((c) => !c.handoff)))
       .catch(() => {})
   }, [])
 
@@ -866,7 +866,7 @@ export function Comments({
         }
       },
       comments(next) {
-        setList(next)
+        setList(next.filter((c) => !c.handoff))
       },
       entered(id) {
         if (id !== live.current.picking) stopPicking()

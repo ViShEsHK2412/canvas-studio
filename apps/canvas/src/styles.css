@@ -287,6 +287,197 @@ html[data-capturing] .obj.resizing::after {
     opacity: 0.45;
   }
 }
+/* "Use this one" (planning 17 C7, object-320 F): a note 8px under the frame at screen size, in the
+   code block's shared-note style. Differences drop from it in their own list. */
+.handoff {
+  position: absolute;
+  left: 0;
+  top: 100%;
+  /* As wide as the frame on screen, so neighbours' notes never overlap far out; the selected one
+     grows to fit its actions and sits above its neighbours. */
+  width: calc(var(--w) * var(--z) * 1px);
+  container-type: inline-size;
+  padding-top: var(--space-8);
+  transform-origin: 0 0;
+  transform: scale(var(--inv));
+  font: var(--text-label);
+  pointer-events: auto;
+}
+.obj.single:has(> .handoff) {
+  z-index: 1;
+}
+.obj.single > .handoff {
+  width: max(280px, calc(var(--w) * var(--z) * 1px));
+}
+/* Unselected and too narrow for its actions: the status alone; selecting the object brings them. */
+@container (width < 240px) {
+  .handoff .hn-acts {
+    display: none;
+  }
+}
+/* The list drops only from the selected object: open on every note it ran into the row below. */
+.obj:not(.single) .hn-list {
+  display: none;
+}
+.hn-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-8);
+  min-height: 32px;
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-12);
+  /* Forced colours drop the shadow; an outline still draws the edge and, unlike a border, takes no
+     room, so the note stays 32px with or without an action. */
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+}
+.hn-text {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--content-secondary);
+}
+.hn-text.ok {
+  color: var(--success);
+}
+.hn-text.warn {
+  color: var(--warning);
+}
+.hn-clip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hn-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: var(--text-tag);
+  color: var(--content-tertiary);
+}
+.hn-icon {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.hn-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hn-dot.pulse {
+    animation: live-breathe 1.2s ease-in-out infinite;
+  }
+}
+.hn-acts {
+  display: flex;
+  flex: none;
+}
+.hn-action {
+  position: relative;
+  height: 24px;
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font: var(--text-label);
+  color: var(--content-tertiary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur-micro) ease-out;
+}
+/* 32px to press: the note's own height, so neighbouring actions never share a target. */
+.hn-action::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .hn-action:hover {
+    color: var(--content-primary);
+  }
+}
+.hn-action:focus-visible {
+  color: var(--content-primary);
+  outline: 1px solid var(--content-secondary);
+  outline-offset: -1px;
+}
+.hn-action[aria-disabled="true"] {
+  color: var(--content-disabled);
+  cursor: default;
+}
+.hn-list {
+  margin: var(--space-4) 0 0;
+  padding: var(--space-4) 0;
+  list-style: none;
+  outline: 1px solid transparent;
+  outline-offset: -1px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  transition:
+    opacity 150ms ease-out,
+    translate 150ms ease-out,
+    visibility 150ms;
+}
+.hn-list.closed {
+  opacity: 0;
+  translate: 0 -4px;
+  visibility: hidden;
+}
+/* Reduced motion: the list still fades, it only stops moving. */
+@media (prefers-reduced-motion: reduce) {
+  .hn-list {
+    transition-property: opacity, visibility;
+  }
+}
+.hn-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  height: 28px;
+  padding: 0 var(--space-12);
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--content-secondary);
+}
+.hn-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--content-primary);
+}
+.hn-num {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.hn-row .hn-mono {
+  flex: 0 1 auto;
+  max-width: 40%;
+  margin-left: auto;
+}
+/* Why it could not be built or checked: the agent's words in full, wrapped. */
+.hn-reason {
+  margin: 0;
+  padding: var(--space-4) var(--space-12);
+  font-weight: 400;
+  color: var(--content-secondary);
+  overflow-wrap: anywhere;
+}
 /* The route after a live screen's name: mono, and it gives way before the name does. */
 .obj-route {
   min-width: 0;

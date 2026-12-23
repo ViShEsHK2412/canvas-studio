@@ -2,6 +2,7 @@
 // Every tool goes through the same Store as the app, so the canvas and the agent never disagree.
 
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, McpServer } from '@modelcontextprotocol/server'
 import * as z from 'zod'
@@ -51,7 +52,7 @@ import { systemDigest, systemUse } from './quality/system.ts'
 import { objectOrigin } from './security.ts'
 import { serveSkills } from './skills-serve.ts'
 import type { Store } from './store/store.ts'
-import { StoreError } from './store/types.ts'
+import { checkRoute, StoreError } from './store/types.ts'
 import type { Taste } from './taste.ts'
 
 export const MAX_IMAGES = 8
@@ -878,6 +879,16 @@ export function createMcp(deps: McpDeps) {
         const design = deps.designInfo?.()
         const components = deps.componentsInfo?.(query)
         const devServer = await deps.devServer?.()
+        const handoffs = comments
+          .list()
+          .filter((c) => c.handoff && c.status !== 'done')
+          .map((c) => ({
+            id: c.id,
+            object: targetObjects(c.target)[0],
+            status: c.status,
+            ...(c.handoff?.route ? { route: c.handoff.route } : {}),
+            file: join(store.canvasDir, c.handoff?.file ?? ''),
+          }))
         return text({
           ...(deps.project
             ? {
@@ -891,6 +902,7 @@ export function createMcp(deps: McpDeps) {
             : {}),
           ...(design ? { design } : {}),
           ...(flow ? { flow } : {}),
+          ...(handoffs.length ? { handoffs } : {}),
           app_open: deps.appOpen(),
           ...(activity?.length ? { user_did: activity } : {}),
           selection,
@@ -1686,6 +1698,10 @@ export function createMcp(deps: McpDeps) {
                 id: z.string().describe('Comment id'),
                 note: z.string().describe('One line: what changed, or why not'),
                 could_not_do: z.boolean().optional().describe('true when you could not do it'),
+                route: z
+                  .string()
+                  .optional()
+                  .describe('A handoff: the app route where it is built, when it had none'),
               }),
             )
             .max(50)
@@ -1707,7 +1723,12 @@ export function createMcp(deps: McpDeps) {
         const resolved: { id: string; ok?: true; error?: string; fix?: string }[] = []
         for (const r of resolve ?? []) {
           try {
-            comments.resolve(r.id, r.note, r.could_not_do)
+            comments.resolve(
+              r.id,
+              r.note,
+              r.could_not_do,
+              r.route === undefined ? undefined : checkRoute(r.route),
+            )
             resolved.push({ id: r.id, ok: true })
           } catch (e) {
             const code = e instanceof StoreError ? e.code : 'internal'
@@ -1762,6 +1783,15 @@ export function createMcp(deps: McpDeps) {
               n: c.n,
               text: c.text,
               ...(again ? { previously_delivered: true } : {}),
+              ...(c.handoff
+                ? {
+                    handoff: {
+                      file: join(store.canvasDir, c.handoff.file),
+                      ...(c.handoff.route ? { route: c.handoff.route } : {}),
+                      do: 'Read the file and build this design into the repo in this session. Resolve when built; the canvas then measures the route against the design.',
+                    },
+                  }
+                : {}),
               target:
                 t.kind === 'element'
                   ? { ...t, object: names([t.object])[0], own_rule: t.rules?.at(-1) ?? null }

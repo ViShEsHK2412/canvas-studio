@@ -103,6 +103,20 @@ export interface Comment {
   dismissed?: boolean
   /** Its pictures, in the order Claude sees them; `attached` ones the user added. */
   captures?: { file: string; role: 'crop' | 'context' | 'detail' | 'attached' }[]
+  /** "Use this one" (apps/server/src/handoff.ts): shown as the note under its object, not a pin. */
+  handoff?: {
+    file: string
+    route?: string
+    check?: { at: string; built: string; differences: Difference[] } | { at: string; error: string }
+  }
+}
+
+/** Where the built page differs from the design. */
+export interface Difference {
+  name: string
+  design: string
+  built: string
+  where: string
 }
 
 /** Skill flows (planning 14). Mirrors apps/server/src/flow.ts. */
@@ -380,6 +394,9 @@ export const api = {
   shotUrl: (id: string, file: string) =>
     `/api/comments/${id}/capture?file=${encodeURIComponent(file)}`,
   sendComments: () => call<{ batch: string; count: number }>('POST', '/api/comments/send'),
+  handOff: (object: string) => call<Comment>('POST', '/api/handoffs', { object }),
+  handoffPrompt: (id: string) => call<{ text: string }>('GET', `/api/handoffs/${id}/prompt`),
+  handoffFixes: (id: string) => call<Comment>('POST', `/api/handoffs/${id}/fixes`),
   flow: () => call<FlowView>('GET', '/api/flow'),
   /** Save the whole flow; 400 `bad_flow` when the server can't read it. */
   saveFlow: (steps: FlowStep[]) => call<FlowView>('PUT', '/api/flow', { steps }),

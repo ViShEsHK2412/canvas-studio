@@ -5,6 +5,7 @@
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Handoff, HandoffCheck } from './handoff.ts'
 import { writeFileAtomic, writeJsonAtomic } from './store/atomic.ts'
 import { checkRoute, StoreError } from './store/types.ts'
 
@@ -89,6 +90,8 @@ export interface Comment {
   couldNotDo?: boolean
   /** A "could not do" result the user has read and closed. */
   dismissed?: boolean
+  /** "Use this one" (planning 17 C7): build the target object into the repo. */
+  handoff?: Handoff
 }
 
 interface CommentsFile {
@@ -245,7 +248,11 @@ export function pictureOf(t: CommentTarget) {
 
 export const targetObjects = (t: CommentTarget) => (t.kind === 'objects' ? t.objects : [t.object])
 
-export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: string] }> {
+export class Comments extends EventEmitter<{
+  change: [Comment[]]
+  sent: [batch: string]
+  resolved: [Comment]
+}> {
   readonly dir: string
   private readonly file: string
   private data: CommentsFile
@@ -283,12 +290,14 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: 
     this.emit('change', this.list())
   }
 
-  /** Everything not done, in order: sent and working first (by batch), then drafts. */
-  /** What the canvas shows: everything not done, plus "could not do" results until dismissed. */
+  /**
+   * What the canvas shows, sent and working first (by batch), then drafts: everything not done,
+   * "could not do" results until dismissed, and each object's latest handoff (its built state).
+   */
   list(): Comment[] {
     const rank = (c: Comment) => (c.status === 'draft' ? 1 : 0)
     return this.data.comments
-      .filter((c) => c.status !== 'done' || (c.couldNotDo && !c.dismissed))
+      .filter((c) => c.status !== 'done' || ((c.couldNotDo || c.handoff) && !c.dismissed))
       .sort(
         (a, b) => rank(a) - rank(b) || (a.batch ?? '').localeCompare(b.batch ?? '') || a.n - b.n,
       )
@@ -302,7 +311,7 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: 
 
   /** Drafts continue after the numbers still on the canvas (sent, working), so no two chips match. */
   private renumberDrafts() {
-    const shown = this.list().filter((c) => c.status !== 'draft')
+    const shown = this.list().filter((c) => c.status !== 'draft' && !c.handoff)
     let n = shown.reduce((m, c) => Math.max(m, c.n), 0) + 1
     for (const c of this.data.comments) if (c.status === 'draft') c.n = n++
   }
@@ -423,6 +432,46 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: 
     return { batch, count: drafts.length }
   }
 
+  /**
+   * "Use this one": a comment already sent, in a batch of its own, so delivery wakes the agent as
+   * for any batch. Drafts stay drafts. The object's older handoff, if done, is put away.
+   */
+  handoff(object: string, text: string, handoff: (id: string) => Handoff): Comment {
+    const busy = this.data.comments.find(
+      (c) => c.handoff && c.status !== 'done' && targetObjects(c.target).includes(object),
+    )
+    if (busy) throw new StoreError('conflict', `${object} is already handed off (${busy.id})`)
+    for (const c of this.data.comments)
+      if (c.handoff && targetObjects(c.target).includes(object)) c.dismissed = true
+    if (this.data.comments.length >= MAX_COMMENTS) this.prune()
+    const id = `c${this.data.next++}`
+    const at = new Date().toISOString()
+    const c: Comment = {
+      id,
+      n: 1,
+      target: { kind: 'object', object },
+      text: str(text, MAX_TEXT),
+      status: 'sent',
+      delivery: 'sent',
+      batch: `b${this.data.nextBatch++}`,
+      createdAt: at,
+      sentAt: at,
+      handoff: handoff(id),
+    }
+    this.data.comments.push(c)
+    this.save()
+    this.emit('sent', c.batch as string)
+    return c
+  }
+
+  /** The built-vs-design check of a handoff, once measured. */
+  setCheck(id: string, check: HandoffCheck, route?: string) {
+    const c = this.get(id)
+    if (!c.handoff) throw new StoreError('invalid', `${id} is not a handoff`)
+    c.handoff = { ...c.handoff, ...(route ? { route } : {}), check }
+    this.save()
+  }
+
   /** The last comments Claude finished, oldest first: what the user asked for (guide taste). */
   recentDone(n: number): Comment[] {
     return this.data.comments.filter((c) => c.status === 'done' && !c.couldNotDo).slice(-n)
@@ -470,7 +519,8 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: 
     if (changed) this.save()
   }
 
-  resolve(id: string, note: string, couldNotDo = false): Comment {
+  /** route: a handoff's route, as the agent built it (when the canvas did not know it). */
+  resolve(id: string, note: string, couldNotDo = false, route?: string): Comment {
     const c = this.get(id)
     if (c.status === 'draft') throw new StoreError('conflict', `${id} has not been sent`)
     if (c.status === 'done') return c
@@ -480,8 +530,10 @@ export class Comments extends EventEmitter<{ change: [Comment[]]; sent: [batch: 
       note: str(note, 2000),
       couldNotDo,
     })
+    if (c.handoff && route && !c.handoff.route) c.handoff = { ...c.handoff, route }
     delete c.delivery
     this.save()
+    this.emit('resolved', c)
     return c
   }
 
