@@ -76,6 +76,8 @@ export interface NewObject {
   viewport?: Partial<Viewport> | undefined
   /** A live screen of the repo's dev server; index.html is then only a fallback page. */
   live?: Live | undefined
+  /** With `from` a live screen: its page frozen into files (planning 17 C5), copied instead. */
+  base?: Record<string, string | Uint8Array> | undefined
 }
 
 export interface UpdateInput {
@@ -644,14 +646,18 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
     }
     this.catchUp(o.from)
     const source = this.manifest(o.from)
-    const text = this.readObject(o.from).files
+    const text = o.base
+      ? (Object.fromEntries(
+          Object.entries(o.base).filter(([p, d]) => typeof d === 'string' && p),
+        ) as Record<string, string>)
+      : this.readObject(o.from).files
     const next: Record<string, string | null> = {}
     applyEdits(text, next, o.edits ?? [])
     for (const [p, t] of Object.entries(o.files ?? {})) {
       checkObjectPath(p)
       next[p] = t
     }
-    const files: Record<string, string | Uint8Array> = { ...this.readAll(o.from) }
+    const files: Record<string, string | Uint8Array> = { ...(o.base ?? this.readAll(o.from)) }
     for (const [p, t] of Object.entries(next)) {
       if (t === null) delete files[p]
       else files[p] = t
@@ -665,7 +671,8 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       throw new StoreError('invalid', 'Every object needs index.html')
     if (Object.keys(files).length > LIMITS.files)
       throw new StoreError('invalid', `Too many files (max ${LIMITS.files})`)
-    const kept = live ?? source.live
+    // A frozen copy is a normal object: it never asks the dev server again.
+    const kept = live ?? (o.base ? undefined : source.live)
     return { files, viewport: source.viewport, ...(kept ? { live: kept } : {}) }
   }
 

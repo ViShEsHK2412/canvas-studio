@@ -21,6 +21,7 @@ import { type CallRecord, logged } from './mcp-log.ts'
 import { autofix, type Fix } from './objects/autofix.ts'
 import { checkScripts } from './objects/check.ts'
 import { diffSnaps, type Snap, snapshotScript, styleEffect } from './objects/diff.ts'
+import { type Frozen, freezeScript, frozenFiles } from './objects/freeze.ts'
 import {
   type Finding,
   findingKey,
@@ -476,6 +477,22 @@ export function createMcp(deps: McpDeps) {
           ),
         )
       }
+    }
+  }
+
+  /** A live screen's page as it is now, as files (planning 17 C5). */
+  const freezeLive = async (id: string): Promise<Frozen> => {
+    const dev = (await deps.devServer?.())?.state
+    if (dev !== 'running' && dev !== 'static')
+      throw new StoreError(
+        'invalid',
+        `${id} is a live screen and the dev server is ${dev ?? 'not set up'}: start it to copy the screen`,
+      )
+    const { result } = await thumbs.evaluate(id, freezeScript())
+    try {
+      return frozenFiles(result)
+    } catch (e) {
+      throw new StoreError('invalid', `${id}: ${(e as Error).message}`)
     }
   }
 
@@ -1177,7 +1194,7 @@ export function createMcp(deps: McpDeps) {
         title: 'Create objects',
         annotations: { destructiveHint: false },
         description:
-          'Make new objects, 1–50 per call, all or nothing; placement is automatic. For a variant, pass from: <id> with edits (or files): the server copies the rest, assets included, so nothing is re-sent. Otherwise files must include index.html (link styles.css). Start a new round per request; add to an existing round only when the user asks. Returns each id, revision, url, autofixed, lint findings and the must items of the brief missing from the page.',
+          'Make new objects, 1–50 per call, all or nothing; placement is automatic. For a variant, pass from: <id> with edits (or files): the server copies the rest, assets included, so nothing is re-sent; from a live screen copies the page as it is now. Otherwise files must include index.html (link styles.css). Start a new round per request; add to an existing round only when the user asks. Returns each id, revision, url, autofixed, lint findings and the must items of the brief missing from the page.',
         inputSchema: z.object({
           round: z
             .union([
@@ -1233,8 +1250,23 @@ export function createMcp(deps: McpDeps) {
           const fromLint = lintBefore([
             ...new Set(objects.flatMap((o) => (o.from && store.has(o.from) ? [o.from] : []))),
           ])
+          // A copy of a live screen starts from the page as it is now, not its fallback files.
+          const frozen = await Promise.all(
+            objects.map((o) =>
+              o.from && store.has(o.from) && store.manifest(o.from).live
+                ? freezeLive(o.from)
+                : undefined,
+            ),
+          )
           const res = store.createObjects(
-            { round, objects: objects.map((o) => ({ ...o, edits: toEdits(o.edits) })) },
+            {
+              round,
+              objects: objects.map((o, i) => ({
+                ...o,
+                edits: toEdits(o.edits),
+                base: frozen[i]?.files,
+              })),
+            },
             'agent',
           )
           // Only the files the call wrote or edited; a copied script was checked when it was made.
@@ -1264,6 +1296,7 @@ export function createMcp(deps: McpDeps) {
                 ...f,
                 url: `${objectOrigin(id, deps.port)}${store.manifest(id).live?.route ?? '/'}`,
                 ...(lint ? { lint } : {}),
+                ...(frozen[i]?.left.length ? { not_copied: frozen[i]?.left.slice(0, 10) } : {}),
                 ...(from ? {} : systemAfter(id)),
               }
             }),
