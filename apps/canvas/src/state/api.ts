@@ -19,6 +19,9 @@ export interface Round {
   createdAt: string
   origin: { x: number; y: number }
   collapsed: boolean
+  /** Where the agent was when it made the round: its git branch, and its worktree when it ran in one. */
+  branch?: string
+  worktree?: string
 }
 export interface ObjectView {
   id: string

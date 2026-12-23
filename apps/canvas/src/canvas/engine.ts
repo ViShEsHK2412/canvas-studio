@@ -979,7 +979,7 @@ export class CanvasEngine {
       el.className = 'round'
       // ds-allow raw-element: the engine builds round labels as plain DOM, outside React
       el.innerHTML =
-        '<button type="button" class="round-name" data-act="select" dir="auto"></button><span class="round-count"></span><button type="button" class="round-btn" data-act="collapse"></button><button type="button" class="round-btn" data-act="reflow" title="Put this round\'s objects back in a row">Re-flow</button>'
+        '<div class="round-line"><button type="button" class="round-name" data-act="select" dir="auto"></button><span class="round-count"></span><button type="button" class="round-btn" data-act="collapse"></button><button type="button" class="round-btn" data-act="reflow" title="Put this round\'s objects back in a row">Re-flow</button></div><div class="round-meta" aria-hidden="true"></div>'
       el.addEventListener('pointerdown', (e) => e.stopPropagation())
       el.addEventListener('click', (e) => {
         const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act
@@ -1003,10 +1003,31 @@ export class CanvasEngine {
     entry.el.style.top = `${r.origin.y + LABEL_SPACE}px`
     ;(entry.el.querySelector('.round-name') as HTMLElement).textContent =
       r.name.trim() || 'Untitled'
+    const place = [r.branch && `branch ${r.branch}`, r.worktree && `worktree ${r.worktree}`]
+      .filter(Boolean)
+      .join(', ')
     ;(entry.el.querySelector('.round-name') as HTMLElement).setAttribute(
       'aria-label',
-      `Select round ${r.name.trim() || 'Untitled'}`,
+      `Select round ${r.name.trim() || 'Untitled'}${place ? `, ${place}` : ''}`,
     )
+    // Similar branches differ at the end, so each value keeps its last 12 characters and cuts the middle.
+    const meta = entry.el.querySelector('.round-meta') as HTMLElement
+    meta.replaceChildren(
+      ...[r.branch, r.worktree]
+        .filter((v): v is string => !!v)
+        .map((v) => {
+          const cut = v.length > 24 ? v.length - 12 : v.length
+          const s = document.createElement('span')
+          s.className = 'round-place'
+          s.dir = 'ltr'
+          s.title = v
+          s.append(Object.assign(document.createElement('span'), { textContent: v.slice(0, cut) }))
+          if (cut < v.length)
+            s.append(Object.assign(document.createElement('span'), { textContent: v.slice(cut) }))
+          return s
+        }),
+    )
+    meta.hidden = !meta.childElementCount
     entry.el.title = r.prompt ? `${r.name}\n“${r.prompt}”` : r.name
     const n = this.membersOf(r.id).length
     ;(entry.el.querySelector('.round-count') as HTMLElement).textContent = r.collapsed
@@ -1135,6 +1156,8 @@ export class CanvasEngine {
     // Rows sit ROW_GAP + LABEL_SPACE (480) apart. Far out, the labels no longer fit between rows and
     // would cover the row above: drop object names first, then round names (Figma hides frame names).
     const gap = 480 * zoom
+    // The branch line makes a label 18px taller, so it goes first.
+    this.world.classList.toggle('snug', gap < 64)
     this.world.classList.toggle('far', gap < 44)
     this.world.classList.toggle('farthest', gap < 20)
   }

@@ -954,6 +954,9 @@ html[data-capturing] .obj.resizing::after {
 .world.far .round {
   transform: scale(var(--inv)) translateY(calc(-100% - 4px));
 }
+.world.snug .round-meta {
+  display: none;
+}
 .world.farthest .round {
   display: none;
 }
@@ -984,11 +987,45 @@ html[data-capturing] .obj.resizing::after {
   transform-origin: 0 0;
   transform: scale(var(--inv)) translateY(calc(-100% - 22px));
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
   white-space: nowrap;
   color: var(--content-secondary);
   cursor: pointer;
+}
+.round-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Branch, then worktree: mono so near-identical names line up; each cuts its middle, not its end. */
+.round-meta {
+  font: var(--text-tag);
+  color: var(--content-tertiary);
+  display: flex;
+  gap: 6px;
+  max-width: 480px;
+  min-width: 0;
+}
+.round-meta[hidden] {
+  display: none;
+}
+.round-place {
+  display: flex;
+  min-width: 0;
+}
+.round-place > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.round-place > :nth-child(2) {
+  flex-shrink: 0;
+}
+.round-place + .round-place::before {
+  content: "·";
+  padding-inline-end: 6px;
 }
 .round-name {
   all: unset;
