@@ -11,7 +11,7 @@ import { startServer } from './server.ts'
 let srv: Awaited<ReturnType<typeof startServer>>
 let dir: string
 let client: Client
-const port = 5150 + Math.floor(Math.random() * 300)
+const port = 5900 + Math.floor(Math.random() * 300)
 const base = `http://127.0.0.1:${port}`
 
 // biome-ignore lint/suspicious/noExplicitAny: JSON bodies
