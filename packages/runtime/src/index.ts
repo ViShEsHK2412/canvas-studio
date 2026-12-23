@@ -72,6 +72,8 @@ export type FromObject =
       path: string
       /** The page's path and query, for live screens whose app has routes. */
       href: string
+      /** Where React made it, in a React dev build: the component and the frame of its JSX. */
+      react: ReactSource | null
       box: Box
       /** Where it was clicked, for a comment; none from the keyboard. */
       at?: { x: number; y: number }
@@ -167,6 +169,14 @@ export type ToObject =
   | { type: 'layers'; xray: boolean; lint: boolean }
 
 /** A box in the object page's own CSS pixels (its viewport). */
+/** A frame on the live page (React 19 `_debugStack`), or a repo file (React 18 `_debugSource`). */
+export interface ReactSource {
+  component?: string
+  frame?: { url?: string; file?: string; line: number; column: number }
+  /** Its text, to search for when there is no frame. */
+  text?: string
+}
+
 /** The picked element's layout, as computed (see inspect.js factsOf). */
 export interface ElementFacts {
   display: string

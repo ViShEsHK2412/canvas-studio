@@ -1,5 +1,6 @@
 // Client for apps/server's REST + WebSocket API (same origin). Types mirror apps/server/src/store/types.ts.
 
+import type { ReactSource } from '@canvas/runtime'
 import type { CanvasGuide } from '../canvas/guides.ts'
 
 export interface Viewport {
@@ -338,6 +339,8 @@ export const api = {
       object: string
       name: string
       path: string
+      /** Where React made it (live screens in a React dev build). */
+      react?: ReactSource
       rules: { file: string; line: number; selector: string; state?: string }[]
     } | null,
   ) => call('POST', '/api/picked', p ?? {}),

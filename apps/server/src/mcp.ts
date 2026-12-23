@@ -226,6 +226,9 @@ export interface McpDeps {
       name: string
       path: string
       rules: { file: string; line: number; selector: string; state?: string }[]
+      source?: string
+      component?: string
+      text?: string
     } | null
     updatedAt: string
   }
@@ -768,7 +771,7 @@ export function createMcp(deps: McpDeps) {
       {
         _meta: ALWAYS_LOAD,
         title: 'Get workspace',
-        description: `Start here. Selection (with files and errors for up to ${MAX_FOCUS}), visible, picked (an element the user clicked: its CSS rules at file:line, each line marked [overloaded] when another wins), what the user did since your last look, the skill flow, rounds (id, name, count) and objects (id, name, round, revision). Over ${MAX_LISTED} objects and no filter: rounds plus selected and visible only; narrow with round, query, scope or since. No file contents.`,
+        description: `Start here. Selection (with files and errors for up to ${MAX_FOCUS}), visible, picked (an element the user clicked: its CSS rules at file:line, each line marked [overloaded] when another wins; live screens: source, its repo file:line), what the user did since your last look, the skill flow, rounds (id, name, count) and objects (id, name, round, revision). Over ${MAX_LISTED} objects and no filter: rounds plus selected and visible only; narrow with round, query, scope or since. No file contents.`,
         inputSchema: z.object({
           round: z.string().optional().describe('Only this round id'),
           query: z

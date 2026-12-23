@@ -52,6 +52,59 @@
       .trim()
 
   /** Reads like a person would say it: h1 "Pro plan", button "Upgrade", image "hero.png". */
+  // Where React made this element (planning 17 C4). React 19 dev builds keep the stack of each
+  // element's creation (`_debugStack`); React 18 kept `_debugSource`. Frames inside packages are
+  // skipped, walking up to the component that used them. Production builds have neither.
+  function reactOf(el) {
+    let node = el
+    let key
+    for (; node && node !== document.documentElement; node = node.parentElement) {
+      key = Object.keys(node).find((k) => k.startsWith('__reactFiber$'))
+      if (key) break
+    }
+    if (!key) return null
+    const nameOfType = (t) =>
+      t && typeof t !== 'string' ? t.displayName || t.name || t.render?.name || null : null
+    const own = (u) =>
+      !/\/node_modules\/|\/@vite\/|\/@react-refresh|react-dom|jsx-dev-runtime/.test(u)
+    let component = null
+    let frame = null
+    for (let f = node[key], hops = 0; f && hops < 40; hops++) {
+      const owner = f._debugOwner
+      // Owners exist only in dev builds, where names aren't minified.
+      component ??= nameOfType(owner?.type)
+      const ds = f._debugSource
+      if (ds?.fileName && !/node_modules/.test(ds.fileName)) {
+        frame = { file: String(ds.fileName), line: ds.lineNumber, column: ds.columnNumber ?? 1 }
+        break
+      }
+      const stack = typeof f._debugStack === 'string' ? f._debugStack : f._debugStack?.stack
+      if (stack) {
+        const hit = String(stack)
+          .split('\n')
+          .slice(1)
+          .map((l) => /(https?:\/\/[^\s()]+?):(\d+):(\d+)\)?\s*$/.exec(l))
+          .find((m) => m && own(m[1]))
+        if (hit) {
+          frame = { url: hit[1], line: Number(hit[2]), column: Number(hit[3]) }
+          component = nameOfType(owner?.type) ?? component
+          break
+        }
+      }
+      f = owner ?? f.return
+    }
+    if (!component && !frame) return null
+    // Without a frame, the component name and the text are what to search the repo for.
+    const text = frame
+      ? ''
+      : (el.textContent || el.getAttribute('aria-label') || '').trim().split('\n')[0].slice(0, 80)
+    return {
+      ...(component ? { component } : {}),
+      ...(frame ? { frame } : {}),
+      ...(text ? { text } : {}),
+    }
+  }
+
   function nameOf(el) {
     const tag = el.tagName.toLowerCase()
     const label = el.getAttribute('aria-label')
@@ -582,6 +635,7 @@
       crumbs: crumbs(el),
       path: pathOf(el),
       href: location.pathname + location.search,
+      react: reactOf(el),
       box: measured(el),
       ...(at ? { at } : {}),
       tag: el.tagName.toLowerCase(),

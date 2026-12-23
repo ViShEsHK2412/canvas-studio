@@ -32,6 +32,7 @@ import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
 import { proxyLive, proxyLiveUpgrade } from './objects/live.ts'
 import { safeRelativePath, serveObject } from './objects/serve.ts'
+import { fileSource, sourceOf } from './objects/source.ts'
 import { ProjectComponents } from './project-components.ts'
 import { ProjectDesign } from './project-design.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
@@ -76,6 +77,10 @@ export interface PickedElement {
   path: string
   /** Its rules, most important last: file:line and selector. */
   rules: { file: string; line: number; selector: string; state?: string }[]
+  /** On a live screen: where the repo made it (planning 17 C4). */
+  source?: string
+  component?: string
+  text?: string
 }
 
 export interface Session {
@@ -862,7 +867,31 @@ export async function startServer({
                 })),
             }
           : null
-      if (session.picked) activity.add('picked', [session.picked.object], [session.picked.name])
+      const picked = session.picked
+      if (picked && dev && project && store.manifest(picked.object).live && b.react) {
+        const r = b.react as Record<string, unknown>
+        if (typeof r.component === 'string') picked.component = str(r.component, 120)
+        if (typeof r.text === 'string' && r.text) picked.text = str(r.text, 80)
+        const f = r.frame as Record<string, unknown> | undefined
+        const num = (v: unknown) => (typeof v === 'number' && v > 0 ? Math.floor(v) : 0)
+        if (f && num(f.line)) {
+          const frame = { line: num(f.line), column: num(f.column) || 1 }
+          // Waits for the source map (a few ms on a local dev server) so get_workspace has it.
+          const at =
+            typeof f.url === 'string'
+              ? await dev
+                  .base()
+                  .then((base) =>
+                    base ? sourceOf({ url: str(f.url, 2000), ...frame }, base, project.root) : null,
+                  )
+                  .catch(() => null)
+              : typeof f.file === 'string'
+                ? fileSource(str(f.file, 1000), frame, project.root)
+                : null
+          if (at) picked.source = at
+        }
+      }
+      if (picked) activity.add('picked', [picked.object], [picked.name])
       session.updatedAt = new Date().toISOString()
       return json(res, 200, { ok: true })
     }

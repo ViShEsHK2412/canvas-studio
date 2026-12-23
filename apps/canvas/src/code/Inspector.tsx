@@ -382,6 +382,7 @@ export function Inspector({
         object: target,
         name: picked.name,
         path: picked.path,
+        ...(picked.react ? { react: picked.react } : {}),
         rules: rs.map((r) => ({
           file: r.file,
           line: r.line,
