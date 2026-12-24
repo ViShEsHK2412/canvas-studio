@@ -288,12 +288,18 @@ export interface DevStatus {
   reused?: boolean
   error?: string
   log?: string[]
+  /** Each worktree with a live screen: its own server (planning 17 C8b). */
+  worktrees?: Record<string, DevStatus>
 }
 
 export const api = {
   devServer: () => call<DevStatus>('GET', '/api/project/dev-server'),
   /** Resolves once it answers or fails (up to 90 s); poll devServer meanwhile for the log. */
-  startDevServer: () => call<DevStatus>('POST', '/api/project/dev-server', { action: 'start' }),
+  startDevServer: (worktree?: string) =>
+    call<DevStatus>('POST', '/api/project/dev-server', {
+      action: 'start',
+      ...(worktree ? { worktree } : {}),
+    }),
   /** Fails outside projects mode (one workspace folder): there is no repo to trust. */
   project: () => call<ProjectInfo>('GET', '/api/project'),
   setTrust: (trusted: boolean) =>

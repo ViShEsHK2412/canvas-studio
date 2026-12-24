@@ -4,6 +4,7 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { createWriteStream, type WriteStream } from 'node:fs'
 import { request } from 'node:http'
+import { createServer } from 'node:net'
 import { type DevServerPlan, detectDevServer } from '@canvas/projects'
 
 export type DevState = 'none' | 'static' | 'stopped' | 'starting' | 'running' | 'failed'
@@ -44,6 +45,31 @@ async function reachable(port: number): Promise<string | null> {
   return null
 }
 
+/** A port nothing listens on right now. */
+function freePort(): Promise<number> {
+  return new Promise((ok, fail) => {
+    const s = createServer()
+    s.once('error', fail)
+    s.listen(0, '127.0.0.1', () => {
+      const { port } = s.address() as { port: number }
+      s.close(() => ok(port))
+    })
+  })
+}
+
+/** JS dev servers whose CLI takes --port (Create React App and plain Node read PORT instead). */
+const PORT_FLAG = new Set([
+  'Next.js',
+  'Astro',
+  'Nuxt',
+  'Angular',
+  'Gatsby',
+  'Remix',
+  'webpack',
+  'Vite',
+  'SvelteKit',
+])
+
 const quote = (a: string) => (/[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a)
 
 export interface DevServerOptions {
@@ -53,6 +79,9 @@ export interface DevServerOptions {
   logFile?: string
   log?: (line: string) => void
   readyMs?: number
+  /** A worktree's server (planning 17 C8b): the usual port may be the main checkout's server, so
+   * nothing already running is taken for this one, and it starts on a free port of its own. */
+  own?: boolean
 }
 
 export class DevServer {
@@ -62,6 +91,8 @@ export class DevServer {
   private lines: string[] = []
   private state: 'idle' | 'starting' | 'running' | 'failed' = 'idle'
   private url: string | null = null
+  /** The free port an own server was started on, until it prints its address. */
+  private given: number | null = null
   private error: string | null = null
   private planAt = 0
   private cachedPlan: DevServerPlan | null = null
@@ -82,6 +113,7 @@ export class DevServer {
 
   private port(): number | null {
     if (this.url) return Number(new URL(this.url).port)
+    if (this.o.own) return this.given
     return this.plan()?.port ?? null
   }
 
@@ -144,7 +176,34 @@ export class DevServer {
         state: 'stopped',
         error: 'Trust this repo first: its dev server is its code.',
       }
-    const [cmd, ...args] = plan.command as [string, ...string[]]
+    const [cmd, ...planned] = plan.command as [string, ...string[]]
+    let args = planned
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      BROWSER: 'none',
+      FORCE_COLOR: '0',
+      NO_COLOR: '1',
+    }
+    this.given = null
+    if (this.o.own) {
+      // Django and Rails name the port in their arguments; JS frameworks take --port after the
+      // script's own arguments; everything else gets PORT and must honour it.
+      const port = await freePort()
+      if (this.ready) return this.ready
+      this.given = port
+      env.PORT = String(port)
+      const was = String(plan.port)
+      if (plan.command[1] === 'run' && PORT_FLAG.has(plan.kind))
+        args = [...planned, '--', '--port', String(port)]
+      else if (plan.port)
+        args = planned.map((a) =>
+          a === was
+            ? String(port)
+            : a.endsWith(`:${was}`)
+              ? `${a.slice(0, -was.length)}${port}`
+              : a,
+        )
+    }
     const win = process.platform === 'win32'
     // Windows runs npm, pnpm and the rest through cmd; an absolute path (a venv python) runs as is.
     const shell = win && !/^[a-z]:[\\/]/i.test(cmd)
@@ -163,7 +222,7 @@ export class DevServer {
       shell,
       detached: !win,
       windowsHide: true,
-      env: { ...process.env, BROWSER: 'none', FORCE_COLOR: '0', NO_COLOR: '1' },
+      env,
     })
     this.child = child
     child.stdout?.setEncoding('utf8').on('data', (d: string) => this.push(d))
@@ -228,6 +287,7 @@ export class DevServer {
     this.state = 'idle'
     this.kill()
     this.url = ours ? null : this.url
+    if (ours) this.given = null
     return this.status()
   }
 }

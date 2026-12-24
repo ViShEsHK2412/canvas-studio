@@ -171,6 +171,8 @@ interface Obj {
   hz: number
   /** A live screen's dev server state over its last picture (planning 17 C2); null while running. */
   liveState: HTMLDivElement | null
+  /** A live screen's server address while it answers, false while it doesn't. */
+  devUp: string | false
   /** "Use this one" note under the frame (planning 17 C7, object-320). */
   handoff: HTMLDivElement | null
 }
@@ -245,7 +247,7 @@ export interface EngineEvents {
   /** X-ray and spacing lint: which are on, and what the lint found in the objects it covers. */
   layers?: (s: LayerStatus) => void
   /** A live screen's Start, Retry or Trust and start (planning 17 C2): trust first when asked. */
-  devStart?: (trust: boolean) => void
+  devStart?: (trust: boolean, worktree?: string) => void
 }
 
 export interface LayerStatus {
@@ -839,6 +841,7 @@ export class CanvasEngine {
       lastCapture: 0,
       errors: 0,
       liveState: null,
+      devUp: false,
       handoff: null,
     }
     snap.addEventListener('load', () => el.classList.add('has-snap'))
@@ -1575,7 +1578,7 @@ export class CanvasEngine {
     this.on.presenting?.()
     const o = this.objects.get(id)
     // Its card on the canvas says why and holds the button: the press is answered, not repeated.
-    if (o?.view.live && this.dev?.state !== 'running')
+    if (o?.view.live && this.devFor(o)?.state !== 'running')
       return this.on.notice('info', 'Start the dev server to open this live screen.')
     this.enter(id)
     if (!o?.frame) return
@@ -1986,22 +1989,37 @@ export class CanvasEngine {
   private dev: DevStatus | null = null
   private devTrusted = true
 
-  /** The repo's dev server changed: live screens load, unload or show their state. */
+  /** A worktree round's live screens load from that worktree's server, when the server runs one. */
+  private worktreeFor(o: Obj) {
+    const wt = this.rounds.get(o.view.round)?.round.worktree
+    return wt && this.dev?.worktrees?.[wt] ? wt : undefined
+  }
+
+  private devFor(o: Obj): DevStatus | null {
+    const wt = this.worktreeFor(o)
+    return wt ? (this.dev?.worktrees?.[wt] ?? null) : this.dev
+  }
+
+  /** The repo's dev servers changed: live screens load, unload or show their state. */
   setDev(s: DevStatus | null, trusted: boolean) {
-    const was = this.dev
     this.dev = s
     this.devTrusted = trusted
-    const up = s?.state === 'running'
-    const moved = up && was?.state === 'running' && was.url !== s.url
-    // Its page is about to go: back to the canvas, where the live screen shows why.
-    const shown = this.full.id ? this.objects.get(this.full.id) : null
-    if ((!up || moved) && shown?.view.live) this.leave()
+    let woke = false
     for (const o of this.objects.values()) {
       if (!o.view.live) continue
-      if ((!up || moved) && o.state !== 'unloaded') this.unmount(o)
+      const now = this.devFor(o)
+      const up = now?.state === 'running'
+      const moved = up && o.devUp !== false && o.devUp !== (now.url ?? '')
+      if (!up || moved) {
+        // Its page is about to go: back to the canvas, where the live screen shows why.
+        if (this.full.id === o.view.id) this.leave()
+        if (o.state !== 'unloaded') this.unmount(o)
+      }
+      if (up && o.devUp === false) woke = true
+      o.devUp = up ? (now.url ?? '') : false
       this.renderLive(o)
     }
-    if (up && was?.state !== 'running') this.lod()
+    if (woke) this.lod()
     for (const o of this.objects.values()) this.renderHandoff(o)
   }
 
@@ -2121,7 +2139,7 @@ export class CanvasEngine {
 
   /** What a live screen shows while its page can't load: the card picked in C2 (object-314). */
   private renderLive(o: Obj) {
-    const s = this.dev
+    const s = this.devFor(o)
     const show = !!o.view.live && !!s && s.state !== 'running'
     o.el.classList.toggle('live-off', show)
     if (!show || !s) {
@@ -2129,9 +2147,17 @@ export class CanvasEngine {
       o.liveState = null
       return
     }
-    const key = JSON.stringify([s.state, s.error, s.command, s.log?.slice(-12), this.devTrusted])
+    const wt = this.worktreeFor(o)
+    const key = JSON.stringify([
+      s.state,
+      s.error,
+      s.command,
+      s.log?.slice(-12),
+      this.devTrusted,
+      wt,
+    ])
     if (o.liveState?.dataset.key === key) return
-    const el = liveStateView(s, this.devTrusted, (trust) => this.on.devStart?.(trust))
+    const el = liveStateView(s, this.devTrusted, (trust) => this.on.devStart?.(trust, wt))
     el.dataset.key = key
     if (o.liveState) o.liveState.replaceWith(el)
     else o.label.before(el)
@@ -2146,7 +2172,7 @@ export class CanvasEngine {
 
   private mount(o: Obj) {
     // A live screen loads only while the dev server answers; until then its state shows instead.
-    if (o.view.live && this.dev?.state !== 'running') return
+    if (o.view.live && this.devFor(o)?.state !== 'running') return
     const f = document.createElement('iframe')
     f.src = pageUrl(o.view)
     f.setAttribute('sandbox', SANDBOX)

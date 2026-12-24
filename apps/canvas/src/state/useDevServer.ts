@@ -1,5 +1,6 @@
-// The repo's dev server for live screens (planning 17 C2): polled while the app is open, faster while
-// it starts so its log streams; Start, Retry and Trust and start come from the live screens' cards.
+// The repo's dev server for live screens (planning 17 C2), and each worktree's (C8b): polled while the
+// app is open, faster while one starts so its log streams; Start, Retry and Trust and start come from
+// the live screens' cards.
 import { useCallback, useEffect, useRef } from 'react'
 import type { CanvasEngine } from '../canvas/engine.ts'
 import { api, type DevStatus } from './api.ts'
@@ -17,8 +18,9 @@ export function useDevServer(
   const trustedRef = useRef(trusted)
   trustedRef.current = trusted
   const wake = useRef<() => void>(() => {})
-  /** A start is in flight: the server says "stopped" until it has spawned, which isn't news. */
-  const pressed = useRef(false)
+  /** A start is in flight ('' for the main checkout, else the worktree): the server says "stopped"
+   * until it has spawned, which isn't news. */
+  const pressed = useRef<string | null>(null)
 
   const show = useCallback(
     (s: DevStatus | null) => {
@@ -35,13 +37,19 @@ export function useDevServer(
       window.clearTimeout(timer)
       try {
         const s = await api.devServer()
-        if (!(pressed.current && s.state === 'stopped')) show(s)
+        const p = pressed.current
+        const one = p === null ? null : p ? s.worktrees?.[p] : s
+        if (one?.state !== 'stopped') show(s)
       } catch {
         // Not a project (one workspace folder): there is no dev server to watch.
         if (!last.current) return
       }
       if (stop) return
-      timer = window.setTimeout(tick, last.current?.state === 'starting' ? STARTING_MS : IDLE_MS)
+      const all = [last.current, ...Object.values(last.current?.worktrees ?? {})]
+      timer = window.setTimeout(
+        tick,
+        all.some((x) => x?.state === 'starting') ? STARTING_MS : IDLE_MS,
+      )
     }
     wake.current = () => void tick()
     void tick()
@@ -57,18 +65,26 @@ export function useDevServer(
   }, [trusted, engine])
 
   return useCallback(
-    async (withTrust: boolean) => {
+    async (withTrust: boolean, worktree?: string) => {
+      /** The status with this server's entry replaced. */
+      const put = (one: DevStatus): DevStatus => {
+        const all = last.current ?? { state: 'none' }
+        return worktree
+          ? { ...all, worktrees: { ...all.worktrees, [worktree]: one } }
+          : { ...one, ...(all.worktrees ? { worktrees: all.worktrees } : {}) }
+      }
       try {
         if (withTrust) await trust()
         // At once, not at the next poll: the press is answered where it was made.
-        pressed.current = true
-        show({ ...(last.current ?? { state: 'starting' }), state: 'starting', log: [] })
+        pressed.current = worktree ?? ''
+        const before = worktree ? last.current?.worktrees?.[worktree] : last.current
+        show(put({ ...(before ?? { state: 'starting' }), state: 'starting', log: [] }))
         wake.current()
-        show(await api.startDevServer())
+        show(put(await api.startDevServer(worktree)))
       } catch (e) {
         notify(`Couldn't start the dev server: ${(e as Error).message.replace(/\.+$/, '')}.`)
       } finally {
-        pressed.current = false
+        pressed.current = null
         wake.current()
       }
     },

@@ -125,7 +125,7 @@ export function App() {
         notice: notify,
         rulers: setRulers,
         layers: (l) => setLayers(l.xray || l.lint ? l : null),
-        devStart: (t) => void devStartRef.current(t),
+        devStart: (t, w) => void devStartRef.current(t, w),
       },
       // Never snapshot a frame covered by app chrome (the snapshot would include it).
       () =>

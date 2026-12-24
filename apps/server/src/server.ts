@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { extname, join, resolve } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Registry, repoFacts } from '@canvas/projects'
 import { POOLS, stubTag } from '@canvas/runtime'
@@ -24,7 +24,7 @@ import {
   type UploadedCaptures,
 } from './comments.ts'
 import { checkInbox, Delivery, SESSION_EVENTS } from './delivery.ts'
-import { DevServer } from './dev-server.ts'
+import { DevServer, type DevStatus } from './dev-server.ts'
 import { callHash, Flow, Templates } from './flow.ts'
 import { type Shooter, Snapshots, ThumbRenderer } from './frames/thumbs.ts'
 import type { AppWindow } from './frames/window.ts'
@@ -226,13 +226,67 @@ export async function startServer({
         log,
       })
     : null
+  // A worktree round's live screens come from that worktree's own dev server (planning 17 C8b),
+  // made when first asked for. A worktree that is gone (merged, removed) falls back to the main one.
+  const worktreeDevs = new Map<string, DevServer>()
+  const devAt = (worktree: string | undefined): DevServer | null => {
+    if (!dev || !project || !worktree) return dev
+    if (!/^\.claude\/worktrees\/[^/\\]+$/.test(worktree)) return dev
+    const root = resolve(project.root, worktree)
+    if (!existsSync(root)) return dev
+    let d = worktreeDevs.get(worktree)
+    if (!d) {
+      d = new DevServer({
+        root,
+        own: true,
+        trusted: () => new Registry().get(project.id)?.trusted === true,
+        logFile: join(store.canvasDir, `dev-server-${basename(worktree)}.log`),
+        log,
+      })
+      worktreeDevs.set(worktree, d)
+    }
+    return d
+  }
+  const worktreeOfObject = (id: string) => {
+    const round = store.manifest(id).round
+    return store.view().rounds.find((r) => r.id === round)?.worktree
+  }
+  const devOf = (id: string) => devAt(worktreeOfObject(id))
+  /** Worktrees with a live screen on the canvas: the app shows each one's server on its cards. */
+  const liveWorktrees = () => {
+    const v = store.view()
+    const rounds = new Set(v.objects.filter((o) => o.live).map((o) => o.round))
+    return [
+      ...new Set(
+        v.rounds.filter((r) => r.worktree && rounds.has(r.id)).map((r) => r.worktree as string),
+      ),
+    ].filter((w) => devAt(w) !== dev)
+  }
+  const devStatuses = async () => {
+    if (!dev) return null
+    const main = await dev.status()
+    const list = liveWorktrees()
+    if (!list.length) return main
+    const each = await Promise.all(list.map((w) => (devAt(w) as DevServer).status()))
+    return { ...main, worktrees: Object.fromEntries(list.map((w, i) => [w, each[i]])) }
+  }
   const devInfo = async () => {
-    if (!dev) return undefined
-    const { log: _lines, ...s } = await dev.status()
-    if (s.state === 'none') return undefined
-    return s.state === 'stopped' || s.state === 'failed'
-      ? { ...s, start: 'Only the user can start it, from the app. Ask them.' }
-      : s
+    const all = await devStatuses()
+    if (!all) return undefined
+    const tell = (x: DevStatus) => {
+      const { log: _lines, ...s } = x
+      return s.state === 'stopped' || s.state === 'failed'
+        ? { ...s, start: 'Only the user can start it, from the app. Ask them.' }
+        : s
+    }
+    const { worktrees, ...main } = all as DevStatus & { worktrees?: Record<string, DevStatus> }
+    if (main.state === 'none') return undefined
+    return {
+      ...tell(main),
+      ...(worktrees
+        ? { worktrees: Object.fromEntries(Object.entries(worktrees).map(([w, x]) => [w, tell(x)])) }
+        : {}),
+    }
   }
   const thumbsDir = join(store.canvasDir, 'thumbs')
   const appOrigin = `http://127.0.0.1:${port}`
@@ -499,7 +553,7 @@ export async function startServer({
     const at = () => new Date().toISOString()
     try {
       if (!h.route) throw new Error('No route to open: the agent did not name one')
-      const state = (await dev?.status())?.state
+      const state = (await devOf(object)?.status())?.state
       if (state !== 'running' && state !== 'static')
         throw new Error(`The dev server is ${state ?? 'not set up'}`)
       const v = store.view()
@@ -883,11 +937,17 @@ export async function startServer({
         })
       }
       if (parts[2] === 'dev-server' && dev) {
-        if (m === 'GET') return json(res, 200, await dev.status())
+        if (m === 'GET') return json(res, 200, await devStatuses())
         if (m === 'POST') {
-          const { action } = await readBody(req)
-          if (action === 'start') return json(res, 200, await dev.start())
-          if (action === 'stop') return json(res, 200, await dev.stop())
+          const { action, worktree } = await readBody(req)
+          // Only a worktree that has a live screen: the folder name never reaches a spawn otherwise.
+          const one =
+            typeof worktree === 'string' && liveWorktrees().includes(worktree)
+              ? devAt(worktree)
+              : dev
+          if (!one) return json(res, 404, { error: 'not_found' })
+          if (action === 'start') return json(res, 200, await one.start())
+          if (action === 'stop') return json(res, 200, await one.stop())
           return json(res, 400, { error: 'invalid', message: 'action: "start" | "stop"' })
         }
       }
@@ -1001,7 +1061,8 @@ export async function startServer({
             }
           : null
       const picked = session.picked
-      if (picked && dev && project && store.manifest(picked.object).live && b.react) {
+      const pickedDev = picked && dev && project ? devOf(picked.object) : null
+      if (picked && pickedDev && project && store.manifest(picked.object).live && b.react) {
         const r = b.react as Record<string, unknown>
         if (typeof r.component === 'string') picked.component = str(r.component, 120)
         if (typeof r.text === 'string' && r.text) picked.text = str(r.text, 80)
@@ -1009,17 +1070,20 @@ export async function startServer({
         const num = (v: unknown) => (typeof v === 'number' && v > 0 ? Math.floor(v) : 0)
         if (f && num(f.line)) {
           const frame = { line: num(f.line), column: num(f.column) || 1 }
+          // A worktree's page maps to that worktree's files.
+          const wt = pickedDev === dev ? undefined : worktreeOfObject(picked.object)
+          const srcRoot = wt ? resolve(project.root, wt) : project.root
           // Waits for the source map (a few ms on a local dev server) so get_workspace has it.
           const at =
             typeof f.url === 'string'
-              ? await dev
+              ? await pickedDev
                   .base()
                   .then((base) =>
-                    base ? sourceOf({ url: str(f.url, 2000), ...frame }, base, project.root) : null,
+                    base ? sourceOf({ url: str(f.url, 2000), ...frame }, base, srcRoot) : null,
                   )
                   .catch(() => null)
               : typeof f.file === 'string'
-                ? fileSource(str(f.file, 1000), frame, project.root)
+                ? fileSource(str(f.file, 1000), frame, srcRoot)
                 : null
           if (at) picked.source = at
         }
@@ -1233,7 +1297,7 @@ export async function startServer({
         store.has(host.id) &&
         store.manifest(host.id).live
       )
-        return void dev
+        return void (devOf(host.id) as DevServer)
           .base()
           .then((base) => {
             if (base) return proxyLive(req, res, base, tag)
@@ -1307,7 +1371,7 @@ export async function startServer({
     const host = classifyHost(req.headers.host, port)
     const url = new URL(req.url ?? '/', 'http://x')
     if (host.kind === 'object' && dev && store.has(host.id) && store.manifest(host.id).live) {
-      void dev.base().then((base) => {
+      void (devOf(host.id) as DevServer).base().then((base) => {
         if (base) proxyLiveUpgrade(req, socket, head, base)
         else socket.destroy()
       })
@@ -1368,6 +1432,7 @@ export async function startServer({
       for (const c of clients) c.terminate()
       await vite?.close()
       await dev?.stop()
+      await Promise.all([...worktreeDevs.values()].map((d) => d.stop()))
       appWindow?.close()
       await new Promise<void>((ok) => server.close(() => ok()))
     },
