@@ -39,12 +39,13 @@ import {
 import { createMcp } from './mcp.ts'
 import { callLogger } from './mcp-log.ts'
 import { proxyLive, proxyLiveUpgrade } from './objects/live.ts'
-import { safeRelativePath, serveObject } from './objects/serve.ts'
+import { type ObjectVite, safeRelativePath, serveObject } from './objects/serve.ts'
 import { fileSource, sourceOf } from './objects/source.ts'
 import { ProjectComponents } from './project-components.ts'
 import { ProjectDesign } from './project-design.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
 import { ourTailwind, ProjectStyle } from './project-style.ts'
+import { ProjectVite } from './project-vite.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
 import { writeFileAtomic } from './store/atomic.ts'
 import { Store } from './store/store.ts'
@@ -195,6 +196,32 @@ export async function startServer({
   }
   // The repo's components (planning 17 B5): only for a project, never the canvas's own objects.
   const components = project ? new ProjectComponents({ root: project.root }) : null
+  // Real components rendered by the repo's own Vite (planning 17 D2), for trusted repos only.
+  const repoVite = project
+    ? new ProjectVite({
+        root: project.root,
+        objectsDir,
+        trusted: () => new Registry().get(project.id)?.trusted === true,
+        log,
+      })
+    : null
+  const objectVite = (id: string): ObjectVite | undefined =>
+    repoVite && store.has(id) && repoVite.wants(id) && repoVite.readiness().ok
+      ? {
+          html: (h) => repoVite.html(id, h),
+          handle: (rel, q, s) => repoVite.handle(id, rel, q, s),
+        }
+      : undefined
+  const renderInfo = () => {
+    const r = repoVite?.readiness()
+    if (!r) return {}
+    if (r.ok)
+      return {
+        render:
+          'real: an object file main.tsx can import these (vite.config aliases work), loaded by <script type="module" src="./main.tsx"> in index.html',
+      }
+    return /no vite\.config/.test(r.reason) ? {} : { render: `copies only: ${r.reason}` }
+  }
   const componentsInfo = (query?: string) => {
     const list = components?.current()
     if (!list) return undefined
@@ -207,6 +234,7 @@ export async function startServer({
     const shown = hits.slice(0, 40)
     return {
       source: list.source,
+      ...renderInfo(),
       count: list.components.length,
       items: shown,
       ...(hits.length > shown.length
@@ -962,7 +990,7 @@ export async function startServer({
         style?.reset()
         json(res, 200, { trusted: p.trusted, asked: true })
         // The repo's code can't be unloaded from this process: the app starts a fresh one.
-        if (!trusted && style?.loadedRepoCode && process.send) {
+        if (!trusted && (style?.loadedRepoCode || repoVite?.loadedRepoCode) && process.send) {
           log('trust: restarting to unload the repo code')
           process.send({ t: 'restart' })
         }
@@ -1308,6 +1336,7 @@ export async function startServer({
               stubTag: tag,
               inspectSource,
               projectCss,
+              vite: objectVite(host.id),
             })
           })
           .catch(() => {
@@ -1318,6 +1347,7 @@ export async function startServer({
         stubTag: tag,
         inspectSource,
         projectCss,
+        vite: objectVite(host.id),
       }).catch(() => {
         if (!res.headersSent) json(res, 500, { error: 'internal' })
       })
@@ -1429,6 +1459,7 @@ export async function startServer({
       delivery.close()
       await mcp.close()
       await thumbs.close()
+      await repoVite?.close()
       for (const c of clients) c.terminate()
       await vite?.close()
       await dev?.stop()

@@ -29,6 +29,7 @@ const STATIC: Record<Exclude<Topic, 'taste'>, string> = {
 - Put styles in styles.css and link it from index.html (<link rel="stylesheet" href="styles.css">): CSS-only changes then apply without reloading.
 - Give every object a short distinct name and a viewport that fits its content (480×360 for a card, 1280×800 for a page).
 - Variants of an existing object: create_objects with from: <id> plus edits, not every file copied.
+- The repo's real components: when get_workspace project.components.render starts with "real:", an object may hold main.tsx that imports them (the repo's vite.config aliases and plugins apply) and index.html loads it with <script type="module" src="./main.tsx">. Otherwise copy their look into plain HTML and CSS.
 - Links between screens, when asked for a flow or screens that work together: one round, one object per screen, and data-go="<the other object's name>" on a button, an <a href="#"> or a form. data-go="back" goes to the screen before. No ids and no script. They work in the full-screen view (F); on the canvas they do nothing.
 - A form with data-go goes on only once it is valid, so use required, type="email" and the like. The page goes first: preventDefault() in its own click or submit handler stops the link.
 - Before variants, read guide taste: what the user kept and deleted before.

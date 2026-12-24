@@ -62,13 +62,23 @@ export interface ObjectServeOptions {
   inspectSource?: () => string
   /** The repo's look (planning 17 B3), served at /__canvas/project.css. */
   projectCss?: (() => Promise<string>) | undefined
+  /** The repo's Vite for an object with .tsx/.ts/.jsx files (planning 17 D2). */
+  vite?: ObjectVite | undefined
 }
+
+export interface ObjectVite {
+  html(html: string): Promise<string>
+  /** True when Vite answered; rel is the object's own file, or null when it has none there. */
+  handle(rel: string | null, req: IncomingMessage, res: ServerResponse): Promise<boolean>
+}
+
+const VITE_MODULE = /\.(?:tsx|jsx|ts|mts)$/i
 
 export async function serveObject(
   id: string,
   req: IncomingMessage,
   res: ServerResponse,
-  { objectsDir, stubTag, inspectSource, projectCss }: ObjectServeOptions,
+  { objectsDir, stubTag, inspectSource, projectCss, vite }: ObjectServeOptions,
 ): Promise<void> {
   const send = (status: number, text: string) => {
     res.writeHead(status, {
@@ -100,7 +110,14 @@ export async function serveObject(
     })
     return void res.end(req.method === 'HEAD' ? undefined : body)
   }
+  const viteAnswered = async (own: string | null) => {
+    if (!vite) return false
+    if (await vite.handle(own, req, res)) return true
+    return res.headersSent
+  }
   const rel = safeRelativePath(url.pathname)
+  // Vite's own paths (/@fs/C:/…) are never object files; Vite checks them against its allow list.
+  if (!rel && (await viteAnswered(null))) return
   if (!rel || PRIVATE.has(rel)) return send(404, 'Not found')
 
   const root = join(objectsDir, id)
@@ -113,11 +130,14 @@ export async function serveObject(
     if (file !== realRoot && !file.startsWith(realRoot + sep)) return send(404, 'Not found')
     if (!statSync(file).isFile()) return send(404, 'Not found')
   } catch {
+    // Vite's client, deps and the repo files the object's modules import.
+    if (await viteAnswered(null)) return
     // Browsers ask every origin for a favicon; an object without one is not an error.
     if (rel === 'favicon.ico') return send(204, '')
     return send(404, 'Not found')
   }
 
+  if (VITE_MODULE.test(rel) && (await viteAnswered(rel))) return
   const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream'
   const headers: Record<string, string> = {
     'content-type': type,
@@ -126,7 +146,8 @@ export async function serveObject(
     'x-content-type-options': 'nosniff',
   }
   if (type.startsWith('text/html')) {
-    const html = injectStub(await readFile(file, 'utf8'), stubTag())
+    const raw = await readFile(file, 'utf8')
+    const html = injectStub(vite ? await vite.html(raw) : raw, stubTag())
     const body = Buffer.from(html)
     res.writeHead(200, { ...headers, 'content-length': String(body.length) })
     res.end(req.method === 'HEAD' ? undefined : body)

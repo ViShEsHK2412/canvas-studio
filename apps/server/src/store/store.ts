@@ -37,7 +37,11 @@ export const ROW_GAP = 400
 export const COL_GAP = 160
 export const LABEL_SPACE = 80
 
-const TEXT_EXT = new Set(['.html', '.htm', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.md'])
+const TEXT_EXT = new Set([
+  ...['.html', '.htm', '.css', '.js', '.mjs', '.json', '.svg', '.txt', '.md'],
+  // Modules the repo's Vite renders (planning 17 D2).
+  ...['.ts', '.tsx', '.jsx', '.mts'],
+])
 
 /**
  * Files that are never part of an object: our own crash leftovers and what editors and the OS drop
