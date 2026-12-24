@@ -10,6 +10,7 @@
 //   canvas status [dir]         the app, this folder's canvas and the agents, in short
 //   canvas doctor [dir]         every check, with what to do about each problem
 //   canvas path add|remove      the installed canvas on the user PATH (installer, uninstaller)
+//   canvas update [on|off]      app updates: off until turned on (--feed <url> for another feed)
 // Loaded per command: a hook runs on every tool call and must not pay for the MCP SDK.
 
 const [command, ...rest] = process.argv.slice(2)
@@ -32,6 +33,9 @@ switch (command) {
   case 'path':
     process.exit((await import('./path.ts')).pathCommand(rest))
     break
+  case 'update':
+    process.exit((await import('./update.ts')).updateCommand(rest))
+    break
   case 'status':
   case 'doctor':
     process.exit(await (await import('./doctor/command.ts')).doctorCommand(command, rest))
@@ -42,7 +46,7 @@ switch (command) {
     break
   default:
     process.stderr.write(
-      'Usage: canvas open [dir] | init [dir] [--from <old canvas>] | trust [dir] [--off] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | mcp | hook <agent> <mode>\n',
+      'Usage: canvas open [dir] | init [dir] [--from <old canvas>] | trust [dir] [--off] | status | doctor | connect [agent...] | disconnect [agent...] | path add|remove | update [on|off] | mcp | hook <agent> <mode>\n',
     )
     process.exit(command ? 1 : 0)
 }

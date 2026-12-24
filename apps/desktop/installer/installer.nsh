@@ -13,9 +13,10 @@
     StrCpy $addPath ${BST_CHECKED}
   !macroend
 
+  ; The page's functions live in this macro: electron-builder reads this file before MUI is loaded,
+  ; and this macro expands after it, so MUI_HEADER_TEXT exists here.
   !macro customPageAfterChangeDir
     Page custom canvasPathPage canvasPathLeave
-  !macroend
 
   Function canvasPathPage
     !insertmacro MUI_HEADER_TEXT "Command line" "Type canvas in any terminal to open a repo's canvas."
@@ -32,6 +33,7 @@
   Function canvasPathLeave
     ${NSD_GetState} $addPathBox $addPath
   FunctionEnd
+  !macroend
 
   !macro customInstall
     ${if} $addPath == ${BST_CHECKED}

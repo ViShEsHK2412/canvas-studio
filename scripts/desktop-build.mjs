@@ -12,7 +12,13 @@ const repo = resolve(import.meta.dirname, '..')
 const out = join(repo, 'apps/desktop/build')
 const stage = join(out, 'stage')
 const onlyDir = process.argv.includes('--dir')
-const version = '0.1.0'
+// One version for the installer and its update feed (planning 17 D3): raise it for each release.
+const version = JSON.parse(readFileSync(join(repo, 'apps/desktop/package.json'), 'utf8')).version
+// Where installed apps look for releases (latest.yml and the installer, as built into dist/).
+// `canvas update --feed <url>` changes it on one machine.
+const feed =
+  process.env.CANVAS_UPDATE_FEED ??
+  'https://github.com/ViShEsHK2412/canvas-studio/releases/latest/download'
 const electronVersion = JSON.parse(
   readFileSync(join(repo, 'node_modules/electron/package.json'), 'utf8'),
 ).version
@@ -66,6 +72,10 @@ await build({
   format: 'esm',
   target: 'node24',
   external: ['electron'],
+  // electron-updater is CommonJS and calls require('electron') and Node built-ins.
+  banner: {
+    js: "import { createRequire as __canvasRequire } from 'node:module'; const require = __canvasRequire(import.meta.url);",
+  },
   logLevel: 'warning',
 })
 // The `canvas` command (planning 17 A9): one bundle canvas.exe runs on the app's runtime.
@@ -116,6 +126,8 @@ await electronBuild({
     electronVersion,
     electronDist: join(repo, 'node_modules/electron/dist'),
     directories: { output: join(out, 'dist') },
+    // Writes resources/app-update.yml; nothing is uploaded (publish: 'never' above).
+    publish: { provider: 'generic', url: feed },
     // The server child is forked from these files; plain files keep that simple.
     asar: false,
     npmRebuild: false,

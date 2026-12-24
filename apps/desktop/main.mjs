@@ -21,6 +21,7 @@ import { Registry } from '@canvas/projects'
 import { app, BrowserWindow, dialog, Menu, session } from 'electron'
 import { runHook } from '../cli/src/hook/run.ts'
 import { HUB_PORT, hubToken, startHub } from './hub.mjs'
+import { startUpdates } from './updates.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const packaged = app.isPackaged
@@ -98,6 +99,8 @@ Menu.setApplicationMenu(null)
 const canvases = new Set()
 let quitting = false
 
+/** @type {{ ready(): boolean, install(): void, stop(): void }} */
+let updates = { ready: () => false, install() {}, stop() {} }
 const lockData = { project: firstProject }
 if (!app.requestSingleInstanceLock(lockData)) {
   app.quit()
@@ -414,6 +417,8 @@ async function quit() {
       return stopServer(c)
     }),
   )
+  updates.stop()
+  if (updates.ready()) return updates.install()
   app.exit(0)
 }
 
@@ -689,6 +694,11 @@ function openWindow(c, url) {
 
 async function start() {
   guard()
+  // Updates (planning 17 D3): installed builds only, and only once the user turned them on.
+  if (packaged) {
+    const { autoUpdater } = await import('electron-updater')
+    updates = startUpdates({ updater: autoUpdater, version: app.getVersion(), log })
+  }
   // Offscreen windows closing must not quit the app; the last canvas closing does.
   app.on('window-all-closed', () => {})
   app.on('before-quit', (e) => {
