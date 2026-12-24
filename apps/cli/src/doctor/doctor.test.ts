@@ -57,6 +57,21 @@ describe('canvas doctor', () => {
     )
   })
 
+  it('with the Claude Code plugin on: no connect entries needed, and both at once is a warning', () => {
+    const settings = join(home, '.claude', 'settings.json')
+    const withHooks = readFileSync(settings, 'utf8')
+    const on = { ...JSON.parse(withHooks), enabledPlugins: { 'canvas@canvas-studio': true } }
+    writeFileSync(settings, JSON.stringify(on))
+    expect(fails(run()).map((c) => c.text)).toEqual([
+      'Claude Code runs each canvas hook twice: the plugin has them, and so does ~/.claude/settings.json.',
+    ])
+    writeFileSync(settings, JSON.stringify({ enabledPlugins: on.enabledPlugins }))
+    rmSync(join(home, '.claude.json'))
+    const checks = run()
+    expect(fails(checks)).toEqual([])
+    expect(checks.map((c) => c.text)).toContain('Claude Code: the plugin canvas@canvas-studio.')
+  })
+
   it('finds a missing Codex entry and says how to fix it', () => {
     const toml = join(home, '.codex', 'config.toml')
     writeFileSync(toml, '')

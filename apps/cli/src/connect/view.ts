@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AGENTS, type Agent, type Cli } from './agents.ts'
 import { apply, plan } from './connect.ts'
+import { PLUGIN, pluginOn } from './plugin.ts'
 
 export interface AgentRow {
   id: Agent['id']
@@ -30,6 +31,8 @@ export function agentRows(home: string, cli: Cli): AgentRow[] {
   return AGENTS.map((agent): AgentRow => {
     const base = { id: agent.id, name: agent.name }
     if (!agent.found(home)) return { ...base, state: 'missing', detail: 'Not found' }
+    if (agent.id === 'claude' && pluginOn(home))
+      return { ...base, state: 'connected', detail: `Plugin ${PLUGIN}` }
     const planned = plan([agent], home, cli)
     const where = planned.map((p) => short(p.change.file, home)).join(', ')
     const blocked = planned.find((p) => p.state === 'refused' && !p.replaceable)

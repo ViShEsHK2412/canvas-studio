@@ -34,7 +34,7 @@ export interface Agent {
 }
 
 type Mode = [mode: string, extra?: Record<string, unknown>]
-type Group = { event: string; matcher?: string; modes: Mode[] }
+export type Group = { event: string; matcher?: string; modes: Mode[] }
 
 const HOOK = /\shook\s+"?(?:claude|codex|copilot|cursor)"?\s+"?[a-z]+"?$/
 /** A hook entry canvas wrote: it runs `<canvas> hook <agent> <mode>`. */
@@ -195,11 +195,13 @@ function tomlServer(file: string, cli: Cli): FileChange {
   }
 }
 
-const CLAUDE_GROUPS: Group[] = [
+/** Claude Code's canvas hooks. `tools` matches the canvas tools: mcp__canvas__ from connect,
+ * mcp__plugin_canvas_canvas__ from the plugin. */
+export const claudeGroups = (tools = '^mcp__canvas__'): Group[] => [
   { event: 'Stop', modes: [['wait', { asyncRewake: true, timeout: 3600 }]] },
   { event: 'Stop', modes: [['stop']] },
   { event: 'UserPromptSubmit', modes: [['check'], ['prompt']] },
-  { event: 'PreToolUse', matcher: '^mcp__canvas__', modes: [['pre', { onFailure: 'block' }]] },
+  { event: 'PreToolUse', matcher: tools, modes: [['pre', { onFailure: 'block' }]] },
   {
     event: 'PreToolUse',
     matcher: '^(Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell)$',
@@ -240,6 +242,14 @@ const CODEX_GROUPS: Group[] = [
   { event: 'SessionEnd', modes: [['end', { timeout: 3 }]] },
 ]
 
+/** One Claude Code hook entry: `<canvas> hook claude <mode>`. */
+export const claudeHook = (cli: Cli) => (mode: string) => ({
+  type: 'command',
+  command: cli.command,
+  args: [...cli.args, 'hook', 'claude', mode],
+  timeout: 10,
+})
+
 const quote = (s: string) => (/[\s"]/.test(s) ? JSON.stringify(s) : s)
 
 export const AGENTS: Agent[] = [
@@ -254,12 +264,7 @@ export const AGENTS: Agent[] = [
         { type: 'stdio', command: cli.command, args: [...cli.args, 'mcp'], env: {} },
         cli,
       ),
-      jsonHooks(join(home, '.claude', 'settings.json'), CLAUDE_GROUPS, (mode) => ({
-        type: 'command',
-        command: cli.command,
-        args: [...cli.args, 'hook', 'claude', mode],
-        timeout: 10,
-      })),
+      jsonHooks(join(home, '.claude', 'settings.json'), claudeGroups(), claudeHook(cli)),
     ],
     notes: ['Sessions already open see the canvas after a restart.'],
   },

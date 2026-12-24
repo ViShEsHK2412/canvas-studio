@@ -1,7 +1,8 @@
 // The `canvas` command (planning 17). Agents are configured with `canvas mcp`; the rest is for people.
 //   canvas mcp                  MCP over stdio, connected to the canvas of the repo the agent works in
 //   canvas hook <agent> <mode>  the agent's hooks (skill flow, comments) for that repo's canvas
-//   canvas connect [agent...]   add canvas to the agents on this machine (--yes, --dry-run, --replace)
+//   canvas connect [agent...]   add canvas to the agents on this machine (--yes, --dry-run, --replace;
+//                               canvas connect claude --plugin installs it as a Claude Code plugin)
 //   canvas disconnect [agent...] take it out again
 //   canvas open [dir]           open a repo's canvas, setting the repo up the first time
 //   canvas init [dir]           set a repo up without opening it (--share, --undo, --yes)

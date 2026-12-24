@@ -717,7 +717,7 @@ export async function startServer({
       return reason ? { reason } : {}
     }
     delivery.used(session, !!agent)
-    const tool = str(b.tool_name).replace(/^mcp__canvas__/, '')
+    const tool = str(b.tool_name).replace(/^mcp__(?:plugin_canvas_)?canvas__/, '')
     const hash = str(b.call_hash)
     await flow.within(turn, async () => {
       const skill =

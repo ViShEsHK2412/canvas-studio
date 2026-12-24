@@ -6,6 +6,7 @@ import { canvasDir, projectRoot, Registry, readCanvasFile } from '@canvas/projec
 import { AGENTS, type Cli, isCanvasHook } from '../connect/agents.ts'
 import { plan } from '../connect/connect.ts'
 import { readJson } from '../connect/edit.ts'
+import { PLUGIN, pluginOn } from '../connect/plugin.ts'
 
 export type Level = 'ok' | 'info' | 'warn' | 'fail'
 export interface Check {
@@ -90,7 +91,23 @@ export function diagnose(facts: Facts, w: Where): Check[] {
 
   // --- agents ----------------------------------------------------------------------------------
   const found = AGENTS.filter((a) => a.found(w.home))
-  for (const p of plan(found, w.home, w.cli)) {
+  // The plugin gives Claude Code the canvas instead of connect's entries.
+  const plugin = found.some((a) => a.id === 'claude') && pluginOn(w.home)
+  if (plugin) {
+    add('Agents', 'ok', `Claude Code: the plugin ${PLUGIN}.`)
+    if (hooksIn(join(w.home, '.claude', 'settings.json')).some(isCanvasHook))
+      add(
+        'Agents',
+        'warn',
+        'Claude Code runs each canvas hook twice: the plugin has them, and so does ~/.claude/settings.json.',
+        'canvas connect claude --plugin',
+      )
+  }
+  for (const p of plan(
+    found.filter((a) => !(plugin && a.id === 'claude')),
+    w.home,
+    w.cli,
+  )) {
     const name = p.agent.name
     const where = short(p.change.file, w.home)
     const connect = `canvas connect ${p.agent.id}`

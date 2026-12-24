@@ -220,7 +220,7 @@ export async function flowHook(mode, input, ctx) {
   const ask = async (hook_event_name, more = {}) => {
     const { session_id, prompt_id, agent_id, transcript_path, tool_name, tool_input } = input
     const { step, status } = tool_input ?? {}
-    const tool = tool_name?.replace(/^mcp__canvas__/, '')
+    const tool = tool_name?.replace(/^mcp__(?:plugin_canvas_)?canvas__/, '')
     const r = await fetch(`${base}/api/flow/hook`, {
       method: 'POST',
       headers: { ...headers, 'content-type': 'application/json' },

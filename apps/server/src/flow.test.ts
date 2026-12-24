@@ -354,6 +354,15 @@ describe('what an agent cannot do around the flow', () => {
     expect((await make()).isError).toBe(true)
   })
 
+  it("the Claude Code plugin's tool names count the same as connect's", async () => {
+    const as = (tool: string) => ({ tool_name: `mcp__plugin_canvas_canvas__${tool}` })
+    ranSkill('emil-typography')
+    expect((await report('s1', 'ran', 'ok', as('report_skill'))).isError).toBe(false)
+    await report('s2', 'skipped', 'no colors', as('report_skill'))
+    expect(await answer('s2', true)).toBe(200)
+    expect((await make(as('create_objects'))).isError).toBe(false)
+  })
+
   it('a subagent gets the steps, does them itself, and is held like its parent', async () => {
     const sub = { agent_id: 'a2' }
     await hook('prompt', { prompt: 'change the colors of the card' })
