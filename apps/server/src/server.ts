@@ -41,6 +41,7 @@ import { callLogger } from './mcp-log.ts'
 import { proxyLive, proxyLiveUpgrade } from './objects/live.ts'
 import { type ObjectVite, safeRelativePath, serveObject } from './objects/serve.ts'
 import { fileSource, sourceOf } from './objects/source.ts'
+import { pageText } from './page-text.ts'
 import { ProjectComponents } from './project-components.ts'
 import { ProjectDesign } from './project-design.ts'
 import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
@@ -684,6 +685,26 @@ export async function startServer({
     }
   }
 
+  // Each object's page text for search, read again only when its content changes.
+  const texts = new Map<string, { hash: string; text: string }>()
+  const searchTexts = () => {
+    const out: Record<string, string> = {}
+    const ids = new Set<string>()
+    for (const o of store.view().objects) {
+      ids.add(o.id)
+      if (o.live) continue
+      let t = texts.get(o.id)
+      if (t?.hash !== o.contentHash) {
+        const html = store.readObject(o.id).files['index.html'] ?? ''
+        t = { hash: o.contentHash, text: pageText(html) }
+        texts.set(o.id, t)
+      }
+      if (t.text) out[o.id] = t.text
+    }
+    for (const id of texts.keys()) if (!ids.has(id)) texts.delete(id)
+    return out
+  }
+
   // --- skill-flow hooks (scripts/flow-hook.mjs) ------------------------------------------------
   const isCodeEdit = (e: unknown): e is { path: string; before: string; after: string } =>
     ['path', 'before', 'after'].every(
@@ -788,6 +809,7 @@ export async function startServer({
     const m = req.method
     if (parts[1] === 'health') return json(res, 200, { ok: true, window: !!appWindow })
     if (parts[1] === 'workspace' && m === 'GET') return json(res, 200, workspaceView())
+    if (parts[1] === 'search-text' && m === 'GET') return json(res, 200, { texts: searchTexts() })
     if (parts[1] === 'window' && parts[2] === 'capture' && m === 'POST') {
       // Whole visible app page as JPEG; the app crops settled live frames out of it.
       if (!appWindow) return json(res, 503, { error: 'no_window' })

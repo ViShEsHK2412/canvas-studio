@@ -9,6 +9,7 @@ import { FilesPanel, type FilesPanelHandle } from './code/FilesPanel.tsx'
 import { Inspector, type InspectorHandle } from './code/Inspector.tsx'
 import { Comments, type CommentsHandle } from './comments/Comments.tsx'
 import { SkillFlow, type SkillFlowHandle } from './flow/SkillFlow.tsx'
+import { Search } from './search/Search.tsx'
 import { api, connectEvents } from './state/api.ts'
 import { useDevServer } from './state/useDevServer.ts'
 import s from './toolbar.module.css'
@@ -416,6 +417,7 @@ export function App() {
             {layers.targets === 0 && <span className="status-hint">· select an object</span>}
           </span>
         )}
+        <Search engine={() => engineRef.current} />
         <SkillFlow
           ref={flowRef}
           host={() => chromeRef.current}

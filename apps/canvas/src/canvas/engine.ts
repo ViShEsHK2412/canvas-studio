@@ -1355,6 +1355,55 @@ export class CanvasEngine {
     if (r) this.setCamera(fitRect(this.fitArea(), r, 64, 1))
   }
 
+  // --- search (Ctrl+K) --------------------------------------------------------------------------
+
+  /** Every object that isn't hidden, with its round. */
+  designs() {
+    return [...this.objects.values()]
+      .filter((o) => !o.view.hidden)
+      .map((o) => ({ view: o.view, round: this.rounds.get(o.view.round)?.round }))
+  }
+
+  /** Centre an object in the stage below `top` (screen px) and dim everything but it and its round's
+   * label; null ends it. Instant: it follows the arrow keys. */
+  spotlight(id: string | null, top = 0) {
+    const o = id ? this.objects.get(id) : undefined
+    this.world.classList.toggle('spotlight', !!o)
+    for (const x of this.objects.values()) x.el.classList.toggle('lifted', x === o)
+    for (const r of this.rounds.values())
+      r.el.classList.toggle('lifted', r.round.id === o?.view.round)
+    if (!o) return
+    this.stopFlight()
+    const s = this.size()
+    const cam = fitRect(
+      { width: s.width, height: Math.max(100, s.height - top - 60) },
+      o.view,
+      64,
+      1,
+    )
+    this.setCamera({ ...cam, y: cam.y + top })
+  }
+
+  /** Put the camera back where it was (search closed with Esc). */
+  jumpTo(c: Camera) {
+    this.stopFlight()
+    this.setCamera(c)
+  }
+
+  /** Search picked an object: show its round if hidden, and select it where the spotlight left it. */
+  reveal(id: string) {
+    const o = this.objects.get(id)
+    if (!o) return
+    const round = this.rounds.get(o.view.round)?.round
+    if (round?.collapsed)
+      void api
+        .patchRound(round.id, { collapsed: false })
+        .catch((e) =>
+          this.on.notice('error', `Couldn't show ${round.name}: ${(e as Error).message}`),
+        )
+    this.select([id], false)
+  }
+
   /** Fit into the stage minus the bottom toolbar (16px gap + 44px bar), so nothing lands under it. */
   private fitArea() {
     const s = this.size()

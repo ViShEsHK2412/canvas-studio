@@ -385,6 +385,8 @@ export const api = {
   putSnapshot: (id: string, data: string, contentHash: string) =>
     call<{ ok: boolean }>('PUT', `/api/objects/${id}/snapshot`, { data, contentHash }),
   comments: () => call<{ comments: Comment[] }>('GET', '/api/comments'),
+  /** Each object's page text, for search (Ctrl+K). */
+  searchText: () => call<{ texts: Record<string, string> }>('GET', '/api/search-text'),
   /** `captures`: the live pictures the app took; null leaves every picture to the server. */
   addComment: (target: CommentTarget, text: string, captures?: CommentCaptures | null) =>
     call<Comment>('POST', '/api/comments', { target, text, ...(captures ?? {}) }),

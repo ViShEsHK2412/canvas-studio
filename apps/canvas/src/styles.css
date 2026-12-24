@@ -1367,3 +1367,13 @@ html.round-scrubbing * {
 .round-strip-tip.big {
   padding: var(--space-8) var(--space-12);
 }
+
+/* Search (Ctrl+K): the match stays lit, the rest of the canvas steps back. A filter, not opacity, so
+   it changes at once with the arrow keys instead of riding .obj's fade. */
+.world.spotlight .obj:not(.lifted),
+.world.spotlight .round:not(.lifted) {
+  filter: brightness(0.3);
+}
+.world.spotlight .obj.lifted .ring {
+  visibility: visible;
+}

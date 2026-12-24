@@ -1,0 +1,124 @@
+/* Search designs (object-331). No motion: it opens from the keyboard many times a day. */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-menu);
+}
+.pal {
+  position: fixed;
+  z-index: var(--z-menu);
+  top: 24px;
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: min(560px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-panel);
+  color: var(--content-primary);
+  font: var(--text-body);
+}
+.field {
+  height: 48px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--content-tertiary);
+}
+.field svg {
+  flex: none;
+}
+.field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--content-primary);
+  font: var(--text-title);
+  font-weight: 500;
+  caret-color: var(--content-primary);
+}
+.field input::placeholder {
+  color: var(--content-tertiary);
+}
+.field input::selection {
+  background: var(--text-selection);
+}
+.count {
+  flex: none;
+  font: var(--text-xs);
+  color: var(--content-tertiary);
+}
+/* Fixed height: the palette never jumps as the number of matches changes. */
+.list {
+  height: 168px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.sec {
+  padding: 8px 16px 4px;
+  font: var(--text-xs);
+  color: var(--content-tertiary);
+}
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 12px;
+  row-gap: 2px;
+  padding: 8px 16px;
+  cursor: default;
+}
+.row[aria-selected="true"] {
+  background: var(--fill-hover);
+}
+.name,
+.why {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.why {
+  grid-column: 1 / -1;
+  font: var(--text-label);
+  color: var(--content-tertiary);
+}
+.row[aria-selected="true"] .why,
+.label {
+  color: var(--content-secondary);
+}
+.age {
+  align-self: center;
+  font: var(--text-xs);
+  color: var(--content-tertiary);
+}
+.tag {
+  align-self: center;
+  padding: 0 6px;
+  font: var(--text-xs);
+  line-height: 18px;
+  color: var(--content-secondary);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.list mark {
+  background: none;
+  color: inherit;
+  text-decoration: underline 1px var(--content-secondary);
+  text-underline-offset: 3px;
+}
+.why mark {
+  color: var(--content-primary);
+}
+.none {
+  margin: 0;
+  padding: 24px 16px;
+  color: var(--content-tertiary);
+}
