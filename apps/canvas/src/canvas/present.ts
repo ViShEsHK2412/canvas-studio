@@ -168,6 +168,11 @@ export class Present {
     for (const p of pages) if (!this.held.has(p.id)) this.take(p)
   }
 
+  /** In the layer already, shown or kept behind. */
+  holds(id: string) {
+    return this.held.has(id)
+  }
+
   /** Brings a held page to the front. */
   show(id: string): boolean {
     const next = this.held.get(id)
@@ -217,6 +222,12 @@ export class Present {
   other(): 'fill' | number {
     if (this.shown() !== 'fill') return 'fill'
     return this.sized ?? this.own()?.width ?? PHONE.width
+  }
+
+  /** The size the shown page is laid out at, in CSS px. */
+  laidOut() {
+    const h = this.id && this.held.get(this.id)
+    return h ? { width: h.frame.offsetWidth, height: h.frame.offsetHeight } : null
   }
 
   /** The shown page's width on screen. */

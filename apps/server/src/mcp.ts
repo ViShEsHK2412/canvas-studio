@@ -130,6 +130,10 @@ export function captureLabel(c: Comment, cap: CommentCapture) {
     : `object ${cap.object ?? '?'} alone, ${how}`
 }
 
+/** Sent only while the user looks at one design in full screen (planning 24b 4d). */
+const FULL_SCREEN_NOTE =
+  '"This" is this object at this width; when the width is narrow, the fix goes in that size\'s media query.'
+
 export const INSTRUCTIONS = `Canvas is the user's infinite code canvas. Every object is a small folder (index.html, optional styles.css, script.js, assets/) that runs live; objects sit in rounds, one labelled row per request.
 
 - Call get_workspace first. "This", "the selected one" and "these" mean its selection; "what I'm looking at" means visible. When it has "picked", "this" is that element: change only its rules, never other objects.
@@ -224,6 +228,7 @@ export interface McpDeps {
   session: () => {
     selection: string[]
     visible: string[]
+    full?: { id: string; width: number; height: number } | null
     picked?: {
       object: string
       name: string
@@ -912,6 +917,9 @@ export function createMcp(deps: McpDeps) {
           selection,
           ...(focus.length ? { selected: focus } : {}),
           visible,
+          ...(s.full && store.has(s.full.id)
+            ? { full_screen: { ...s.full, note: FULL_SCREEN_NOTE } }
+            : {}),
           ...(picked ? { picked } : {}),
           rounds: rounds.map((r) => ({
             id: r.id,

@@ -98,7 +98,25 @@ export interface Session {
   selection: string[]
   visible: string[]
   picked?: PickedElement | null
+  /** The design open in full screen, at the size its page is laid out at (planning 24b 4d). */
+  full?: FullScreen | null
   updatedAt: string
+}
+
+export interface FullScreen {
+  id: string
+  width: number
+  height: number
+}
+
+/** The app's full-screen report, or null when it isn't one. */
+export function fullScreenOf(v: unknown): FullScreen | null {
+  if (!v || typeof v !== 'object') return null
+  const { id, width, height } = v as Record<string, unknown>
+  const px = (n: unknown) =>
+    typeof n === 'number' && Number.isFinite(n) && n > 0 && n < 100_000 ? Math.round(n) : 0
+  if (typeof id !== 'string' || !id || id.length > 64 || !px(width) || !px(height)) return null
+  return { id, width: px(width), height: px(height) }
 }
 
 const require = createRequire(import.meta.url)
@@ -1085,9 +1103,13 @@ export async function startServer({
         ? b.selection.filter((s: unknown) => typeof s === 'string').slice(0, 500)
         : []
       if (session.selection.join() !== was) activity.add('selected', session.selection)
-      session.visible = Array.isArray(b.visible)
-        ? b.visible.filter((s: unknown) => typeof s === 'string').slice(0, 2000)
-        : []
+      session.full = fullScreenOf(b.full)
+      // Full screen covers the canvas: the one design open is all that's in view.
+      session.visible = session.full
+        ? [session.full.id]
+        : Array.isArray(b.visible)
+          ? b.visible.filter((s: unknown) => typeof s === 'string').slice(0, 2000)
+          : []
       session.updatedAt = new Date().toISOString()
       return json(res, 200, { ok: true })
     }

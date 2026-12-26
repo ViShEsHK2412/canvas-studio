@@ -354,8 +354,11 @@ export const api = {
     call('POST', '/api/layout', { moves }),
   camera: (c: Camera) => call('POST', '/api/camera', c),
   guides: (guides: CanvasGuide[]) => call('POST', '/api/guides', { guides }),
-  session: (selection: string[], visible: string[]) =>
-    call('POST', '/api/session', { selection, visible }),
+  session: (
+    selection: string[],
+    visible: string[],
+    full: { id: string; width: number; height: number } | null,
+  ) => call('POST', '/api/session', { selection, visible, full }),
   /** The element picked in an object, or null: Claude reads it from get_workspace. */
   picked: (
     p: {

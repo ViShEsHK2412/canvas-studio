@@ -616,6 +616,38 @@ describe('step 6: what the user is looking at and just did', () => {
     expect((await call('get_workspace')).user_did).toBeUndefined()
     await app('session', { selection: [], visible: [] })
   })
+
+  it('says which design is open in full screen and at what width (planning 24b 4d)', async () => {
+    const made = await call('create_objects', {
+      round: { name: 'Full' },
+      objects: [
+        { name: 'A', files: { 'index.html': '<p>a</p>' } },
+        { name: 'B', files: { 'index.html': '<p>b</p>' } },
+      ],
+    })
+    const [a, b] = made.objects.map((o: { id: string }) => o.id)
+    // On the canvas: no field, so normal calls don't grow.
+    await app('session', { selection: [a], visible: [a, b] })
+    let w = await call('get_workspace')
+    expect(w.full_screen).toBeUndefined()
+    expect(w.visible).toEqual([a, b])
+    // In full screen at a phone width: that design is all that's in view.
+    await app('session', {
+      selection: [b],
+      visible: [a, b],
+      full: { id: b, width: 390.4, height: 844 },
+    })
+    w = await call('get_workspace')
+    expect(w.full_screen).toMatchObject({ id: b, width: 390, height: 844 })
+    expect(w.full_screen.note).toMatch(/media query/)
+    expect(w.visible).toEqual([b])
+    // Garbage is ignored, not trusted.
+    await app('session', { selection: [], visible: [a], full: { id: b, width: -1, height: 10 } })
+    w = await call('get_workspace')
+    expect(w.full_screen).toBeUndefined()
+    expect(w.visible).toEqual([a])
+    await app('session', { selection: [], visible: [] })
+  })
 })
 
 describe("step 8: guidance on demand and the user's taste", () => {

@@ -463,6 +463,7 @@ export class CanvasEngine {
         this.full.choose(choice, done)
         this.bar.size(this.full.shown())
         this.bar.show(1200)
+        if (done) this.pushSession()
       },
       pageWidth: () => this.full.width(),
       page: () => this.fullPage(),
@@ -567,12 +568,22 @@ export class CanvasEngine {
         el.classList.add('enter')
         el.addEventListener('animationend', () => el.classList.remove('enter'), { once: true })
       }
+      // In full screen, designs of another round have no tab: the notice opens the first.
+      const first = e.ids[0]
+      const elsewhere =
+        first && this.full.id && this.objects.get(this.full.id)?.view.round !== e.round
       if (performance.now() > this.quietCreatesUntil)
         this.on.notice(
           'info',
           `${e.ids.length === 1 ? 'New object' : `${e.ids.length} new objects`} in ${short(
             this.rounds.get(e.round)?.round.name ?? 'a new round',
           )}`,
+          elsewhere
+            ? {
+                label: 'Open',
+                run: () => (this.full.id ? void this.showInFull(first) : this.present(first)),
+              }
+            : undefined,
         )
     }
   }
@@ -1637,6 +1648,7 @@ export class CanvasEngine {
     this.lod()
     this.bar.show(2000, true)
     this.on.full?.(id)
+    this.pushSession()
   }
 
   /** The design in the full-screen view, or null. */
@@ -1762,7 +1774,8 @@ export class CanvasEngine {
       if (o.state === 'unloaded') this.mount(o)
       if (o.frame) keep.push({ id: o.view.id, frame: o.frame, view: o.view })
       // Told now, not when it is shown: a key pressed right after a flip would get there first.
-      this.post(o, { type: 'presenting', on: true })
+      // Once: a reload is told again when it is ready.
+      if (!this.full.holds(o.view.id)) this.post(o, { type: 'presenting', on: true })
     }
     this.full.hold(keep)
   }
@@ -1787,6 +1800,7 @@ export class CanvasEngine {
       this.links.hide()
       this.full.choose(this.full.other())
       this.bar.size(this.full.shown())
+      this.pushSession()
       return this.bar.show(1200, true)
     }
     const ids = this.flipIds()
@@ -1845,6 +1859,7 @@ export class CanvasEngine {
     if (inBar) this.bar.focus()
     this.lod()
     this.on.full?.(to)
+    this.pushSession()
     return true
   }
 
@@ -1917,6 +1932,7 @@ export class CanvasEngine {
     this.stage.focus()
     this.on.entered(null)
     this.on.full?.(null)
+    this.pushSession()
   }
 
   private unenter() {
@@ -3331,10 +3347,12 @@ export class CanvasEngine {
 
   private pushSession() {
     clearTimeout(this.sessionTimer)
-    this.sessionTimer = window.setTimeout(
-      () => void api.session([...this.selection], this.lastVisible).catch(() => {}),
-      300,
-    )
+    this.sessionTimer = window.setTimeout(() => {
+      const id = this.full.id
+      const size = id ? this.full.laidOut() : null
+      const full = id && size?.width ? { id, ...size } : null
+      void api.session([...this.selection], this.lastVisible, full).catch(() => {})
+    }, 300)
   }
 
   // --- input ---------------------------------------------------------------------------------------
@@ -3402,7 +3420,10 @@ export class CanvasEngine {
       e.preventDefault()
       this.goBack()
     })
-    listen(window, 'resize', () => this.links.hide())
+    listen(window, 'resize', () => {
+      this.links.hide()
+      if (this.full.id) this.pushSession()
+    })
     // Full screen with the keyboard outside the page: nothing behind it hears a key.
     listen(
       window,
