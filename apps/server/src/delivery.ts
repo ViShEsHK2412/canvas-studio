@@ -1,10 +1,11 @@
 // Comment delivery (planning 23): Send reaches the open Claude Code session, however long it has been
 // idle. Each session has an inbox (a named pipe, or a Unix socket) that starts a turn with whatever is
-// written to it; its hooks tell this server where it is. The Stop hook's long-poll is the fallback.
-// One batch goes one way: it is claimed before it is handed over, and handed back when that fails.
+// written to it. Its hooks tell this server the inbox's path; the canvas bridge inside that session
+// (apps/cli/src/inbox.ts) asks for batches and posts them with the token only it holds (research 29).
+// The Stop hook's long-poll is the fallback. One batch goes one way: it is claimed before it is handed
+// over, and handed back when no receipt comes.
 import { lstatSync } from 'node:fs'
-import { connect } from 'node:net'
-import { isAbsolute } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import type { Comments } from './comments.ts'
 
 /** What a hook says happened in its session. */
@@ -13,8 +14,11 @@ export type SessionEvent = (typeof SESSION_EVENTS)[number]
 
 interface Session {
   id: string
-  /** A credential for that session: memory only, never logged, never sent anywhere else. */
-  inbox: { path: string; token: string } | null
+  /** Its inbox's path. The token stays with the session's own bridge. */
+  inbox: string | null
+  /** Its working folder's name, what the user knows it by. */
+  name: string
+  startedAt: number
   busy: boolean
   /** When it last told us anything. */
   seenAt: number
@@ -22,64 +26,42 @@ interface Session {
   usedAt: number
 }
 
+/** A bridge's open request for its session's batches. `give`: true when the text went to it. */
+type Poster = { give: (text: string) => boolean; leave: (replaced: boolean) => void }
+
 /** The Stop hook's open request. `wake`: true when it took something. `leave`: a newer one took over. */
 type Waiter = { session: string; wake: () => boolean; leave: (replaced: boolean) => void }
 
 const TIMES = {
-  /** An inbox answers at once or not at all. */
-  write: 1500,
   /** No sign of the batch by then: the inbox took it and did nothing with it. */
   receipt: 15_000,
   /** A turn this long without a word from its hooks is taken as over; early only means mid-turn. */
   quiet: 10 * 60_000,
 }
 
-/** Only ever write to something that is a Claude Code inbox. */
-export function checkInbox(path: unknown, token: unknown) {
+/** Only a Claude Code inbox names a session. */
+export function checkInbox(path: unknown) {
   if (typeof path !== 'string' || path.length > 300) return null
-  if (typeof token !== 'string' || !/^[\x21-\x7e]{1,500}$/.test(token)) return null
   if (process.platform === 'win32')
-    return /^\\\\[.?]\\pipe\\(?:LOCAL\\)?cc-msg-[\w-]{8,80}$/i.test(path) ? { path, token } : null
+    return /^\\\\[.?]\\pipe\\(?:LOCAL\\)?cc-msg-[\w-]{8,80}$/i.test(path) ? path : null
   try {
     const st = isAbsolute(path) ? lstatSync(path) : null
-    return st?.isSocket() && st.uid === process.getuid?.() ? { path, token } : null
+    return st?.isSocket() && st.uid === process.getuid?.() ? path : null
   } catch {
     return null
   }
 }
 
-/**
- * Posts one message. The auth line is documented; the message line is not (research 26), so
- * delivery.test.ts pins it and a batch with no receipt falls back to the hook.
- */
-export function post(inbox: { path: string; token: string }, content: string, ms = TIMES.write) {
-  const lines = [
-    { type: 'auth', token: inbox.token },
-    { type: 'user', message: { role: 'user', content } },
-  ]
-  return new Promise<boolean>((done) => {
-    const socket = connect(inbox.path)
-    const end = (ok: boolean) => {
-      clearTimeout(timer)
-      done(ok)
-      if (!ok) socket.destroy()
-    }
-    const timer = setTimeout(() => end(false), ms)
-    socket.on('error', () => end(false))
-    socket.on('close', () => end(false))
-    socket.on('connect', () =>
-      socket.end(`${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, () => end(true)),
-    )
-    socket.resume()
-  })
-}
-
 export class Delivery {
   private readonly sessions = new Map<string, Session>()
   private readonly waiters = new Set<Waiter>()
+  /** Bridges waiting, by their session's inbox path. */
+  private readonly posters = new Map<string, Poster>()
   /** Batches held until that session's turn ends. */
   private readonly held = new Map<string, { session: string; timer: NodeJS.Timeout }>()
   private readonly receipts = new Map<string, NodeJS.Timeout>()
+  /** Batches the user sent to one session: only that session gets them. */
+  private readonly pins = new Map<string, string>()
   private readonly comments: Comments
   private readonly text: (batches: string[]) => string
   private readonly times: typeof TIMES
@@ -102,12 +84,28 @@ export class Delivery {
   }
 
   /** A hook spoke for its session. */
-  session(id: string, event: SessionEvent, inbox: Session['inbox'], batches: string[] = []) {
+  session(
+    id: string,
+    event: SessionEvent,
+    inbox: Session['inbox'],
+    batches: string[] = [],
+    cwd?: unknown,
+  ) {
     if (event === 'end') return this.gone(id)
-    const s = this.sessions.get(id) ?? { id, inbox: null, busy: false, seenAt: 0, usedAt: 0 }
+    const now = Date.now()
+    const s = this.sessions.get(id) ?? {
+      id,
+      inbox: null,
+      name: '',
+      startedAt: now,
+      busy: false,
+      seenAt: 0,
+      usedAt: 0,
+    }
     this.sessions.set(id, s)
-    s.seenAt = Date.now()
+    s.seenAt = now
     if (inbox) s.inbox = inbox
+    if (typeof cwd === 'string' && cwd.length < 1000) s.name = basename(cwd).slice(0, 120)
     if (event === 'prompt') {
       s.busy = true
       for (const b of batches) this.received(b)
@@ -126,11 +124,32 @@ export class Delivery {
     if (!subagent) s.busy = true
   }
 
+  /** The sessions Send can reach, the last one to use the canvas first. */
+  list() {
+    return this.targets(new Set()).map((s) => ({
+      id: s.id,
+      name: s.name,
+      busy: !this.free(s.id),
+      startedAt: s.startedAt,
+    }))
+  }
+
+  /** The user picked who gets this batch. Called as Send returns, before delivery starts. */
+  pin(batch: string, session: string) {
+    this.pins.set(batch, session)
+  }
+
+  /** The user copied this batch to paste it in themselves: nothing hands it over on its own. */
+  copied(batch: string) {
+    this.claim(batch, 'delivered')
+    return this.text([batch])
+  }
+
   /** The waiting batches this session may have now, as the text that wakes it, or null. */
   take(session: string, state: 'delivered' | 'seen'): string | null {
     const b = this.comments
       .undelivered()
-      .filter((x) => (this.held.get(x)?.session ?? session) === session)
+      .filter((x) => (this.held.get(x)?.session ?? this.pins.get(x) ?? session) === session)
     if (!b.length) return null
     const text = this.text(b)
     for (const x of b) this.claim(x, state)
@@ -145,6 +164,21 @@ export class Delivery {
     return () => this.waiters.delete(w)
   }
 
+  /** A bridge waits here for its session's batches. A newer one for the same inbox takes over. */
+  inbox(path: string, give: Poster['give'], leave: Poster['leave']): () => void {
+    const p = { give, leave }
+    this.posters.get(path)?.leave(true)
+    this.posters.set(path, p)
+    // Batches nobody could take while it was away, once the caller holds its leave function.
+    setImmediate(() => {
+      for (const b of this.comments.undelivered())
+        if (this.comments.delivery(b) === 'missed') void this.deliver(b)
+    })
+    return () => {
+      if (this.posters.get(path) === p) this.posters.delete(path)
+    }
+  }
+
   /** Mid-turn its waiter from the turn before is still there; it stays quiet until the turn ends. */
   free(session: string) {
     const s = this.sessions.get(session)
@@ -155,6 +189,8 @@ export class Delivery {
   close() {
     this.closed = true
     for (const w of [...this.waiters]) w.leave(false)
+    for (const p of [...this.posters.values()]) p.leave(false)
+    this.posters.clear()
     for (const h of this.held.values()) clearTimeout(h.timer)
     for (const t of this.receipts.values()) clearTimeout(t)
     this.held.clear()
@@ -183,6 +219,7 @@ export class Delivery {
     const h = this.held.get(batch)
     if (h) clearTimeout(h.timer)
     this.held.delete(batch)
+    if (state === 'seen') this.pins.delete(batch)
     this.comments.setDelivery(batch, state)
   }
 
@@ -196,26 +233,25 @@ export class Delivery {
   /** `hookOnly`: that session's inbox took the batch and nothing came of it, so only its hook is left. */
   private async deliver(batch: string, hookOnly?: string) {
     const tried = new Set<string>()
+    const only = hookOnly ?? this.pins.get(batch)
     for (;;) {
       if (!this.waiting(batch)) return
-      const [s] = this.targets(tried, hookOnly)
+      const [s] = this.targets(tried, only)
       if (!s) break
       tried.add(s.id)
       if (!this.free(s.id)) return this.hold(batch, s)
-      const { inbox } = s
-      if (inbox && !hookOnly) {
+      const poster = s.inbox && !hookOnly ? this.posters.get(s.inbox) : undefined
+      if (poster) {
         this.claim(batch, 'delivered')
-        if (await post(inbox, this.text([batch]), this.times.write)) return this.expect(batch, s.id)
+        if (poster.give(this.text([batch]))) return this.expect(batch, s.id)
         this.comments.setDelivery(batch, 'sent')
-        // Closed, unless it told us a new address meanwhile.
-        if (s.inbox === inbox) s.inbox = null
       }
       if (this.wake(s.id)) return
-      // No inbox and no hook waiting: nothing of that session is left to reach.
+      // No bridge and no hook waiting: nothing of that session is left to reach for now.
       if (!s.inbox) this.sessions.delete(s.id)
     }
-    // A hook from before sessions were named.
-    if (!this.wake('')) this.comments.setDelivery(batch, 'missed')
+    // A hook from before sessions were named; never for a batch the user sent to one session.
+    if (this.pins.has(batch) || !this.wake('')) this.comments.setDelivery(batch, 'missed')
   }
 
   private wake(session: string) {

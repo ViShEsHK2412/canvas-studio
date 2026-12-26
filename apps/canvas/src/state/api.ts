@@ -91,6 +91,15 @@ export type CommentTarget =
     }
   | { kind: 'object'; object: string; width?: number; route?: string }
   | { kind: 'objects'; objects: string[] }
+/** An open Claude Code session that Send can reach. */
+export interface ClaudeSession {
+  id: string
+  /** Its folder's name; empty from an older hook. */
+  name: string
+  busy: boolean
+  startedAt: number
+}
+
 export interface Comment {
   id: string
   n: number
@@ -415,7 +424,12 @@ export const api = {
     ),
   shotUrl: (id: string, file: string) =>
     `/api/comments/${id}/capture?file=${encodeURIComponent(file)}`,
-  sendComments: () => call<{ batch: string; count: number }>('POST', '/api/comments/send'),
+  /** to: one session's id; copy: the batch's text comes back to paste, and nothing hands it over. */
+  sendComments: (opts: { to?: string; copy?: boolean } = {}) =>
+    call<{ batch: string; count: number; text?: string }>('POST', '/api/comments/send', opts),
+  claudeSessions: () => call<{ sessions: ClaudeSession[] }>('GET', '/api/comments/sessions'),
+  /** A terminal in the project folder running `claude`. */
+  openClaude: () => call<{ ok: true }>('POST', '/api/project/claude'),
   handOff: (object: string) => call<Comment>('POST', '/api/handoffs', { object }),
   handoffPrompt: (id: string) => call<{ text: string }>('GET', `/api/handoffs/${id}/prompt`),
   handoffFixes: (id: string) => call<Comment>('POST', `/api/handoffs/${id}/fixes`),

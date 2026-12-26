@@ -54,9 +54,6 @@ const input = await readStdin().then((s) => {
 const session = String(input.session_id ?? '')
 const who = session ? `session=${encodeURIComponent(session)}` : ''
 
-/** The inbox's token is a credential for this session: it only goes to this machine. */
-const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(base)
-
 /** Tells the server about this session. Never in the way: an older canvas just refuses it. */
 const tell = async (event, batches) => {
   if (!session) return
@@ -67,10 +64,9 @@ const tell = async (event, batches) => {
       session_id: session,
       event,
       batches,
-      ...(LOCAL && {
-        inbox: process.env.CLAUDE_CODE_MESSAGING_SOCKET,
-        token: process.env.CLAUDE_CODE_MESSAGING_TOKEN,
-      }),
+      // Only the path: the token stays with the session's own canvas bridge (research 29).
+      inbox: process.env.CLAUDE_CODE_MESSAGING_SOCKET,
+      cwd: input.cwd,
     }),
     signal: AbortSignal.timeout(3000),
   }).catch(() => {})

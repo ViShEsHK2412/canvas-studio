@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -875,10 +876,19 @@ export async function startServer({
         captureComment(c, up)
         return json(res, 200, comments.get(c.id))
       }
+      if (parts[2] === 'sessions' && m === 'GET')
+        return json(res, 200, { sessions: delivery.list() })
       if (parts[2] === 'send' && m === 'POST') {
+        // to: the session the user picked; copy: the user pastes it in, so nothing hands it over.
+        const { to, copy } = (await readBody(req)) ?? {}
+        if (to !== undefined && !delivery.list().some((x) => x.id === to))
+          return json(res, 409, { error: 'gone', message: 'That Claude Code session has closed' })
         await awaitCaptures(SEND_WAIT_MS)
         const sent = comments.send()
-        if (sent.count) activity.add('commented', [], [String(sent.count)])
+        if (!sent.count) return json(res, 200, sent)
+        activity.add('commented', [], [String(sent.count)])
+        if (copy === true) return json(res, 200, { ...sent, text: delivery.copied(sent.batch) })
+        if (typeof to === 'string') delivery.pin(sent.batch, to)
         return json(res, 200, sent)
       }
       const id = parts[2]
@@ -911,8 +921,9 @@ export async function startServer({
       }
     }
     if (parts[1] === 'hook') {
-      // comments-hook.mjs (a Node process: no Origin header). session = it is here, with its inbox;
-      // wait = Stop hook long-poll; check = the user typed something.
+      // comments-hook.mjs (a Node process: no Origin header). session = it is here, with its inbox's
+      // path; wait = Stop hook long-poll; check = the user typed something; inbox = the canvas bridge
+      // inside that session waits for its batches (apps/cli/src/inbox.ts).
       if (parts[2] === 'session' && m === 'POST') {
         const b = await readBody(req)
         if (typeof b?.session_id !== 'string' || !/^[\w-]{1,100}$/.test(b.session_id))
@@ -920,8 +931,39 @@ export async function startServer({
         if (!SESSION_EVENTS.includes(b.event))
           return json(res, 400, { error: 'invalid', message: 'Expected event' })
         const batches = Array.isArray(b.batches) ? b.batches.slice(0, 50).map(String) : []
-        delivery.session(b.session_id, b.event, checkInbox(b.inbox, b.token), batches)
+        delivery.session(b.session_id, b.event, checkInbox(b.inbox), batches, b.cwd)
         return json(res, 200, { ok: true })
+      }
+      if (parts[2] === 'inbox' && m === 'GET') {
+        const path = checkInbox(url.searchParams.get('path'))
+        if (!path) return json(res, 400, { error: 'invalid', message: 'Expected an inbox path' })
+        if (delivery.closed) return json(res, 503, { error: 'closing' })
+        const ms = Math.min(
+          280_000,
+          Math.max(1000, Number(url.searchParams.get('timeout')) || 240_000),
+        )
+        await new Promise<void>((done) => {
+          const finish = (body: object) => {
+            leave()
+            clearTimeout(timer)
+            res.off('close', gone)
+            if (!res.writableEnded) json(res, 200, body)
+            done()
+          }
+          const gone = () => finish({})
+          const leave = delivery.inbox(
+            path,
+            (text) => {
+              if (res.writableEnded || res.destroyed) return false
+              finish({ text })
+              return true
+            },
+            (replaced) => finish(replaced ? { replaced } : {}),
+          )
+          const timer = setTimeout(() => finish({}), ms)
+          res.on('close', gone)
+        })
+        return
       }
       const who = url.searchParams.get('session') ?? ''
       if (parts[2] === 'check' && m === 'GET') {
@@ -1021,6 +1063,41 @@ export async function startServer({
           if (action === 'stop') return json(res, 200, await one.stop())
           return json(res, 400, { error: 'invalid', message: 'action: "start" | "stop"' })
         }
+      }
+      // Comments with no Claude Code open (planning 23): a terminal in the repo running `claude`.
+      if (parts[2] === 'claude' && m === 'POST') {
+        const root = project.root
+        const sh = `'${root.replace(/'/g, `'\\''`)}'`
+        const [cmd, args, opts]: [string, string[], object] =
+          process.platform === 'win32'
+            ? [
+                'cmd.exe',
+                ['/d', '/c', `start "Claude Code" /D "${root}" cmd /k claude`],
+                { windowsVerbatimArguments: true },
+              ]
+            : process.platform === 'darwin'
+              ? [
+                  'osascript',
+                  [
+                    '-e',
+                    `tell application "Terminal" to do script "cd ${sh.replace(/[\\"]/g, '\\$&')} && claude"`,
+                    '-e',
+                    'tell application "Terminal" to activate',
+                  ],
+                  {},
+                ]
+              : ['x-terminal-emulator', ['-e', 'claude'], { cwd: root }]
+        const ok = await new Promise<boolean>((done) => {
+          const child = spawn(cmd, args, { ...opts, detached: true, stdio: 'ignore' })
+          child.once('error', () => done(false))
+          child.once('spawn', () => {
+            child.unref()
+            done(true)
+          })
+        })
+        return ok
+          ? json(res, 200, { ok: true })
+          : json(res, 501, { error: 'no_terminal', message: 'No terminal app was found' })
       }
       if (parts[2] === 'trust' && m === 'POST') {
         const { trusted } = await readBody(req)

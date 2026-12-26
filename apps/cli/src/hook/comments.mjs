@@ -41,8 +41,6 @@ export async function commentsHook(mode, input, ctx) {
   const WINDOW_MS = Number(env.CANVAS_HOOK_WINDOW_MS) || 240_000
   const session = String(input.session_id ?? '')
   const who = session ? `session=${encodeURIComponent(session)}` : ''
-  /** The inbox's token is a credential for this session: it only goes to this machine. */
-  const LOCAL = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/.test(base)
 
   /** The server's JSON body; { status } for an HTTP error; throws when the request itself fails. */
   const get = async (path, ms) => {
@@ -59,10 +57,10 @@ export async function commentsHook(mode, input, ctx) {
         session_id: session,
         event,
         batches,
-        ...(LOCAL && {
-          inbox: env.CLAUDE_CODE_MESSAGING_SOCKET,
-          token: env.CLAUDE_CODE_MESSAGING_TOKEN,
-        }),
+        // Only the path: the token stays with the session's own canvas bridge (research 29).
+        inbox: env.CLAUDE_CODE_MESSAGING_SOCKET,
+        // Its folder: the name the canvas shows when more than one session is open.
+        cwd: input.cwd,
       }),
       signal: AbortSignal.timeout(3000),
     }).catch(() => {})

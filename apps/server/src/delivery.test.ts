@@ -1,5 +1,6 @@
 // Comment delivery (planning 23): Send goes into the session's inbox, once, and falls back to the Stop
-// hook. A real pipe stands in for Claude Code's; the message format it pins is not documented.
+// hook. A real pipe stands in for Claude Code's and the CLI's inbox code for the bridge inside the
+// session; the message format it pins is not documented (research 29).
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -7,6 +8,7 @@ import { createServer, type Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { postToInbox, watchInbox } from '../../cli/src/inbox.ts'
 import { Comments } from './comments.ts'
 import { checkInbox, Delivery } from './delivery.ts'
 import { startServer } from './server.ts'
@@ -45,7 +47,7 @@ async function inbox(onMessage?: (content: string) => void) {
   open.push(srv)
   await new Promise<void>((ok) => srv.listen(path, ok))
   const messages = () => lines.filter((l) => l.includes('"user"')).map((l) => JSON.parse(l))
-  return { at: { path, token: 'secret-token' }, path, lines, messages }
+  return { path, token: 'secret-token', lines, messages }
 }
 
 const setup = (times = {}) => {
@@ -75,17 +77,27 @@ const setup = (times = {}) => {
     )
     return { got, replaced: () => replaced }
   }
-  return { comments, delivery, send, waiter }
+  /** The canvas bridge inside that session, always listening. */
+  const bridge = (box: { path: string; token: string }) =>
+    delivery.inbox(
+      box.path,
+      (text) => {
+        void postToInbox(box.path, box.token, text)
+        return true
+      },
+      () => {},
+    )
+  return { comments, delivery, send, waiter, bridge }
 }
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 5000, interval: 10 })
 
 describe('delivery', () => {
   it("writes Claude Code's auth line, then one user message", async () => {
-    const { comments, delivery, send } = setup()
+    const { comments, delivery, send, bridge } = setup()
     const box = await inbox()
-    delivery.session('a', 'here', box.at)
+    delivery.session('a', 'here', box.path)
+    bridge(box)
     const { batch } = send()
-    expect(comments.delivery(batch)).toBe('sent')
     await until(() => expect(box.lines).toHaveLength(2))
     expect(box.lines).toEqual([
       '{"type":"auth","token":"secret-token"}',
@@ -99,9 +111,10 @@ describe('delivery', () => {
   })
 
   it('goes one way when the inbox, a waiting hook and a typed prompt could all take it', async () => {
-    const { delivery, send, waiter } = setup()
+    const { delivery, send, waiter, bridge } = setup()
     const box = await inbox()
-    delivery.session('a', 'here', box.at)
+    delivery.session('a', 'here', box.path)
+    bridge(box)
     const w = waiter('a')
     send()
     await until(() => expect(box.messages()).toHaveLength(1))
@@ -110,11 +123,10 @@ describe('delivery', () => {
     delivery.close()
   })
 
-  it('falls back to the hook when the inbox is closed, then says nobody took it', async () => {
+  it('falls back to the hook when no bridge listens, then says nobody took it', async () => {
     const { comments, delivery, send, waiter } = setup()
     const box = await inbox()
-    await new Promise((ok) => (open.pop() as Server).close(ok))
-    delivery.session('a', 'here', box.at)
+    delivery.session('a', 'here', box.path)
     const w = waiter('a')
     const first = send()
     await until(() => expect(w.got).toEqual([`batch ${first.batch}`]))
@@ -126,11 +138,13 @@ describe('delivery', () => {
   })
 
   it('a batch the inbox swallowed goes to the hook of the same session, not to another one', async () => {
-    const { comments, delivery, send, waiter } = setup({ receipt: 50 })
+    const { comments, delivery, send, waiter, bridge } = setup({ receipt: 50 })
     const a = await inbox()
     const b = await inbox()
-    delivery.session('b', 'here', b.at)
-    delivery.session('a', 'here', a.at)
+    delivery.session('b', 'here', b.path)
+    delivery.session('a', 'here', a.path)
+    bridge(a)
+    bridge(b)
     delivery.used('a', true)
     const w = waiter('a')
     const first = send()
@@ -142,9 +156,10 @@ describe('delivery', () => {
   })
 
   it('waits for a busy session to finish its turn', async () => {
-    const { comments, delivery, send, waiter } = setup()
+    const { comments, delivery, send, waiter, bridge } = setup()
     const box = await inbox()
-    delivery.session('a', 'prompt', box.at)
+    delivery.session('a', 'prompt', box.path)
+    bridge(box)
     const w = waiter('a')
     const { batch } = send()
     await until(() => expect(comments.delivery(batch)).toBe('queued'))
@@ -161,7 +176,8 @@ describe('delivery', () => {
   it('a held batch moves on when its session ends, or has been quiet too long', async () => {
     const ended = setup()
     const b = await inbox()
-    ended.delivery.session('b', 'here', b.at)
+    ended.delivery.session('b', 'here', b.path)
+    ended.bridge(b)
     ended.delivery.session('a', 'prompt', null)
     ended.delivery.used('a', false)
     const { batch } = ended.send()
@@ -172,7 +188,8 @@ describe('delivery', () => {
 
     const quiet = setup({ quiet: 0 })
     const a = await inbox()
-    quiet.delivery.session('a', 'prompt', a.at)
+    quiet.delivery.session('a', 'prompt', a.path)
+    quiet.bridge(a)
     await new Promise((ok) => setTimeout(ok, 5))
     quiet.send()
     await until(() => expect(a.messages()).toHaveLength(1))
@@ -180,15 +197,75 @@ describe('delivery', () => {
   })
 
   it('prefers the session that uses the canvas over the latest one', async () => {
-    const { delivery, send } = setup()
+    const { delivery, send, bridge } = setup()
     const a = await inbox()
     const b = await inbox()
-    delivery.session('a', 'here', a.at)
+    delivery.session('a', 'here', a.path)
     delivery.used('a', true)
-    delivery.session('b', 'here', b.at)
+    delivery.session('b', 'here', b.path)
+    bridge(a)
+    bridge(b)
     send()
     await until(() => expect(a.messages()).toHaveLength(1))
     expect(b.messages()).toEqual([])
+    delivery.close()
+  })
+
+  it('lists the open sessions by folder, and sends to the one the user picked', async () => {
+    const { comments, delivery, send, bridge } = setup()
+    const a = await inbox()
+    const b = await inbox()
+    delivery.session('a', 'here', a.path, [], join('C:', 'work', 'canvas-studio'))
+    delivery.used('a', true)
+    delivery.session('b', 'here', b.path, [], '/home/me/canvas-studio-round-091-worktree')
+    delivery.session('b', 'prompt', null)
+    expect(delivery.list()).toEqual([
+      { id: 'a', name: 'canvas-studio', busy: false, startedAt: expect.any(Number) },
+      {
+        id: 'b',
+        name: 'canvas-studio-round-091-worktree',
+        busy: true,
+        startedAt: expect.any(Number),
+      },
+    ])
+    bridge(a)
+    bridge(b)
+    // As the send route does: pinned before delivery starts.
+    const { batch } = send()
+    delivery.pin(batch, 'b')
+    await until(() => expect(comments.delivery(batch)).toBe('queued'))
+    expect(delivery.take('a', 'seen')).toBeNull()
+    delivery.session('b', 'stop', null)
+    await until(() => expect(b.messages()).toHaveLength(1))
+    expect(a.messages()).toEqual([])
+    delivery.close()
+  })
+
+  it('a batch sent to a session that ends is not handed to another one', async () => {
+    const { comments, delivery, send, waiter } = setup()
+    delivery.session('a', 'here', null)
+    delivery.session('b', 'here', null)
+    const w = waiter('a')
+    const { batch } = send()
+    delivery.pin(batch, 'b')
+    await until(() => expect(comments.delivery(batch)).toBe('missed'))
+    expect(w.got).toEqual([])
+    expect(delivery.take('a', 'seen')).toBeNull()
+    delivery.close()
+  })
+
+  it('a copied batch goes nowhere on its own; pasting it marks it seen', async () => {
+    const { comments, delivery, send, bridge } = setup()
+    const box = await inbox()
+    const { batch } = send()
+    expect(delivery.copied(batch)).toBe(`batch ${batch}`)
+    delivery.session('a', 'here', box.path)
+    bridge(box)
+    await new Promise((ok) => setTimeout(ok, 50))
+    expect(box.messages()).toEqual([])
+    expect(comments.delivery(batch)).toBe('delivered')
+    delivery.session('a', 'prompt', null, [batch])
+    expect(comments.delivery(batch)).toBe('seen')
     delivery.close()
   })
 
@@ -202,9 +279,10 @@ describe('delivery', () => {
   })
 
   it('leaves a batch alone once Claude has it through the comments tool', async () => {
-    const { comments, delivery, send } = setup()
+    const { comments, delivery, send, bridge } = setup()
     const box = await inbox()
-    delivery.session('a', 'here', box.at)
+    delivery.session('a', 'here', box.path)
+    bridge(box)
     const { c } = send()
     comments.start([c.id])
     await new Promise((ok) => setTimeout(ok, 60))
@@ -227,14 +305,35 @@ describe('delivery', () => {
     expect(new Comments(dir).undelivered()).toEqual([batch])
   })
 
-  it('writes only to a Claude Code inbox', async () => {
+  it('a second bridge on the same inbox takes over; the first one stops', async () => {
+    const { delivery, send } = setup()
     const box = await inbox()
-    expect(checkInbox(box.path, 't')).toEqual({ path: box.path, token: 't' })
-    expect(checkInbox(box.path, 'a\nb')).toBeNull()
-    expect(checkInbox(box.path, undefined)).toBeNull()
-    expect(checkInbox('\\\\.\\pipe\\docker_engine', 't')).toBeNull()
-    expect(checkInbox('\\\\evil\\pipe\\LOCAL\\cc-msg-0123456789abcdef', 't')).toBeNull()
-    expect(checkInbox(join(dir, 'nothing'), 't')).toBeNull()
+    delivery.session('a', 'here', box.path)
+    const got: string[] = []
+    let first = ''
+    delivery.inbox(
+      box.path,
+      () => true,
+      (replaced) => (first = replaced ? 'replaced' : 'closed'),
+    )
+    delivery.inbox(
+      box.path,
+      (t) => got.push(t) > 0,
+      () => {},
+    )
+    expect(first).toBe('replaced')
+    const { batch } = send()
+    await until(() => expect(got).toEqual([`batch ${batch}`]))
+    delivery.close()
+  })
+
+  it('only a Claude Code inbox names a session', async () => {
+    const box = await inbox()
+    expect(checkInbox(box.path)).toBe(box.path)
+    expect(checkInbox(undefined)).toBeNull()
+    expect(checkInbox('\\\\.\\pipe\\docker_engine')).toBeNull()
+    expect(checkInbox('\\\\evil\\pipe\\LOCAL\\cc-msg-0123456789abcdef')).toBeNull()
+    expect(checkInbox(join(dir, 'nothing'))).toBeNull()
   })
 })
 
@@ -271,6 +370,9 @@ describe('the hooks and the server together', () => {
     }
     return { srv, send }
   }
+  /** The canvas bridge inside the session, asking the server for its batches. */
+  const bridge = (box: { path: string; token: string }) =>
+    watchInbox({ url: new URL(`http://127.0.0.1:${port}/api/hook/inbox`), ...box })
 
   it('SessionStart gives the inbox; the prompt it starts marks the batch seen', async () => {
     const { srv, send } = await start()
@@ -279,13 +381,15 @@ describe('the hooks and the server together', () => {
       const box = await inbox((c) => {
         prompt = c
       })
-      expect((await run('here', { session_id: 's1' }, box.at)).code).toBe(0)
+      expect((await run('here', { session_id: 's1' }, box)).code).toBe(0)
+      const unwatch = bridge(box)
       const batch = send()
       await until(() => expect(prompt).toContain(`Canvas comment batch ${batch}:`))
-      const r = await run('check', { session_id: 's1', prompt }, box.at)
+      const r = await run('check', { session_id: 's1', prompt }, box)
       // Claude has the text as its prompt already; it isn't added a second time.
       expect(r.out).toBe('')
       expect(srv.comments.delivery(batch)).toBe('seen')
+      unwatch()
     } finally {
       await srv.stop()
     }
@@ -295,11 +399,13 @@ describe('the hooks and the server together', () => {
     const { srv, send } = await start()
     try {
       const box = await inbox()
-      await run('check', { session_id: 's1', prompt: 'hello' }, box.at)
+      await run('check', { session_id: 's1', prompt: 'hello' }, box)
+      const unwatch = bridge(box)
       const batch = send()
       await until(() => expect(srv.comments.delivery(batch)).toBe('queued'))
-      await run('stopped', { session_id: 's1' }, box.at)
+      await run('stopped', { session_id: 's1' }, box)
       await until(() => expect(box.messages()).toHaveLength(1))
+      unwatch()
     } finally {
       await srv.stop()
     }
@@ -311,7 +417,8 @@ describe('the hooks and the server together', () => {
     const polled = new Promise<void>((ok) =>
       first.srv.server.on('request', (r) => r.url?.startsWith('/api/hook/wait') && ok()),
     )
-    const waiting = run('wait', { session_id: 's1' }, box.at)
+    const waiting = run('wait', { session_id: 's1' }, box)
+    const unwatch = bridge(box)
     await polled
     await first.srv.stop()
     const { srv, send } = await start()
@@ -320,10 +427,11 @@ describe('the hooks and the server together', () => {
       const batch = send()
       const r = await waiting
       expect([r.code, r.err.includes(`batch ${batch}:`)]).toEqual([2, true])
-      // It also said where the inbox is, so the next one needs no hook.
+      // It also said where the inbox is, and the bridge came back too, so the next one needs no hook.
       send()
       await until(() => expect(box.messages()).toHaveLength(1))
     } finally {
+      unwatch()
       await srv.stop()
     }
   }, 30_000)

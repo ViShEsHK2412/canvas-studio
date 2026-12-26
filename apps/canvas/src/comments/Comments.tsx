@@ -12,12 +12,19 @@ import {
   ChevronUp,
   Image,
   ImagePlus,
+  TriangleAlert,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import type { CanvasEngine } from '../canvas/engine.ts'
 import { blockRules } from '../code/cssMap.ts'
-import { api, type Comment, type CommentCaptures, type CommentTarget } from '../state/api.ts'
+import {
+  api,
+  type ClaudeSession,
+  type Comment,
+  type CommentCaptures,
+  type CommentTarget,
+} from '../state/api.ts'
 import { planCaptures, type Rect, renderShots } from './capture.ts'
 import s from './comments.module.css'
 import { imageFiles, MAX_SHOTS, releaseShot, type Shot, toShot } from './shots.ts'
@@ -85,6 +92,10 @@ let hasWindow = false
 const FULL = `A comment holds ${MAX_SHOTS} screenshots. Remove one to add another.`
 const plural = new Intl.PluralRules('en')
 const shotCount = (n: number) => `${n} ${plural.select(n) === 'one' ? 'screenshot' : 'screenshots'}`
+const commentCount = (n: number) => `${n} ${plural.select(n) === 'one' ? 'comment' : 'comments'}`
+const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
+/** How often the open sessions are asked for while Send shows. */
+const SESSIONS_MS = 3000
 const attachedOf = (c: Comment) => (c.captures ?? []).filter((x) => x.role === 'attached')
 /** A saved draft's screenshots, shown from the server. */
 const savedShots = (c: Comment): Shot[] =>
@@ -147,6 +158,14 @@ export function Comments({
   const [minimized, setMinimized] = useState(() => localStorage.getItem(MIN_KEY) === '1')
   const [sendError, setSendError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  /** The Claude Code sessions Send can reach; null until the first answer. */
+  const [sessions, setSessions] = useState<ClaudeSession[] | null>(null)
+  const sessionsRef = useRef(sessions)
+  sessionsRef.current = sessions
+  /** Two or more sessions: the menu that picks one. */
+  const [menu, setMenu] = useState(false)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const sendRefEl = useRef<HTMLButtonElement>(null)
   /** The screenshot the pager shows. */
   const [shotAt, setShotAt] = useState(0)
   /** The picture being cross-faded from (a mouse step or remove); null = instant. */
@@ -597,18 +616,100 @@ export function Comments({
     [close],
   )
 
-  const send = useCallback(async () => {
-    if (!live.current.list.some((c) => c.status === 'draft')) return
+  /** With two or more sessions open and none picked, it asks which one first. */
+  const send = useCallback(
+    async (opts: { to?: string; copy?: boolean } = {}) => {
+      if (!live.current.list.some((c) => c.status === 'draft')) return
+      if (!opts.to && !opts.copy && (sessionsRef.current?.length ?? 0) > 1) {
+        setMinimized(false)
+        return setMenu(true)
+      }
+      setMenu(false)
+      setSending(true)
+      try {
+        const sent = await api.sendComments(opts)
+        setSendError(null)
+        if (sent.text) {
+          await navigator.clipboard.writeText(sent.text)
+          notify('info', 'Copied. Paste it into Claude Code.')
+        }
+      } catch (e) {
+        setSendError(`Couldn't send: ${errText(e)}.`)
+        // A session closed meanwhile: show who is left.
+        void api.claudeSessions().then(
+          (r) => setSessions(r.sessions),
+          () => {},
+        )
+      } finally {
+        setSending(false)
+      }
+    },
+    [notify],
+  )
+
+  const openClaude = useCallback(async () => {
     setSending(true)
     try {
-      await api.sendComments()
+      await api.openClaude()
       setSendError(null)
+      // Waits as not delivered; the new session's canvas bridge takes it as it starts.
+      await api.sendComments()
     } catch (e) {
-      setSendError(errText(e))
+      setSendError(`Couldn't open Claude Code: ${errText(e)}.`)
     } finally {
       setSending(false)
     }
   }, [])
+
+  const wantSessions = !minimized && list.some((c) => c.status === 'draft')
+  useEffect(() => {
+    if (!wantSessions) return
+    let gone = false
+    const ask = () =>
+      api.claudeSessions().then(
+        (r) => !gone && setSessions((was) => (same(was, r.sessions) ? was : r.sessions)),
+        () => {},
+      )
+    void ask()
+    const timer = setInterval(ask, SESSIONS_MS)
+    return () => {
+      gone = true
+      clearInterval(timer)
+    }
+  }, [wantSessions])
+  useEffect(() => {
+    if ((sessions?.length ?? 0) < 2) setMenu(false)
+  }, [sessions])
+  useEffect(() => {
+    if (!menu) return
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    const away = (ev: PointerEvent) => {
+      const t = ev.target as Node
+      if (!menuRef.current?.contains(t) && !sendRefEl.current?.contains(t)) setMenu(false)
+    }
+    document.addEventListener('pointerdown', away, true)
+    return () => document.removeEventListener('pointerdown', away, true)
+  }, [menu])
+  /** The menu's keys (APG menu button): arrows, Home and End move, Escape goes back to Send. */
+  const menuKeys = (ev: React.KeyboardEvent) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const go = (i: number) => {
+      ev.preventDefault()
+      items[(i + items.length) % items.length]?.focus()
+    }
+    if (ev.key === 'ArrowDown') go(at + 1)
+    else if (ev.key === 'ArrowUp') go(at - 1)
+    else if (ev.key === 'Home') go(0)
+    else if (ev.key === 'End') go(items.length - 1)
+    else if (ev.key === 'Tab') setMenu(false)
+    else if (ev.key === 'Escape') {
+      ev.preventDefault()
+      ev.stopPropagation()
+      setMenu(false)
+      sendRefEl.current?.focus()
+    }
+  }
   const sendRef = useRef(send)
   sendRef.current = send
 
@@ -1197,24 +1298,119 @@ export function Comments({
           )}
           {list.some((c) => c.delivery === 'missed') && (
             <p className={s.error} role="alert">
-              Claude Code isn't listening. Type anything there to hand these over.
+              {sessions?.length === 0
+                ? 'Waiting for Claude Code. It gets these when it starts.'
+                : "Claude Code isn't listening. Type anything there to hand these over."}
             </p>
           )}
           {drafts.length > 0 && !minimized && (
             <footer className={s.foot}>
               {sendError && (
                 <p className={s.error} role="alert">
-                  Couldn't send: {sendError}.
+                  {sendError}
                 </p>
               )}
-              <Button
-                variant="accent"
-                className={s.send}
-                disabled={sending}
-                onClick={() => void send()}
-              >
-                {sending ? 'Sending…' : sendError ? 'Try again' : 'Send'}
-              </Button>
+              {sessions?.length === 0 ? (
+                <>
+                  <div className={s.alert} role="status">
+                    <TriangleAlert size={16} className={s.warn} aria-hidden />
+                    <p>
+                      <b>No Claude Code is open in this project.</b> Open one and it gets{' '}
+                      {drafts.length === 1 ? 'this comment' : `these ${drafts.length} comments`}{' '}
+                      when it starts.
+                    </p>
+                  </div>
+                  <div className={s.pair}>
+                    <Button variant="accent" disabled={sending} onClick={() => void openClaude()}>
+                      Open Claude Code here
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={sending}
+                      onClick={() => void send({ copy: true })}
+                    >
+                      Copy prompt
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {menu && sessions && (
+                    <div
+                      ref={menuRef}
+                      id="comment-send-menu"
+                      className={s.menu}
+                      role="menu"
+                      aria-labelledby="comment-send-menu-head"
+                      onKeyDown={menuKeys}
+                    >
+                      <p id="comment-send-menu-head" className={s.menuHead}>
+                        Send {commentCount(drafts.length)} to
+                      </p>
+                      {sessions.map((x) => (
+                        <button
+                          key={x.id}
+                          type="button"
+                          role="menuitem"
+                          tabIndex={-1}
+                          className={s.item}
+                          onClick={() => void send({ to: x.id })}
+                        >
+                          <span className={s.itemName}>{x.name || 'Claude Code'}</span>
+                          <span className={s.itemMeta}>
+                            {x.busy
+                              ? `Busy, reads ${drafts.length === 1 ? 'it' : 'them'} after its step`
+                              : 'Idle'}{' '}
+                            · started {clock.format(x.startedAt)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <Button
+                    ref={sendRefEl}
+                    variant="accent"
+                    className={s.send}
+                    disabled={sending}
+                    {...((sessions?.length ?? 0) > 1 && {
+                      'aria-haspopup': 'menu' as const,
+                      'aria-expanded': menu,
+                      'aria-controls': menu ? 'comment-send-menu' : undefined,
+                    })}
+                    onKeyDown={(ev) => {
+                      if ((sessions?.length ?? 0) < 2 || !['ArrowUp', 'ArrowDown'].includes(ev.key))
+                        return
+                      ev.preventDefault()
+                      setMenu(true)
+                    }}
+                    onClick={() =>
+                      menu
+                        ? setMenu(false)
+                        : void send(
+                            sessions?.length === 1 && sessions[0] ? { to: sessions[0].id } : {},
+                          )
+                    }
+                  >
+                    <span>
+                      {sending
+                        ? 'Sending…'
+                        : sendError
+                          ? 'Try again'
+                          : `Send ${commentCount(drafts.length)}`}
+                    </span>
+                    {sessions && sessions.length > 1 ? (
+                      <span className={s.sendTo}>
+                        Choose a session
+                        <ChevronUp size={14} aria-hidden />
+                      </span>
+                    ) : sessions?.length === 1 ? (
+                      <span className={s.sendTo} title={sessions[0]?.name}>
+                        to {sessions[0]?.name || 'Claude Code'}
+                      </span>
+                    ) : null}
+                  </Button>
+                </>
+              )}
             </footer>
           )}
         </section>

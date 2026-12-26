@@ -476,6 +476,7 @@
     overflow-wrap: anywhere;
   }
   .foot {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: var(--space-8);
@@ -485,7 +486,127 @@
   .foot .error {
     padding: 0 var(--space-4);
   }
+  /* Its label leads; who gets the batch trails, and gives way first. */
   .send {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-12);
     width: 100%;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .sendTo {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-4);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font: var(--text-xs);
+  }
+  .sendTo svg {
+    flex: none;
+  }
+  /* No session open. */
+  .alert {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: var(--space-8);
+    padding: var(--space-4);
+  }
+  .warn {
+    color: var(--warning);
+  }
+  .alert p {
+    margin: 0;
+    font: var(--text-label);
+    color: var(--content-secondary);
+    text-wrap: pretty;
+  }
+  .alert b {
+    display: block;
+    font-weight: 500;
+    color: var(--content-primary);
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-8);
+  }
+  .pair > button {
+    white-space: nowrap;
+  }
+  /* Two or more sessions: the menu rises from Send, over the rows. */
+  .menu {
+    position: absolute;
+    right: var(--space-8);
+    bottom: calc(100% - var(--space-4));
+    left: var(--space-8);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    max-height: 240px;
+    padding: var(--space-4);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-popover);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .menu {
+      animation: menu-rise var(--dur-fast) var(--ease-out);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .menu {
+      animation: menu-fade var(--dur-fast) var(--ease-out);
+    }
+  }
+  @keyframes menu-rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+  @keyframes menu-fade {
+    from {
+      opacity: 0;
+    }
+  }
+  /* Not a choice: greyer and smaller than the sessions under it. */
+  .menuHead {
+    margin: 0;
+    padding: var(--space-8) var(--space-8) var(--space-4);
+    font: var(--text-label);
+    color: var(--content-tertiary);
+  }
+  .item {
+    display: grid;
+    gap: 2px;
+    padding: var(--space-8);
+    border: 0;
+    background: none;
+    color: var(--content-primary);
+    text-align: start;
+  }
+  .item:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+  @media (hover: hover) {
+    .item:hover {
+      background: var(--fill-hover);
+    }
+  }
+  .itemName {
+    font: var(--text-body);
+    overflow-wrap: anywhere;
+  }
+  .itemMeta {
+    font: var(--text-xs);
+    color: var(--content-tertiary);
+    font-variant-numeric: tabular-nums;
+    text-wrap: pretty;
   }
 }

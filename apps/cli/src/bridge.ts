@@ -19,6 +19,7 @@ import {
   projectMcpUrl,
   resolveProject,
 } from './hub.ts'
+import { watchInbox } from './inbox.ts'
 
 type Id = string | number
 interface Message {
@@ -63,6 +64,8 @@ export async function runBridge(opts: BridgeOptions = {}): Promise<void> {
   const local = new StdioServerTransport(opts.stdin, opts.stdout)
 
   let upstream: StreamableHTTPClientTransport | null = null
+  /** Stops handing comment batches to this session's inbox. */
+  let unwatch = () => {}
   /** Why there is no canvas, said by the stand-in tool. */
   let hint = ''
   let initParams: Message['params'] | null = null
@@ -92,6 +95,19 @@ export async function runBridge(opts: BridgeOptions = {}): Promise<void> {
     }
     await t.start()
     log(`connected to the canvas of ${project.name} (${project.root})`)
+    // Claude Code gives its children the session's inbox: comments sent on this canvas go in here.
+    const path = env.CLAUDE_CODE_MESSAGING_SOCKET
+    const token = env.CLAUDE_CODE_MESSAGING_TOKEN
+    if (path && token) {
+      unwatch()
+      unwatch = watchInbox({
+        url: new URL('api/hook/inbox', projectMcpUrl(hub, project.id)),
+        headers: { authorization: `Bearer ${hubToken(hub)}` },
+        path,
+        token,
+        log,
+      })
+    }
     return t
   }
 
@@ -183,6 +199,7 @@ export async function runBridge(opts: BridgeOptions = {}): Promise<void> {
   }
   const closed = new Promise<void>((done) => {
     local.onclose = () => {
+      unwatch()
       void upstream?.close()
       done()
     }
