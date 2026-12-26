@@ -148,7 +148,7 @@ interface UpdatePlan {
 }
 
 export type StoreEvent =
-  | { type: 'objects.created'; ids: string[]; round: string }
+  | { type: 'objects.created'; ids: string[]; round: string; by?: 'external' }
   | { type: 'object.changed'; id: string; revision: number; files: string[]; by: Author }
   | { type: 'object.renamed'; id: string }
   | { type: 'objects.deleted'; ids: string[] }
@@ -964,7 +964,7 @@ export class Store extends EventEmitter<{ change: [StoreEvent] }> {
       else this.placeInRound(id, round)
       this.saveWorkspace()
       if (before) this.emit('change', { type: 'rounds.changed' })
-      this.emit('change', { type: 'objects.created', ids: [id], round: round.id })
+      this.emit('change', { type: 'objects.created', ids: [id], round: round.id, by: 'external' })
       return { id, revision: m.revision }
     }
     const m = this.manifest(id)

@@ -218,6 +218,8 @@ export const MAX_STOP_BLOCKS = 4
 const MAX_TURNS = 50
 /** A client without hooks doesn't say when a turn ends: this long without a call starts a new one. */
 const IDLE_MS = 30 * 60_000
+/** How a design's files changed on disk show among a turn's scripted paths. */
+const OBJECTS = 'objects/'
 /** Rules handed over at once: past a handful, agents drop most of them (planning 20 C4). */
 const MAX_RULES = 5
 /** The same refused build this many times: the agent is told to stop and ask. */
@@ -426,9 +428,7 @@ export class Flow {
   private guarded(): string | null {
     const now = this.onDisk()
     if (now === this.trusted) return now
-    const running = [...this.turns.values()].filter(
-      (t) => t.hooked && !t.ended && Date.now() - t.at < IDLE_MS,
-    )
+    const running = this.running()
     if (!running.length) {
       this.trusted = now
       return now
@@ -578,6 +578,13 @@ export class Flow {
   }
 
   // --- turns (planning 22 L1, L3) --------------------------------------------------------------
+  /** Claude Code turns still working: hooked, not ended, not idle. */
+  private running() {
+    return [...this.turns.values()].filter(
+      (t) => t.hooked && !t.ended && Date.now() - t.at < IDLE_MS,
+    )
+  }
+
   private get turn(): Turn {
     return this.scope.getStore() ?? this.outside
   }
@@ -998,8 +1005,10 @@ export class Flow {
   /** Written by the server. What the builder said about its own work is left out: it sways a judge. */
   private packet(): string {
     const turn = this.checked()
-    const objects = new Set([...turn.made, ...turn.found.keys()])
-    const code = [...turn.code, ...turn.scripted]
+    const around = [...turn.scripted]
+    const ids = around.filter((p) => p.startsWith(OBJECTS)).map((p) => p.slice(OBJECTS.length))
+    const objects = new Set([...turn.made, ...turn.found.keys(), ...ids])
+    const code = [...turn.code, ...around.filter((p) => !p.startsWith(OBJECTS))]
     return [
       'Check work another agent just did, against the rules below. Change nothing, run no skill, and judge only what you see yourself.',
       ...(objects.size
@@ -1076,6 +1085,11 @@ export class Flow {
   /** The gate every build tool passes, from any client: null to go on, else why not and what to do. */
   gate(kinds: ReadonlySet<TaskKind | 'unknown'>, what = 'Nothing was built'): string | null {
     const { turn } = this
+    // A second connection while Claude Code works here is a way around its hooks (red-team A).
+    if (!turn.hooked && this.running().length) {
+      turn.refused++
+      return `${what}: Claude Code is working on this canvas, so designs go through its own canvas tools, where the skill flow is checked. Use those, not another connection.`
+    }
     for (const k of kinds) turn.kinds.add(k)
     const left = this.pending('build')
     if (!left.length) {
@@ -1122,7 +1136,7 @@ export class Flow {
         .filter((t) => t === turn || t.key.startsWith(`${turn.key}:`))
         .flatMap((t) => [...t.code]),
     )
-    turn.scripted.clear()
+    for (const p of turn.scripted) if (!p.startsWith(OBJECTS)) turn.scripted.delete(p)
     for (const { path, before, after } of files) {
       const kinds = gated.has(path) ? null : this.codeKinds(path, before, after)
       if (!kinds) continue
@@ -1130,6 +1144,17 @@ export class Flow {
       turn.scripted.add(path)
     }
     if (turn.scripted.size && !turn.built) this.built()
+  }
+
+  /** A design's files written on disk, around the canvas tools, while Claude Code works (red-team C). */
+  changedOutside(id: string) {
+    const turn = this.running()
+      .filter((t) => t.key.split(':').length === 2)
+      .at(-1)
+    if (!turn) return
+    turn.kinds.add('unknown')
+    turn.scripted.add(`${OBJECTS}${id}`)
+    if (!turn.built) this.scope.run(turn, () => this.built())
   }
 
   // --- the end of a turn (planning 22 L7, L9) ------------------------------------------------------
@@ -1279,7 +1304,7 @@ export class Flow {
     const { turn } = this
     const left = this.dueSteps()
     const around = turn.scripted.size
-      ? `These app files were changed without passing the flow, so do the steps now and fix what they find: ${[...turn.scripted].slice(0, 5).join(', ')}. `
+      ? `These files were changed without passing the flow, so do the steps now and fix what they find: ${[...turn.scripted].slice(0, 5).join(', ')}. `
       : ''
     // A skip the user still has to answer is theirs: holding Claude here would only loop.
     if (!left.length || left.every((s) => turn.asks.has(s.id) && !turn.asks.get(s.id)?.no))

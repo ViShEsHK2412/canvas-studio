@@ -183,6 +183,9 @@ describe('whose turn a call is', () => {
   it('a call no hook announced gets nothing from a hooked turn, and is told its own next call', () => {
     flow.within('a:1', () => flow.invoked('color'))
     const raw = <T>(fn: () => T) => flow.receive('create_objects', callHash('x', args), 'curl', fn)
+    // While Claude Code works here, another connection builds nothing (red-team A).
+    expect(raw(() => flow.gate(kinds('edit-style')))).toMatch(/Claude Code is working/)
+    flow.interrupt('a:1')
     expect(raw(() => flow.gate(kinds('edit-style')))).toContain(
       'Next: call guide { topic: "flow", step: "s1" } and follow what it returns',
     )

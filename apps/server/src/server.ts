@@ -653,6 +653,9 @@ export async function startServer({
   flow.exists = (id) => store.has(id)
   store.on('change', (e) => {
     broadcast({ type: 'store', event: e })
+    if (e.type === 'object.changed' && e.by === 'external') flow.changedOutside(e.id)
+    else if (e.type === 'objects.created' && e.by === 'external')
+      flow.changedOutside(e.ids[0] ?? '')
     if (e.type === 'object.changed') style?.touch(e.id)
     else if (e.type === 'objects.created' || e.type === 'objects.deleted')
       for (const id of e.ids) style?.touch(id)

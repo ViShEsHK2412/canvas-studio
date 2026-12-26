@@ -339,6 +339,9 @@ describe('what an agent cannot do around the flow', () => {
   })
 
   it('a client without the hooks is refused with its next call, and can do the steps itself', async () => {
+    // Not while Claude Code works here: that would be a way around its hooks (red-team A).
+    expect((await call('create_objects', CARDS)).body.message).toMatch(/Claude Code is working/)
+    await hook('interrupted')
     const raw = await call('create_objects', CARDS)
     expect(raw.isError).toBe(true)
     expect(raw.body.message).toContain('Next: call guide { topic: "flow", step: "s1" }')
@@ -351,6 +354,7 @@ describe('what an agent cannot do around the flow', () => {
     }
     expect((await call('create_objects', CARDS)).isError).toBe(false)
     // What it did counts for nobody else.
+    await hook('prompt')
     expect((await make()).isError).toBe(true)
   })
 
