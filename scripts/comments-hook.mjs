@@ -115,7 +115,7 @@ try {
       process.exit(2)
     }
     // A newer Stop hook (or shutdown) took over.
-    if (body.replaced) process.exit(0)
+    if (body.replaced || body.skip) process.exit(0)
     // A refusal (4xx) won't change on retry; a server error (5xx) might.
     if (body.status) {
       if (body.status < 500) process.exit(0)

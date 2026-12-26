@@ -32,6 +32,9 @@ type Poster = { give: (text: string) => boolean; leave: (replaced: boolean) => v
 /** The Stop hook's open request. `wake`: true when it took something. `leave`: a newer one took over. */
 type Waiter = { session: string; wake: () => boolean; leave: (replaced: boolean) => void }
 
+/** The id of a session known only from its bridge, until its hook speaks. */
+const BRIDGE = 'bridge:'
+
 const TIMES = {
   /** No sign of the batch by then: the inbox took it and did nothing with it. */
   receipt: 15_000,
@@ -104,7 +107,17 @@ export class Delivery {
     }
     this.sessions.set(id, s)
     s.seenAt = now
-    if (inbox) s.inbox = inbox
+    if (inbox) {
+      s.inbox = inbox
+      // The bridge spoke for it first (after a canvas restart): its hook names it now.
+      const early = this.sessions.get(BRIDGE + inbox)
+      if (early && early !== s) {
+        this.sessions.delete(early.id)
+        s.startedAt = Math.min(s.startedAt, early.startedAt)
+        s.name ||= early.name
+        s.usedAt ||= early.usedAt
+      }
+    }
     if (typeof cwd === 'string' && cwd.length < 1000) s.name = basename(cwd).slice(0, 120)
     if (event === 'prompt') {
       s.busy = true
@@ -126,12 +139,14 @@ export class Delivery {
 
   /** The sessions Send can reach, the last one to use the canvas first. */
   list() {
-    return this.targets(new Set()).map((s) => ({
-      id: s.id,
-      name: s.name,
-      busy: !this.free(s.id),
-      startedAt: s.startedAt,
-    }))
+    return this.targets(new Set())
+      .filter((s) => !s.id.startsWith(BRIDGE) || this.bridged(s.id))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        busy: !this.free(s.id),
+        startedAt: s.startedAt,
+      }))
   }
 
   /** The user picked who gets this batch. Called as Send returns, before delivery starts. */
@@ -165,10 +180,16 @@ export class Delivery {
   }
 
   /** A bridge waits here for its session's batches. A newer one for the same inbox takes over. */
-  inbox(path: string, give: Poster['give'], leave: Poster['leave']): () => void {
+  inbox(path: string, give: Poster['give'], leave: Poster['leave'], cwd?: unknown): () => void {
     const p = { give, leave }
+    // A session no hook has named since the canvas started: the bridge stands for it until one does.
+    if (![...this.sessions.values()].some((s) => s.inbox === path))
+      this.session(BRIDGE + path, 'here', path, [], cwd)
     this.posters.get(path)?.leave(true)
     this.posters.set(path, p)
+    // That session's Stop hook asks again and is told to step aside.
+    for (const w of [...this.waiters])
+      if (this.sessions.get(w.session)?.inbox === path) w.leave(false)
     // Batches nobody could take while it was away, once the caller holds its leave function.
     setImmediate(() => {
       for (const b of this.comments.undelivered())
@@ -177,6 +198,12 @@ export class Delivery {
     return () => {
       if (this.posters.get(path) === p) this.posters.delete(path)
     }
+  }
+
+  /** Its canvas bridge is listening, so its Stop hook has nothing to wait for (planning 23 step 7). */
+  bridged(session: string) {
+    const inbox = this.sessions.get(session)?.inbox
+    return !!inbox && this.posters.has(inbox)
   }
 
   /** Mid-turn its waiter from the turn before is still there; it stays quiet until the turn ends. */

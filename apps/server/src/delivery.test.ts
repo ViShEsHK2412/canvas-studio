@@ -269,6 +269,28 @@ describe('delivery', () => {
     delivery.close()
   })
 
+  it('a bridge no hook has named yet stands for its session until the hook speaks', async () => {
+    const { delivery } = setup()
+    const box = await inbox()
+    const leave = delivery.inbox(
+      box.path,
+      () => true,
+      () => {},
+      '/home/me/canvas-studio',
+    )
+    expect(delivery.list()).toEqual([
+      expect.objectContaining({ id: `bridge:${box.path}`, name: 'canvas-studio' }),
+    ])
+    delivery.session('s1', 'prompt', box.path)
+    expect(delivery.list()).toEqual([
+      expect.objectContaining({ id: 's1', name: 'canvas-studio', busy: true }),
+    ])
+    expect(delivery.bridged('s1')).toBe(true)
+    leave()
+    expect(delivery.bridged('s1')).toBe(false)
+    delivery.close()
+  })
+
   it('a newer Stop hook replaces the same session’s older one only', () => {
     const { delivery, waiter } = setup()
     const a = waiter('a')
@@ -411,27 +433,39 @@ describe('the hooks and the server together', () => {
     }
   }, 20_000)
 
-  it('an idle session is found again after the canvas restarts', async () => {
+  it('the Stop hook steps aside while the bridge listens; after a restart the bridge brings it', async () => {
     const first = await start()
     const box = await inbox()
-    const polled = new Promise<void>((ok) =>
-      first.srv.server.on('request', (r) => r.url?.startsWith('/api/hook/wait') && ok()),
-    )
     const waiting = run('wait', { session_id: 's1' }, box)
     const unwatch = bridge(box)
-    await polled
+    // The bridge took over, so the hook ends instead of holding a second wait.
+    expect((await waiting).code).toBe(0)
     await first.srv.stop()
     const { srv, send } = await start()
     try {
-      // Sent before the session is known again: the hook comes back by itself and takes it.
+      // Sent before the session is known again: the bridge comes back by itself and posts it.
+      const batch = send()
+      await until(() => expect(box.messages()).toHaveLength(1))
+      expect(box.messages()[0].message.content).toContain(`batch ${batch}:`)
+    } finally {
+      unwatch()
+      await srv.stop()
+    }
+  }, 30_000)
+
+  it('with no bridge, the Stop hook waits and wakes the session', async () => {
+    const { srv, send } = await start()
+    const box = await inbox()
+    try {
+      const polled = new Promise<void>((ok) =>
+        srv.server.on('request', (r) => r.url?.startsWith('/api/hook/wait') && ok()),
+      )
+      const waiting = run('wait', { session_id: 's1' }, box)
+      await polled
       const batch = send()
       const r = await waiting
       expect([r.code, r.err.includes(`batch ${batch}:`)]).toEqual([2, true])
-      // It also said where the inbox is, and the bridge came back too, so the next one needs no hook.
-      send()
-      await until(() => expect(box.messages()).toHaveLength(1))
     } finally {
-      unwatch()
       await srv.stop()
     }
   }, 30_000)

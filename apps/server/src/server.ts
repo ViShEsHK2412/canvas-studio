@@ -959,6 +959,7 @@ export async function startServer({
               return true
             },
             (replaced) => finish(replaced ? { replaced } : {}),
+            url.searchParams.get('cwd'),
           )
           const timer = setTimeout(() => finish({}), ms)
           res.on('close', gone)
@@ -972,6 +973,7 @@ export async function startServer({
       }
       if (parts[2] === 'wait' && m === 'GET') {
         if (delivery.closed) return json(res, 503, { error: 'closing' })
+        if (delivery.bridged(who)) return json(res, 200, { skip: true })
         const ms = Math.min(
           3_500_000,
           Math.max(1000, Number(url.searchParams.get('timeout')) || 600_000),

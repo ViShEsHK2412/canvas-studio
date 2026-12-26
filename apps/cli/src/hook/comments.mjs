@@ -101,8 +101,8 @@ export async function commentsHook(mode, input, ctx) {
         ctx.wake(body.text)
         return 2
       }
-      // A newer Stop hook (or shutdown) took over.
-      if (body.replaced) return 0
+      // A newer Stop hook (or shutdown) took over, or the session's canvas bridge listens instead.
+      if (body.replaced || body.skip) return 0
       // A refusal (4xx) won't change on retry; a server error (5xx) might.
       if (body.status) {
         if (body.status < 500) return 0

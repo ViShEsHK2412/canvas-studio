@@ -57,6 +57,8 @@ export function watchInbox(w: InboxWatch): () => void {
       const url = new URL(w.url)
       url.searchParams.set('path', w.path)
       url.searchParams.set('timeout', String(WINDOW_MS))
+      // Its session's folder: after a canvas restart the bridge is the first to say the session is here.
+      url.searchParams.set('cwd', process.cwd())
       try {
         const r = await fetch(url, {
           headers: w.headers ?? {},
