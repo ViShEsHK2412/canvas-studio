@@ -18,9 +18,11 @@ import {
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CODE_PATHS, isCodePath, kindsOfCode } from './code-gate.ts'
+import { type LintFinding, lintFlow } from './flow-lint.ts'
 import { guessKinds, isKind, type TaskKind } from './kinds.ts'
 import type { Finding } from './objects/lint.ts'
 import { compileRules, type Rule } from './rules.ts'
+import { SkillHide } from './skill-hide.ts'
 import { score, TurnLog, type TurnRecord } from './turn-log.ts'
 
 export interface SkillInfo {
@@ -137,6 +139,8 @@ export interface FlowFile {
   strictRules?: string[]
   /** A second agent checks each build against the rules of the steps that ran. */
   verify?: boolean
+  /** Skills outside the flow are listed to Claude Code by name only (C11). The user turns it on. */
+  hideOthers?: boolean
 }
 
 export function checkFlow(steps: readonly FlowStep[], skills: readonly SkillInfo[]): string[] {
@@ -394,6 +398,12 @@ export class Flow {
   private skillList: { at: number; list: SkillInfo[] } | null = null
   private lastRun: FlowRun | null = null
   private lastTurn: Turn | null = null
+  private linted: { key: string; out: LintFinding[] } | null = null
+  private readonly hide: SkillHide
+  /** How many skills the canvas lists by name only right now (C11). */
+  private hiddenCount = 0
+  /** Why the C11 switch couldn't apply, shown under the switch rather than with the flow's problems. */
+  private hideError: string | null = null
   private readonly compiled = new Map<string, { at: number; rules: Rule[] }>()
   private readonly designFile: string
   readonly log: TurnLog
@@ -413,7 +423,25 @@ export class Flow {
     this.designFile = join(designDir, 'DESIGN.md')
     this.file = join(workspaceDir, '.canvas', 'flow.json')
     this.log = new TurnLog(join(workspaceDir, '.canvas', 'flow-log'))
+    this.hide = new SkillHide(designDir, join(workspaceDir, '.canvas'))
     this.trusted = this.onDisk()
+    this.syncHidden()
+  }
+
+  /** C11: settings follow the switch and the flow's skills; a failure is shown, never thrown. */
+  private syncHidden() {
+    const { steps, hideOthers } = this.load()
+    const keep = steps.filter((s) => !isPrompt(s)).map((s) => s.skill)
+    try {
+      this.hiddenCount = this.hide.sync(
+        hideOthers === true,
+        keep,
+        this.skills().map((s) => s.name),
+      )
+      this.hideError = null
+    } catch (e) {
+      this.hideError = (e as Error).message
+    }
   }
 
   // --- the flow itself (planning 22 L4) ----------------------------------------------------------
@@ -470,19 +498,22 @@ export class Flow {
     const steps = parseSteps(raw)
     if (new Set(steps.map((s) => s.id)).size !== steps.length)
       throw new Error('Two steps share an id')
-    const given = raw as { verify?: unknown; strictRules?: unknown }
+    const given = raw as { verify?: unknown; strictRules?: unknown; hideOthers?: unknown }
     const { codePaths } = now
     const strictRules = Array.isArray(given.strictRules) ? given.strictRules : now.strictRules
     const verify = typeof given.verify === 'boolean' ? given.verify : now.verify
+    const hideOthers = typeof given.hideOthers === 'boolean' ? given.hideOthers : now.hideOthers
     const file = {
       version: 1,
       ...(codePaths ? { codePaths } : {}),
       ...(strictRules?.length ? { strictRules } : {}),
       ...(verify ? { verify } : {}),
+      ...(hideOthers ? { hideOthers } : {}),
       steps: forFile(steps),
     }
     this.write(`${JSON.stringify(file, null, 2)}\n`)
     this.notice = null
+    this.syncHidden()
     this.onChange()
     return this.load()
   }
@@ -515,7 +546,30 @@ export class Flow {
       runsOn,
       softened: [...this.softened()].map(([rule, reasons]) => ({ rule, reasons })),
       score: { ...score(turns), ...(broken.length ? { edited: broken } : {}) },
+      lint: this.lint(flow.steps),
+      hidden: this.hiddenCount,
+      ...(this.hideError ? { hideError: this.hideError } : {}),
     }
+  }
+  /** Rerun only when a step or a step's skill file changed: one run over 474 skills takes about half a second. */
+  private lint(steps: readonly FlowStep[]): LintFinding[] {
+    const all = this.skills()
+    const stamp = (name: string) => {
+      const path = all.find((s) => s.name === name)?.path
+      try {
+        return path ? statSync(path).mtimeMs : 0
+      } catch {
+        return 0
+      }
+    }
+    const key = `${all.length}|${steps.map((s) => `${s.id}=${s.skill}@${stamp(s.skill)}`).join(',')}`
+    if (this.linted?.key === key) return this.linted.out
+    const out = lintFlow(
+      steps.filter((s) => !isPrompt(s)),
+      all,
+    )
+    this.linted = { key, out }
+    return out
   }
   private history() {
     this.past ??= this.log.read()
@@ -570,6 +624,7 @@ export class Flow {
           ? { strictRules: raw.strictRules.filter((r: unknown) => typeof r === 'string') }
           : {}),
         ...(raw.verify === true ? { verify: true } : {}),
+        ...(raw.hideOthers === true ? { hideOthers: true } : {}),
       }
     } catch (e) {
       const broken = (e as Error).message

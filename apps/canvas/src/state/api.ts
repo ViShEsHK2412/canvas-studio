@@ -217,6 +217,14 @@ export interface FlowView {
   score?: { turns: number; clean: number; edited?: string[] }
   /** Set when .canvas/flow.json can't be read: the parse error. The app doesn't edit it then. */
   broken?: string
+  /** What the skill lint found (planning 20 C10). Missing from a server older than the app. */
+  lint?: { kind: 'alike' | 'unchecked' | 'big' | 'vague'; steps: string[]; text: string }[]
+  /** Skills outside the flow are listed to Claude Code by name only (C11); off unless turned on. */
+  hideOthers?: boolean
+  /** How many skills that hides right now. */
+  hidden?: number
+  /** Why the name-only switch couldn't apply (C11). */
+  hideError?: string
 }
 
 export type ServerMessage =
@@ -413,7 +421,8 @@ export const api = {
   handoffFixes: (id: string) => call<Comment>('POST', `/api/handoffs/${id}/fixes`),
   flow: () => call<FlowView>('GET', '/api/flow'),
   /** Save the whole flow; 400 `bad_flow` when the server can't read it. */
-  saveFlow: (steps: FlowStep[]) => call<FlowView>('PUT', '/api/flow', { steps }),
+  saveFlow: (steps: FlowStep[], extra?: { hideOthers?: boolean }) =>
+    call<FlowView>('PUT', '/api/flow', { steps, ...extra }),
   /** The user's answer to a skip; 409 when it is no longer waiting. */
   answerSkip: (ask: SkipAsk, allow: boolean) =>
     call<FlowView>('POST', '/api/flow/skip', { turn: ask.turn, step: ask.step, allow }),

@@ -150,6 +150,17 @@ export function SkillFlow({
               load()
             }}
             onClose={close}
+            onHideOthers={(on) => {
+              if (data.state !== 'ready') return
+              setData({ ...data, flow: { ...data.flow, hideOthers: on } })
+              api
+                .saveFlow(data.flow.steps, { hideOthers: on })
+                .then((flow) => setData((d) => (d.state === 'ready' ? { ...d, flow } : d)))
+                .catch((e: Error) => {
+                  notify('error', `Couldn't change the setting: ${e.message}`)
+                  load()
+                })
+            }}
           />,
           root,
         )}

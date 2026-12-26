@@ -836,4 +836,91 @@
       font-size: 16px;
     }
   }
+
+  /* Skill lint and "Other skills by name only" (planning 20 C10/C11). Design: round-095, object-334. */
+  .status[data-lint] {
+    color: var(--warning);
+  }
+  .why {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    margin: 0;
+    padding: var(--space-4) var(--space-8);
+    list-style: none;
+    font: var(--text-label);
+    color: var(--content-secondary);
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+  }
+  .why li {
+    display: flex;
+    gap: var(--space-6);
+  }
+  .why svg {
+    flex: none;
+    margin-top: calc((1lh - 12px) / 2);
+    color: var(--warning);
+  }
+  .info {
+    display: flex;
+    gap: var(--space-6);
+    align-items: flex-start;
+    margin: 0;
+    padding: var(--space-8) var(--space-16);
+    font: var(--text-xs);
+    color: var(--content-secondary);
+    box-shadow: 0 1px 0 var(--border);
+    text-wrap: pretty;
+    flex: none;
+  }
+  .info[data-error] {
+    color: var(--warning);
+  }
+  .info svg {
+    flex: none;
+    margin-top: calc((1lh - 12px) / 2);
+  }
+  /* Next steps that say much the same thing: one bracket on their right, the note beside it. */
+  .alike {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .bracket {
+    position: absolute;
+    top: calc(28px + var(--space-12));
+    bottom: var(--space-12);
+    left: calc(50% + 132px + var(--space-4));
+    width: var(--space-8);
+    box-shadow:
+      calc(var(--hair) * -1) 0 0 var(--warning) inset,
+      0 var(--hair) 0 var(--warning) inset,
+      0 calc(var(--hair) * -1) 0 var(--warning) inset;
+    pointer-events: none;
+  }
+  .alikeNote {
+    position: absolute;
+    top: calc(50% + 14px);
+    left: calc(50% + 132px + var(--space-20));
+    transform: translateY(-50%);
+    width: clamp(84px, calc(50cqw - 172px), 168px);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    margin: 0;
+  }
+  .alikeNote > :first-child {
+    font: var(--text-label);
+    color: var(--content-primary);
+  }
+  .alikeNote > :last-child {
+    font: 400 11px / 16px var(--font-sans);
+    color: var(--content-secondary);
+    text-wrap: pretty;
+  }
+  .nw {
+    white-space: nowrap;
+  }
 }

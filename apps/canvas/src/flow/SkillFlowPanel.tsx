@@ -2,7 +2,7 @@
 // everything it shows comes in through props, every edit goes out through `onChange`. SkillFlow.tsx
 // feeds it from the server; the states workbench feeds it fixtures.
 
-import { Button, Checkbox, IconButton, Popover } from '@canvas/ui'
+import { Button, Checkbox, IconButton, Popover, Switch } from '@canvas/ui'
 import {
   CircleAlert,
   CircleCheck,
@@ -51,6 +51,8 @@ import {
   addPrompt,
   addRoot,
   ago,
+  alikeRange,
+  alikeRuns,
   append,
   blocksOf,
   graft,
@@ -60,6 +62,9 @@ import {
   kids,
   kindsLabel,
   kindsOf,
+  type Lint,
+  lintLabel,
+  lintOf,
   nameOf,
   onCard,
   PHASES,
@@ -106,6 +111,8 @@ export interface SkillFlowPanelProps {
   onDeleteTemplate?: (t: FlowTemplate) => void
   onRetry: () => void
   onClose: () => void
+  /** Turns "Other skills by name only" on or off (planning 20 C11). Leave out to hide the switch. */
+  onHideOthers?: (on: boolean) => void
   /** For "4 min ago"; the workbench pins it. */
   now?: number
 }
@@ -162,6 +169,10 @@ function useWidth() {
   return { width: clamp(width), drag, key, reset: () => setWidth(DEFAULT_W) }
 }
 
+const PLURAL = new Intl.PluralRules('en')
+/** Panel width where the alike note (84px at least) fits beside its bracket inside the body. */
+const NOTE_ROOM = 532
+
 const ICON: Record<Status, typeof CircleCheck> = {
   asked: CircleHelp,
   unmatched: CircleMinus,
@@ -186,6 +197,7 @@ export function SkillFlowPanel({
   onDeleteTemplate,
   onRetry,
   onClose,
+  onHideOthers,
   now = Date.now(),
 }: SkillFlowPanelProps) {
   const [tplOpen, setTplOpen] = useState(false)
@@ -240,6 +252,13 @@ export function SkillFlowPanel({
     () => new Map((ready?.skills ?? []).map((k) => [k.name, k])),
     [ready?.skills],
   )
+  const lint = ready?.flow.lint ?? []
+  const hideOn = ready?.flow.hideOthers === true
+  const hideLine = !hideOn
+    ? null
+    : !steps.some((x) => !isPrompt(x))
+      ? 'Every skill keeps its description until the flow has a step.'
+      : `${ready?.flow.hidden ?? 0} ${PLURAL.select(ready?.flow.hidden ?? 0) === 'one' ? 'skill outside the flow reaches' : 'skills outside the flow reach'} Claude by name only, from its next session.`
   const statusOf = (step: FlowStep) => stepStatus(steps, run, known, step, ready?.flow.asks)
   const kindsStep = steps.find((x) => x.id === kindsFor)
   const runsOn = (step: FlowStep) => kindsOf(step, ready?.flow.runsOn[step.id])
@@ -321,10 +340,11 @@ export function SkillFlowPanel({
     )
   }
 
-  const card = (step: FlowStep) => (
+  const card = (step: FlowStep, run: readonly string[] = []) => (
     <StepCard
       key={step.id}
       step={step}
+      lint={lintOf(lint, step.id, run)}
       steps={steps}
       st={statusOf(step)}
       ask={ready?.flow.asks.find((a) => a.step === step.id)}
@@ -431,40 +451,82 @@ export function SkillFlowPanel({
       </div>
     )
   }
-  const phase = (p: Phase, name: string) => (
-    <section key={p} className={s.phase} aria-label={name}>
-      <span className={s.pill}>{name}</span>
-      {rows(steps, p).map((row) => {
-        const step = row[0] as FlowStep
-        if (row.length > 1)
+  const phase = (p: Phase, name: string) => {
+    const all = rows(steps, p)
+    // Only lone cards with nothing under them can share a bracket: next to each other in one column.
+    // Under NOTE_ROOM the note has no room beside them, so each card says "Like sN" instead (C2).
+    const runs =
+      size.width < NOTE_ROOM
+        ? []
+        : alikeRuns(
+            all.map((row, i) => {
+              const one = row[0] as FlowStep
+              return row.length === 1 && !isPrompt(one) && !kids(steps, one.id).length
+                ? one.id
+                : `#${i}`
+            }),
+            lint,
+          )
+    const inRun = new Set(runs.flat())
+    return (
+      <section key={p} className={s.phase} aria-label={name}>
+        <span className={s.pill}>{name}</span>
+        {all.map((row) => {
+          const step = row[0] as FlowStep
+          const run = runs.find((r) => r[0] === step.id)
+          if (run)
+            return (
+              <div key={step.id} className={s.alike}>
+                {run.map((id) => {
+                  const one = steps.find((x) => x.id === id) as FlowStep
+                  return (
+                    <div key={id} className={s.root}>
+                      {gap(p, one)}
+                      {card(one, run)}
+                    </div>
+                  )
+                })}
+                <div className={s.bracket} aria-hidden />
+                <p className={s.alikeNote}>
+                  <span>{run.length} steps alike</span>
+                  <span>
+                    <span className={s.nw}>{alikeRange(run, lint)}</span> similar. Keep one, or keep{' '}
+                    {run.length === 2 ? 'both' : 'them'} on purpose.
+                  </span>
+                </p>
+              </div>
+            )
+          if (inRun.has(step.id)) return null
+          if (row.length > 1)
+            return (
+              <div key={step.id} className={s.root}>
+                {gap(p, step)}
+                {split(row)}
+              </div>
+            )
+          const under = kids(steps, step.id)
           return (
             <div key={step.id} className={s.root}>
               {gap(p, step)}
-              {split(row)}
+              {card(step)}
+              {under.length > 0 && (
+                <>
+                  <div className={s.wire} />
+                  {split(under)}
+                </>
+              )}
             </div>
           )
-        const under = kids(steps, step.id)
-        return (
-          <div key={step.id} className={s.root}>
-            {gap(p, step)}
-            {card(step)}
-            {under.length > 0 && (
-              <>
-                <div className={s.wire} />
-                {split(under)}
-              </>
-            )}
-          </div>
-        )
-      })}
-      <div className={s.end} />
-      {addButton(
-        `Add a step ${name.toLowerCase()}`,
-        (cur, skill) => addRoot(cur, skill, p),
-        (cur) => addPrompt(cur, p, null),
-      )}
-    </section>
-  )
+        })}
+        <div className={s.end} />
+        {addButton(
+          `Add a step ${name.toLowerCase()}`,
+          (cur, skill) => addRoot(cur, skill, p),
+          (cur) => addPrompt(cur, p, null),
+        )}
+      </section>
+    )
+  }
 
   return (
     <section
@@ -492,6 +554,9 @@ export function SkillFlowPanel({
       />
       <header className={s.head}>
         <h2 className={s.title}>Skill flow</h2>
+        {onHideOthers && ready && !broken && (
+          <Switch label="Other skills by name only" checked={hideOn} onChange={onHideOthers} />
+        )}
         {onSaveTemplate && ready && !broken && (
           <IconButton
             ref={tplButton}
@@ -509,6 +574,19 @@ export function SkillFlowPanel({
       </header>
       {ready && !broken && (
         <Summary steps={steps} run={run} score={ready.flow.score} now={now} statusOf={statusOf} />
+      )}
+      {onHideOthers && ready && !broken && (
+        <>
+          <div role="status">
+            {hideLine && !ready.flow.hideError && <p className={s.info}>{hideLine}</p>}
+          </div>
+          {ready.flow.hideError && (
+            <p className={s.info} data-error role="alert">
+              <TriangleAlert size={12} strokeWidth={2.5} aria-hidden />
+              <span>{ready.flow.hideError}</span>
+            </p>
+          )}
+        </>
       )}
       {data.state === 'loading' ? (
         <p className={s.note} role="status">
@@ -762,6 +840,7 @@ function Summary({
 
 function StepCard({
   step,
+  lint,
   steps,
   st,
   ask,
@@ -783,6 +862,8 @@ function StepCard({
   onBranch,
 }: {
   step: FlowStep
+  /** What the skill lint found on this step (C10). */
+  lint: Lint[]
   steps: FlowStep[]
   st: { status: Status; reason: string }
   /** A skip Claude waits for the user's answer on. */
@@ -812,6 +893,8 @@ function StepCard({
   const Icon = prompt ? MessageSquareText : ICON[st.status]
   const isBranch = steps.some((x) => x.next?.includes(step.id))
   const pre = isBranch ? 'If' : 'When'
+  // A skip waiting on the user, or a skill that isn't there, outranks the lint.
+  const warn = st.status === 'asked' || st.status === 'missing' ? null : lintLabel(lint, step.id)
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.target !== e.currentTarget) return
     if (e.key === 'Enter' || e.key === ' ') {
@@ -839,7 +922,7 @@ function StepCard({
       data-selected={selected || undefined}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: a step is selected and removed from the keyboard (Enter, Delete), like a node in React Flow
       tabIndex={0}
-      aria-label={`${prompt ? `Prompt, ${isBranch ? 'followed when the step above ran' : 'given to Claude every turn'}` : `${step.skill}, ${STATUS_LABEL[st.status]}`}${selected ? ', selected' : ''}`}
+      aria-label={`${prompt ? `Prompt, ${isBranch ? 'followed when the step above ran' : 'given to Claude every turn'}` : `${step.skill}, ${STATUS_LABEL[st.status]}${warn ? `, ${warn}` : ''}`}${selected ? ', selected' : ''}`}
       onKeyDown={onKey}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('[contenteditable]')) return
@@ -925,11 +1008,28 @@ function StepCard({
             <span className={s.skill} title={`/${step.skill}`}>
               /{step.skill}
             </span>
-            <span className={s.status} data-status={st.status} title={st.reason}>
-              <Icon size={12} strokeWidth={2.5} aria-hidden />
-              {STATUS_LABEL[st.status]}
-            </span>
+            {warn ? (
+              <span className={`num ${s.status}`} data-lint title={STATUS_LABEL[st.status]}>
+                <TriangleAlert size={12} strokeWidth={2.5} aria-hidden />
+                {warn}
+              </span>
+            ) : (
+              <span className={s.status} data-status={st.status} title={st.reason}>
+                <Icon size={12} strokeWidth={2.5} aria-hidden />
+                {STATUS_LABEL[st.status]}
+              </span>
+            )}
           </header>
+          {selected && lint.length > 0 && (
+            <ul className={s.why}>
+              {lint.map((f) => (
+                <li key={f.kind + f.steps.join()}>
+                  <TriangleAlert size={12} strokeWidth={2.5} aria-hidden />
+                  {f.text}
+                </li>
+              ))}
+            </ul>
+          )}
           {ask && (
             // Focus and clicks stay here: selecting the card adds rows, which would move the buttons.
             // biome-ignore lint/a11y/useSemanticElements: a fieldset would need a legend the header already gives

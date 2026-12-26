@@ -2,7 +2,7 @@
 // is a branch under it, every other step is a root of its phase. Every edit returns a new list, in an
 // order the file can keep: a step always comes after its parent.
 
-import type { FlowRun, FlowStep, SkipAsk, TaskKind } from '../state/api.ts'
+import type { FlowRun, FlowStep, FlowView, SkipAsk, TaskKind } from '../state/api.ts'
 
 export type Phase = FlowStep['phase']
 export const PHASES: { id: Phase; name: string }[] = [
@@ -396,4 +396,60 @@ export function append(steps: readonly FlowStep[], more: readonly FlowStep[]): F
     }
   })
   return [...steps, ...added]
+}
+
+// --- skill lint on the cards (planning 20 C10, design: round-095 "Skill flow C · every state") ---
+
+export type Lint = NonNullable<FlowView['lint']>[number]
+
+const isAlike = (f: Lint, a: string, b: string) =>
+  f.kind === 'alike' && f.steps.includes(a) && f.steps.includes(b)
+
+/**
+ * Next steps in one column that say much the same thing, in runs of two or more. They get one bracket
+ * and note beside them, so their cards keep their normal status.
+ */
+export function alikeRuns(ids: readonly string[], lint: readonly Lint[]): string[][] {
+  const runs: string[][] = []
+  let cur: string[] = []
+  ids.forEach((id, i) => {
+    const prev = ids[i - 1]
+    if (prev !== undefined && lint.some((f) => isAlike(f, prev, id))) cur.push(id)
+    else {
+      if (cur.length > 1) runs.push(cur)
+      cur = [id]
+    }
+  })
+  if (cur.length > 1) runs.push(cur)
+  return runs
+}
+
+/** How alike a run is, from the findings inside it: "38%" or "27–43%". */
+export function alikeRange(run: readonly string[], lint: readonly Lint[]): string {
+  const pcts = lint
+    .filter((f) => f.kind === 'alike' && f.steps.every((id) => run.includes(id)))
+    .map((f) => Number(/\((\d+)% alike\)/.exec(f.text)?.[1]))
+    .filter((n) => Number.isFinite(n))
+  if (!pcts.length) return ''
+  const lo = Math.min(...pcts)
+  const hi = Math.max(...pcts)
+  return lo === hi ? `${lo}%` : `${lo}–${hi}%`
+}
+
+/** A step's findings, less the alike ones its bracket already shows (`run`: the steps in it). */
+export function lintOf(lint: readonly Lint[], id: string, run: readonly string[] = []): Lint[] {
+  return lint.filter(
+    (f) => f.steps.includes(id) && !(f.kind === 'alike' && f.steps.every((x) => run.includes(x))),
+  )
+}
+
+/** The amber label in a card's status spot, or null when the lint found nothing there. */
+export function lintLabel(found: readonly Lint[], id: string): string | null {
+  if (found.length > 1) return `${found.length} to look at`
+  const f = found[0]
+  if (!f) return null
+  if (f.kind === 'alike') {
+    return `Like ${f.steps.find((x) => x !== id)}`
+  }
+  return { big: 'Too long', vague: 'Vague', unchecked: 'Nothing to check' }[f.kind]
 }

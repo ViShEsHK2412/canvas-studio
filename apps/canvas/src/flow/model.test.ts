@@ -4,12 +4,16 @@ import {
   addBeside,
   addChild,
   addPrompt,
+  alikeRange,
+  alikeRuns,
   append,
   blocksOf,
   copyOf,
   graft,
   kindsLabel,
   kindsOf,
+  lintLabel,
+  lintOf,
   nameOf,
   promptChars,
   remove,
@@ -167,5 +171,40 @@ describe('what a card says about the last build', () => {
     expect(on('s1')).toBe('waiting')
     expect(on('s2')).toBe('unmatched')
     expect(on('s1', [{ turn: 'a:1', step: 's1', reason: 'tiny' }])).toBe('asked')
+  })
+})
+
+describe('skill lint on the cards', () => {
+  const alike = (a: string, b: string, pct: number) => ({
+    kind: 'alike' as const,
+    steps: [a, b],
+    text: `${a} x and ${b} y say much the same thing (${pct}% alike). Keep one, or keep both on purpose.`,
+  })
+  const big = { kind: 'big' as const, steps: ['s2'], text: 'is about 9k tokens' }
+
+  it('groups only next steps that are alike, in runs of two or more', () => {
+    const lint = [alike('s1', 's2', 38), alike('s2', 's3', 27), alike('s4', 's6', 30)]
+    expect(alikeRuns(['s1', 's2', 's3', 's4', 's5', 's6'], lint)).toEqual([['s1', 's2', 's3']])
+    expect(alikeRuns(['s1', 's3'], lint)).toEqual([])
+  })
+
+  it('gives the run its range of likeness', () => {
+    const lint = [alike('s1', 's2', 43), alike('s2', 's3', 27)]
+    expect(alikeRange(['s1', 's2', 's3'], lint)).toBe('27–43%')
+    expect(alikeRange(['s1', 's2'], lint)).toBe('43%')
+  })
+
+  it('labels a card by its one finding, or counts them', () => {
+    const lint = [alike('s1', 's3', 38), big]
+    expect(lintLabel(lintOf(lint, 's1'), 's1')).toBe('Like s3')
+    expect(lintLabel(lintOf(lint, 's3'), 's3')).toBe('Like s1')
+    expect(lintLabel(lintOf([alike('s1', 's2', 30), big], 's2'), 's2')).toBe('2 to look at')
+    expect(lintLabel(lintOf(lint, 's9'), 's9')).toBeNull()
+  })
+
+  it('leaves out the alike findings its bracket already shows', () => {
+    const lint = [alike('s1', 's2', 30), big]
+    expect(lintOf(lint, 's2', ['s1', 's2'])).toEqual([big])
+    expect(lintLabel(lintOf(lint, 's2', ['s1', 's2']), 's2')).toBe('Too long')
   })
 })
