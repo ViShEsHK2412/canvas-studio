@@ -487,26 +487,30 @@
     padding: 0 var(--space-4);
   }
   /* Its label leads; who gets the batch trails, and gives way first. */
+  /* Grid, not flex: the two sizes share a baseline while the row stays centred in the button. */
   .send {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    align-content: center;
     gap: var(--space-12);
     width: 100%;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
+  /* A block, so a long name ends in an ellipsis; short ones sit at the end. */
   .sendTo {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-4);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    text-align: end;
     font: var(--text-xs);
   }
   .sendTo svg {
-    flex: none;
+    display: inline-block;
+    margin-inline-start: var(--space-4);
+    /* Centred on the capitals, not the x-height (the icon is 14px). */
+    vertical-align: calc(0.5cap - 7px);
   }
   /* No session open. */
   .alert {
