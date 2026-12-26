@@ -19,11 +19,11 @@ export const limit = (name, p, ms = 90_000) => {
   return Promise.race([p, late]).finally(() => clearTimeout(timer))
 }
 
-// Pan then zoom with wheel events in the app page; frame times from its own rAF (check-app.mjs fps).
+// Pan then zoom in the app page; frame times from its own rAF (check-app.mjs fps). The camera follows
+// time, not input count: a slow run covers the same path as a fast one, so runs compare.
 export const motion = () =>
   new Promise((done) => {
-    const st = document.querySelector('.stage')
-    const b = st.getBoundingClientRect()
+    const canvas = window.__canvas
     const frames = []
     const loaf = []
     new PerformanceObserver((l) => {
@@ -47,30 +47,28 @@ export const motion = () =>
       if (on) requestAnimationFrame(loop)
     }
     requestAnimationFrame(loop)
-    const fire = (o) =>
-      st.dispatchEvent(
-        new WheelEvent('wheel', {
-          bubbles: true,
-          cancelable: true,
-          clientX: b.width / 2,
-          clientY: b.height / 2,
-          ...o,
-        }),
-      )
     const run = async (kind) => {
       frames.length = 0
+      const start = { ...canvas.cam }
       const t0 = performance.now()
+      let lo = start.zoom
+      let hi = start.zoom
       while (performance.now() - t0 < 2000) {
-        const k = Math.floor((performance.now() - t0) / 500) % 2 ? -1 : 1
-        fire(
-          kind === 'zoom' ? { deltaY: 8 * k, ctrlKey: true } : { deltaX: 30 * k, deltaY: 10 * k },
-        )
+        // Two swings in 2 s: zoom up to 2x and down to half, or pan 200 px each way.
+        const wave = Math.sin(((performance.now() - t0) / 1000) * 2 * Math.PI)
+        if (kind === 'zoom') {
+          canvas.zoomBy((start.zoom * 2 ** wave) / canvas.cam.zoom)
+          lo = Math.min(lo, canvas.cam.zoom)
+          hi = Math.max(hi, canvas.cam.zoom)
+        } else canvas.jumpTo({ ...start, x: start.x + 200 * wave })
         await new Promise((r) => requestAnimationFrame(r))
       }
+      canvas.jumpTo(start)
       const f = frames.slice(2).sort((x, y) => x - y)
       const avg = f.reduce((a, x) => a + x, 0) / f.length
       return {
         vis: document.visibilityState,
+        zoom: [lo, hi].map((z) => Math.round(z * 1000) / 1000),
         loaf: loaf
           .splice(0)
           .filter((x) => x.d > 100)

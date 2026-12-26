@@ -312,6 +312,9 @@ function startServer(c) {
     process.stderr.write(d)
     stderr = (stderr + d).slice(-4000)
   })
+  // A send racing the server's exit fails with EPIPE; without a listener that is an uncaught error
+  // dialog. The 'exit' handler below does the cleanup.
+  server.on('error', (e) => log(`server: ${e.message}`))
   server.on('message', (m) => {
     if (m?.t === 'ready' && !ready) {
       ready = true
@@ -403,7 +406,7 @@ function stopServer(c) {
       done()
     })
     // Lets the server answer pending long-polls (comments hook) and save before it exits.
-    if (child.connected) child.send({ t: 'stop' })
+    if (child.connected) child.send({ t: 'stop' }, (e) => e && child.kill())
     else child.kill()
   })
 }
