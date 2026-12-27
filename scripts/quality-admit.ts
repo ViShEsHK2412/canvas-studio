@@ -3,7 +3,7 @@
 // counts what each metric catches, whether it recovers on repair, and whether it holds still when
 // nothing changed. No model usage, and the real workspace is only read. Needs Chrome.
 //   npm run quality:admit -- [--workspace dir] [--objects 30] [--list]
-import { cpSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -28,8 +28,12 @@ const { values } = parseArgs({
     list: { type: 'boolean', default: false },
   },
 })
+// This repo's own canvas since plan 17 is its .canvas folder; workspace/ was the canvas before it.
+const own = join(import.meta.dirname, '..', '.canvas')
 const ws = resolve(
-  values.workspace ?? process.env.CANVAS_WORKSPACE ?? join(import.meta.dirname, '..', 'workspace'),
+  values.workspace ??
+    process.env.CANVAS_WORKSPACE ??
+    (existsSync(join(own, 'objects')) ? own : join(import.meta.dirname, '..', 'workspace')),
 )
 const design = designMdReader(join(ws, 'DESIGN.md'))()
 const script = measureScript(design)

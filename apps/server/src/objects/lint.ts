@@ -60,7 +60,7 @@ export const KINDS = {
 type Kind = keyof typeof KINDS
 // Pure black and white (any alpha) are allowed, as in shadcn/lint: shadows and image outlines use them.
 const BLACK_WHITE =
-  /^(?:#(?:000|fff)(?:[0-9a-f]|[0-9a-f]{2}0{0}|000|fff)?|#(?:000000|ffffff)(?:[0-9a-f]{2})?|rgba?\(\s*(?:0[\s,]+0[\s,]+0|255[\s,]+255[\s,]+255)\b[^)]*\))$/i
+  /^(?:#(?:000|fff)(?:[0-9a-f]|[0-9a-f]{2}0{0}|000|fff)?|#(?:000000|ffffff)(?:[0-9a-f]{2})?|rgba?\(\s*(?:0[\s,]+0[\s,]+0|255[\s,]+255[\s,]+255)\b[^)]*\)|ok(?:lch|lab)\(\s*(?:0|1|100%|0%)(?:\.0+)?\s+0(?:\.0+)?\s+0(?:\.0+)?(?:\s*\/[^)]*)?\))$/i
 const TIMING = /^(?:ease(?:-in|-out|-in-out)?|linear|step-start|step-end|initial|inherit|unset)$/
 const MOTION_TRANSITION = /\b(?:all|transform|translate|scale|rotate)\b/
 

@@ -20,6 +20,16 @@ describe('design lint', () => {
     expect(raw[1]?.fix).toContain('closest are var(--color-accent) #0d99ff and var(--color-ink)')
   })
 
+  it('leaves black and white alone in oklch and oklab too, as shadows and outlines use them', () => {
+    const f = lintObject({
+      'index.html': html(),
+      'styles.css': `.a { box-shadow: 0 1px 2px oklch(0 0 0 / 0.12); outline: 1px solid oklch(1 0 0 / 0.1); }
+.b { color: oklab(0 0 0); background: oklch(0.5 0 0); }`,
+    })
+    const raw = f.filter((x) => x.rule === 'no-raw-colors')
+    expect(raw.map((x) => x.text)).toEqual(['1 raw colour and no colour tokens'])
+  })
+
   it('says to define tokens once, not per colour, when the object has none', () => {
     const f = lintObject({
       'index.html': html(),
