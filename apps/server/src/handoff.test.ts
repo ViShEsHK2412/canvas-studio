@@ -162,6 +162,17 @@ describe('handoff file and check', () => {
     )
   })
 
+  it("compares a control's padding, and not a small drift or plain text's", () => {
+    const save = (padY: number, padX: number) =>
+      fact({ text: 'Save', control: true, where: 'button.save', padY, padX })
+    expect(compareFacts([save(8, 16)], [save(8, 24)])).toEqual([
+      { name: 'Save padding', design: '8 16', built: '8 24', where: 'button.save' },
+    ])
+    expect(compareFacts([save(8, 16)], [save(9, 17)])).toEqual([])
+    const text = fact({ text: 'Email', padY: 0, padX: 0 })
+    expect(compareFacts([text], [{ ...text, padX: 12 }])).toEqual([])
+  })
+
   it('a follow-up lists the fixes and says no route when none is known', () => {
     const md = handoffMarkdown({
       id: 'c9',

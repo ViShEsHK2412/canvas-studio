@@ -111,7 +111,8 @@ export const DEFECTS: Defect[] = [
     id: 'near-miss-size',
     metric: 'type',
     run: `
-      const el = pick(words)
+      // Only a size other text keeps: 14.6px beside 14px is the defect, a lone 14.6px heading is not.
+      const el = pick(words.filter((w) => words.some((o) => o !== w && css(o).fontSize === css(w).fontSize)))
       if (!el) return
       set(el, { 'font-size': px(css(el).fontSize) + 0.6 + 'px' })
       return say(el)`,
@@ -151,7 +152,9 @@ export const DEFECTS: Defect[] = [
     id: 'odd-gap',
     metric: 'spacing',
     run: `
-      const boxes = [...document.body.querySelectorAll('*')].filter((e) => /flex|grid/.test(css(e).display) && e.childElementCount > 1 && !/space/.test(css(e).justifyContent) && inView(e) && css(e).rowGap === css(e).columnGap && px(css(e).rowGap) > 3)
+      // A child with an auto margin takes the free space, so the gap beside it is never seen.
+      const autoMargin = (c) => { try { const m = c.computedStyleMap(); return ['top', 'right', 'bottom', 'left'].some((s) => String(m.get('margin-' + s)) === 'auto') } catch { return false } }
+      const boxes = [...document.body.querySelectorAll('*')].filter((e) => /flex|grid/.test(css(e).display) && e.childElementCount > 1 && !/space/.test(css(e).justifyContent) && inView(e) && css(e).rowGap === css(e).columnGap && px(css(e).rowGap) > 3 && ![...e.children].some(autoMargin))
       const common = Object.values(Object.groupBy(boxes, (e) => css(e).rowGap)).sort((a, b) => b.length - a.length)[0]
       if (!common || common.length < 6) return
       const el = pick(common)

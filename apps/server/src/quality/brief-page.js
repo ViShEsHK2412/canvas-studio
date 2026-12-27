@@ -4,8 +4,9 @@
   const norm = (s) =>
     (s ?? '').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase()
   const ROLES = {
+    // A link styled as a button ("Start free trial" going to a signup page) is a button to the user.
     button:
-      'button, [role=button], input[type=button], input[type=submit], input[type=reset], summary',
+      'button, [role=button], input[type=button], input[type=submit], input[type=reset], summary, a[href]',
     link: 'a[href], [role=link]',
     field:
       'input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=hidden]), textarea, select, [contenteditable=true], [role=textbox], [role=searchbox], [role=combobox], [role=spinbutton]',

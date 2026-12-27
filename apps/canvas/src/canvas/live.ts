@@ -64,7 +64,10 @@ export function liveStateView(
     !trusted && (s.state === 'stopped' || s.state === 'failed' || s.state === 'static')
   if (untrusted) {
     title.append(el('span', 'live-warn', 'Not trusted'), ' · this repo runs its own code')
-    const go = button('Trust and start', () => start(true))
+    // A plain HTML repo has nothing to start: trusting it shows its pages.
+    const go = button(s.state === 'static' ? 'Trust this repo' : 'Trust and start', () =>
+      start(true),
+    )
     card.append(...(s.command ? [command(s), foot(go)] : [foot(go)]))
   } else if (s.state === 'failed') {
     card.classList.add('wide')

@@ -114,6 +114,9 @@ export interface Fact {
   fontSize: number
   fontWeight: number
   height: number
+  /** A control's padding, top and bottom then left and right. */
+  padY?: number
+  padX?: number
   /** The flex or grid parent's gap, when it has one. */
   gap?: number
   gapWhere?: string
@@ -154,6 +157,7 @@ export function factsScript() {
       text, where: name(control ? box : el), control,
       fontSize: parseFloat(s.fontSize), fontWeight: Number(s.fontWeight) || 400,
       height: Math.round(control ? box.getBoundingClientRect().height : r.height),
+      ...(control ? (() => { const bs = getComputedStyle(box); return { padY: parseFloat(bs.paddingTop) || 0, padX: parseFloat(bs.paddingLeft) || 0 } })() : {}),
       ...(gap ? { gap, gapWhere } : {}),
     })
   }
@@ -192,6 +196,21 @@ export function compareFacts(design: Fact[], built: Fact[], max = 12): Differenc
         name: `${what} height`,
         design: px(d.height),
         built: px(b.height),
+        where: b.where,
+      })
+    if (
+      d.control &&
+      b.control &&
+      d.padY !== undefined &&
+      b.padY !== undefined &&
+      d.padX !== undefined &&
+      b.padX !== undefined &&
+      (Math.abs(d.padY - b.padY) >= 2 || Math.abs(d.padX - b.padX) >= 2)
+    )
+      out.push({
+        name: `${what} padding`,
+        design: `${px(d.padY)} ${px(d.padX)}`,
+        built: `${px(b.padY)} ${px(b.padX)}`,
         where: b.where,
       })
     if (d.gap && b.gap && Math.abs(d.gap - b.gap) >= 2 && b.gapWhere && !gaps.has(b.gapWhere)) {

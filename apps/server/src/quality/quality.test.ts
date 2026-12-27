@@ -107,7 +107,7 @@ describe.skipIf(!process.env.SLOW_TESTS)('the brief in a page', () => {
     try {
       const html = `<!doctype html><style>.up{text-transform:uppercase}.sr{position:absolute;opacity:0;width:0;height:0}</style>
         <h1 class="up">Simple pricing</h1><button><svg aria-label="Close"></svg></button>
-        <a href="#">Docs</a><div class="btn">Upgrade</div>
+        <a href="#">Docs</a><div class="btn">Upgrade</div><a class="btn" href="/signup">Start free trial</a>
         <label>Work email <input placeholder="you@studio.com"></label>
         <label><input class="sr" type="checkbox"> Yearly billing</label>
         <dialog><button>Delete project</button></dialog><p>Don’t worry,
@@ -117,6 +117,7 @@ describe.skipIf(!process.env.SLOW_TESTS)('the brief in a page', () => {
         ['button "Close"', 'ok'],
         ['link "Docs"', 'ok'],
         ['button "Upgrade"', 'not_control'],
+        ['button "Start free trial"', 'ok'],
         ['field "Work email"', 'ok'],
         ['the hint "you@studio.com"', 'ok'],
         ['toggle "Yearly billing"', 'ok'],

@@ -984,6 +984,11 @@ export class CanvasEngine {
     this.selection.delete(id)
     this.layerData.delete(id)
     if (this.entered === id) this.leave()
+    // A design's note may point at the screen built from it.
+    for (const x of this.handoffs.keys()) {
+      const d = this.objects.get(x)
+      if (d) this.renderHandoff(d)
+    }
   }
 
   private renderRound(r: Round) {
@@ -2119,7 +2124,10 @@ export class CanvasEngine {
     const c = this.handoffs.get(o.view.id)
     const only = this.selection.size === 1 && this.selection.has(o.view.id)
     let state: NoteState | null = null
-    if (c) state = { kind: 'handoff', c }
+    // A built screen the user deleted ends that handoff: the design offers Use this one again.
+    const check = c?.handoff?.check
+    const builtGone = !!check && 'built' in check && !this.objects.has(check.built)
+    if (c && !builtGone) state = { kind: 'handoff', c }
     else if (only && this.dev && !o.view.live && !this.full.id) {
       const route = this.routeFor(o)
       state = { kind: 'ready', object: o.view.id, ...(route ? { route } : {}) }
