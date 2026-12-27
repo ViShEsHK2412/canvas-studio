@@ -45,7 +45,7 @@ import { fileSource, sourceOf } from './objects/source.ts'
 import { pageText } from './page-text.ts'
 import { ProjectComponents } from './project-components.ts'
 import { ProjectDesign } from './project-design.ts'
-import { PROJECT_PREFIX, serveProjectFile } from './project-files.ts'
+import { PROJECT_PREFIX, serveProjectFile, serveSiteFile } from './project-files.ts'
 import { ourTailwind, ProjectStyle } from './project-style.ts'
 import { ProjectVite } from './project-vite.ts'
 import { classifyHost, isAppOrigin } from './security.ts'
@@ -601,9 +601,12 @@ export async function startServer({
     const at = () => new Date().toISOString()
     try {
       if (!h.route) throw new Error('No route to open: the agent did not name one')
-      const state = (await devOf(object)?.status())?.state
+      const d = devOf(object)
+      const state = (await d?.status())?.state
       if (state !== 'running' && state !== 'static')
         throw new Error(`The dev server is ${state ?? 'not set up'}`)
+      if (state === 'static' && !d?.trusted())
+        throw new Error('Trust this repo first: its pages run its own scripts')
       const v = store.view()
       const variant = v.objects.find((o) => o.id === object)
       if (!variant) return
@@ -623,7 +626,19 @@ export async function startServer({
           'agent',
         )
         const id = res.ids[0] as string
-        store.setLayout([{ id, x: variant.x + variant.width + 80, y: variant.y }], 'agent')
+        // Beside the design when that spot is free; otherwise where the store put it, at the end of
+        // the round's row, never over another object.
+        const spot = { x: variant.x + variant.width + 80, y: variant.y }
+        const clear = !v.objects.some(
+          (o) =>
+            o.id !== id &&
+            !o.hidden &&
+            o.x < spot.x + variant.width &&
+            spot.x < o.x + o.width &&
+            o.y < spot.y + variant.height &&
+            spot.y < o.y + o.height,
+        )
+        if (clear) store.setLayout([{ id, ...spot }], 'agent')
         built = store.view().objects.find((o) => o.id === id)
       }
       if (!built) return
@@ -1450,11 +1465,15 @@ export async function startServer({
         !path.startsWith('/__canvas/') &&
         store.has(host.id) &&
         store.manifest(host.id).live
-      )
-        return void (devOf(host.id) as DevServer)
+      ) {
+        const d = devOf(host.id) as DevServer
+        return void d
           .base()
-          .then((base) => {
+          .then(async (base) => {
             if (base) return proxyLive(req, res, base, tag)
+            // A plain HTML repo: its own files, once it is trusted (its scripts run).
+            if (d.trusted() && (await d.status()).state === 'static')
+              return serveSiteFile(d.root, path, req.method, res, tag)
             // Down: any route of the app is the object's own page.
             if (!/\.[a-z0-9]+$/i.test(path)) req.url = '/'
             return serveObject(host.id, req, res, {
@@ -1468,6 +1487,7 @@ export async function startServer({
           .catch(() => {
             if (!res.headersSent) json(res, 502, { error: 'dev_server' })
           })
+      }
       return void serveObject(host.id, req, res, {
         objectsDir,
         stubTag: tag,

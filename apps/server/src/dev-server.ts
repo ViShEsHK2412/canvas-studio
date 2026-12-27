@@ -98,6 +98,16 @@ export class DevServer {
   private cachedPlan: DevServerPlan | null = null
   private ready: Promise<DevStatus> | null = null
 
+  /** The folder it serves: a static site's files come from here. */
+  get root(): string {
+    return this.o.root
+  }
+
+  /** Whether this repo is trusted, so a static site's scripts may run in its live screens. */
+  trusted(): boolean {
+    return this.o.trusted()
+  }
+
   constructor(o: DevServerOptions) {
     this.o = o
     process.once('exit', () => this.kill())

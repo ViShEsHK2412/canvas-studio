@@ -1,5 +1,5 @@
 // What a live screen shows while its page can't load (planning 17 C2, object-314): a card over the
-// dimmed last picture for not running, failed and not trusted; the dev server's own log, filling the
+// dimmed last picture for not running, failed and not trusted (a plain HTML repo included); the dev server's own log, filling the
 // frame, while it starts. Plain DOM: the engine owns object elements.
 import type { DevStatus } from '../state/api.ts'
 
@@ -59,10 +59,13 @@ export function liveStateView(
   card.setAttribute('role', 'status')
   const title = el('p', 'live-title')
   card.append(title)
-  const untrusted = !trusted && (s.state === 'stopped' || s.state === 'failed')
+  // A plain HTML repo's pages run its scripts too, so it waits for trust like a dev server.
+  const untrusted =
+    !trusted && (s.state === 'stopped' || s.state === 'failed' || s.state === 'static')
   if (untrusted) {
     title.append(el('span', 'live-warn', 'Not trusted'), ' · this repo runs its own code')
-    card.append(command(s), foot(button('Trust and start', () => start(true))))
+    const go = button('Trust and start', () => start(true))
+    card.append(...(s.command ? [command(s), foot(go)] : [foot(go)]))
   } else if (s.state === 'failed') {
     card.classList.add('wide')
     title.append(el('span', 'live-bad', 'Failed'), ` · ${clause(s.error ?? 'It stopped.')}`)
@@ -79,9 +82,7 @@ export function liveStateView(
     title.textContent = 'The dev server is not running'
     card.append(command(s), foot(button('Start', () => start(false))))
   } else {
-    // none or static: nothing to start (plain HTML is served in C3).
-    title.textContent =
-      s.state === 'static' ? 'Plain HTML site · no dev server' : 'No dev server found in this repo'
+    title.textContent = 'No dev server found in this repo'
   }
   root.append(card)
   return root

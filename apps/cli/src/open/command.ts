@@ -81,12 +81,20 @@ async function running(root: string): Promise<boolean | null> {
   }
 }
 
+/** The folder (first plain argument, never the value after --from) and the --from folder. */
+export function setupArgs(args: string[]) {
+  const fromAt = args.indexOf('--from')
+  const from = fromAt >= 0 ? args[fromAt + 1] : undefined
+  const dir = resolve(
+    args.find((a, i) => !a.startsWith('--') && !(fromAt >= 0 && i === fromAt + 1)) ?? '.',
+  )
+  return { dir, from, fromAt }
+}
+
 export async function setupCommand(command: 'open' | 'init', args: string[]): Promise<number> {
   const home = homedir()
   const canvasHome = process.env.CANVAS_HOME ?? join(home, '.canvas-studio')
-  const fromAt = args.indexOf('--from')
-  const from = fromAt >= 0 ? args[fromAt + 1] : undefined
-  const dir = resolve(args.find((a, i) => !a.startsWith('--') && i !== fromAt + 1) ?? '.')
+  const { dir, from, fromAt } = setupArgs(args)
   const share = args.includes('--share')
   const p = setupPlan(dir, home, cliCommand())
 

@@ -12,6 +12,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { expect, it } from 'vitest'
 import { checkTarget, pictureOf } from './comments.ts'
 import { localLocation } from './objects/live.ts'
+import { sitePath } from './project-files.ts'
 import { startServer } from './server.ts'
 import { Store } from './store/store.ts'
 import { StoreError } from './store/types.ts'
@@ -152,6 +153,128 @@ it('a live screen shows the dev server route with the stub, and its own page whi
     await client.close()
     await srv.stop()
     app.close()
+    if (oldHome === undefined) delete process.env.CANVAS_HOME
+    else process.env.CANVAS_HOME = oldHome
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 40_000)
+
+it('a plain HTML repo names its own pages, never hidden folders or other files', () => {
+  expect(sitePath('/')).toBe('index.html')
+  expect(sitePath('/pricing.html')).toBe('pricing.html')
+  expect(sitePath('/docs/')).toBe('docs/index.html')
+  expect(sitePath('/js/app.js')).toBe('js/app.js')
+  for (const bad of ['/.git/config', '/.env', '/.canvas/comments.json', '/a/../.env', '/x.exe'])
+    expect(sitePath(bad), bad).toBeNull()
+})
+
+it('a plain HTML repo serves its pages to live screens once trusted; the built screen covers nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'canvas-static-'))
+  const root = join(dir, 'site')
+  mkdirSync(root)
+  writeFileSync(
+    join(root, 'index.html'),
+    '<!doctype html><html><head></head><body>home</body></html>',
+  )
+  writeFileSync(
+    join(root, 'pricing.html'),
+    '<!doctype html><html><head></head><body><h2>Pro</h2><button>Get Pro</button></body></html>',
+  )
+  mkdirSync(join(root, '.git'))
+  writeFileSync(join(root, '.git', 'config'), 'secret')
+  const oldHome = process.env.CANVAS_HOME
+  process.env.CANVAS_HOME = join(dir, 'home')
+  const registry = new Registry(join(dir, 'home'))
+  const id = registry.ensure(root).id
+  const port = 7990 + Math.floor(Math.random() * 9)
+  const srv = await startServer({
+    workspaceDir: join(root, '.canvas'),
+    port,
+    thumbnails: false,
+    project: { id, name: 'site', root },
+  })
+  const client = new Client({ name: 'test', version: '1.0.0' })
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`)))
+    const call = async (name: string, args: Record<string, unknown>) =>
+      JSON.parse(
+        ((await client.callTool({ name, arguments: args })).content as { text: string }[])[0]
+          ?.text ?? '{}',
+      )
+    const made = await call('create_objects', {
+      round: { name: 'Pricing' },
+      objects: [
+        { name: 'Quiet', files: { 'index.html': '<h2>Pro</h2><button>Choose Pro</button>' } },
+        { name: 'Bold', files: { 'index.html': '<h2>Pro</h2><button>Go</button>' } },
+      ],
+    })
+    const [quiet, bold] = made.objects.map((o: { id: string }) => o.id) as string[]
+    const screens = await call('create_objects', {
+      round: { name: 'Screens' },
+      objects: [{ name: 'Home', live: { route: '/' } }],
+    })
+    const home = screens.objects[0].id as string
+    const app = async (path: string, body?: unknown) =>
+      (
+        await fetch(`http://127.0.0.1:${port}${path}`, {
+          method: body ? 'POST' : 'GET',
+          headers: { 'content-type': 'application/json', cookie: srv.appCookie() },
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        })
+      ).json()
+    type Box = { id: string; name: string; x: number; y: number; width: number; height: number }
+    const until = async <T>(get: () => Promise<T | undefined>): Promise<T> => {
+      for (let i = 0; i < 40; i++) {
+        const got = await get()
+        if (got !== undefined) return got
+        await new Promise((ok) => setTimeout(ok, 250))
+      }
+      throw new Error('timed out')
+    }
+
+    // Not trusted: its scripts would run, so the object's own page answers, and the check says why
+    // instead of measuring an empty page.
+    const host = `${objectHost(home)}:${port}`
+    expect((await get(port, host, '/')).body).not.toContain('home')
+    const first = (await app('/api/handoffs', { object: bold })) as { id: string }
+    await call('comments', { resolve: [{ id: first.id, note: 'built', route: '/pricing.html' }] })
+    const error = await until(async () => {
+      const { comments } = (await app('/api/comments')) as {
+        comments: { id: string; handoff?: { check?: { error?: string } } }[]
+      }
+      return comments.find((x) => x.id === first.id)?.handoff?.check?.error
+    })
+    expect(error).toMatch(/Trust/)
+
+    registry.update(id, { trusted: true, asked: true })
+    await new Promise((ok) => setTimeout(ok, 2200))
+    const page = await get(port, host, '/pricing.html')
+    expect(page.body).toContain('Get Pro')
+    expect(page.body).toContain('window.__canvasConfig')
+    expect((await get(port, host, '/')).body).toContain('home')
+    expect((await get(port, host, '/.git/config')).status).toBe(404)
+
+    // "Use this one" on Quiet: the spot beside it is Bold's, so the built screen goes to the end of
+    // the row and covers nothing.
+    const second = (await app('/api/handoffs', { object: quiet })) as { id: string }
+    await call('comments', { resolve: [{ id: second.id, note: 'built', route: '/pricing.html' }] })
+    const boxes = await until(async () => {
+      const { objects } = (await app('/api/workspace')) as { objects: Box[] }
+      return objects.some((o) => o.name === 'Built · Quiet') ? objects : undefined
+    })
+    const built = boxes.find((o) => o.name === 'Built · Quiet') as Box
+    for (const other of [quiet, bold, home]) {
+      const b = boxes.find((o) => o.id === other) as Box
+      const overlaps =
+        built.x < b.x + b.width &&
+        b.x < built.x + built.width &&
+        built.y < b.y + b.height &&
+        b.y < built.y + built.height
+      expect(overlaps, other).toBe(false)
+    }
+  } finally {
+    await client.close()
+    await srv.stop()
     if (oldHome === undefined) delete process.env.CANVAS_HOME
     else process.env.CANVAS_HOME = oldHome
     rmSync(dir, { recursive: true, force: true })

@@ -1638,7 +1638,7 @@ export class CanvasEngine {
     this.on.presenting?.()
     const o = this.objects.get(id)
     // Its card on the canvas says why and holds the button: the press is answered, not repeated.
-    if (o?.view.live && this.devFor(o)?.state !== 'running')
+    if (o?.view.live && !this.pageUp(this.devFor(o)))
       return this.on.notice('info', 'Start the dev server to open this live screen.')
     this.enter(id)
     if (!o?.frame) return
@@ -2073,15 +2073,15 @@ export class CanvasEngine {
     for (const o of this.objects.values()) {
       if (!o.view.live) continue
       const now = this.devFor(o)
-      const up = now?.state === 'running'
-      const moved = up && o.devUp !== false && o.devUp !== (now.url ?? '')
+      const up = this.pageUp(now)
+      const moved = up && o.devUp !== false && o.devUp !== (now?.url ?? '')
       if (!up || moved) {
         // Its page is about to go: back to the canvas, where the live screen shows why.
         if (this.full.id === o.view.id) this.leave()
         if (o.state !== 'unloaded') this.unmount(o)
       }
       if (up && o.devUp === false) woke = true
-      o.devUp = up ? (now.url ?? '') : false
+      o.devUp = up ? (now?.url ?? '') : false
       this.renderLive(o)
     }
     if (woke) this.lod()
@@ -2202,10 +2202,16 @@ export class CanvasEngine {
     route.textContent = o.view.live.route
   }
 
+  /** Whether a live screen's page can load: its dev server answers, or the repo is plain HTML the
+   * canvas serves itself, once trusted (its scripts run). */
+  private pageUp(s: DevStatus | null | undefined): boolean {
+    return s?.state === 'running' || (s?.state === 'static' && this.devTrusted)
+  }
+
   /** What a live screen shows while its page can't load: the card picked in C2 (object-314). */
   private renderLive(o: Obj) {
     const s = this.devFor(o)
-    const show = !!o.view.live && !!s && s.state !== 'running'
+    const show = !!o.view.live && !!s && !this.pageUp(s)
     o.el.classList.toggle('live-off', show)
     if (!show || !s) {
       o.liveState?.remove()
@@ -2237,7 +2243,7 @@ export class CanvasEngine {
 
   private mount(o: Obj) {
     // A live screen loads only while the dev server answers; until then its state shows instead.
-    if (o.view.live && this.devFor(o)?.state !== 'running') return
+    if (o.view.live && !this.pageUp(this.devFor(o))) return
     const f = document.createElement('iframe')
     f.src = pageUrl(o.view)
     f.setAttribute('sandbox', SANDBOX)
