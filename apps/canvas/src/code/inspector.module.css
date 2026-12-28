@@ -54,7 +54,8 @@
   font: var(--text-label);
   /* Wraps on a narrow canvas (files panel open, 200% zoom) instead of being cut off. */
   width: max-content;
-  max-width: calc(100% - var(--space-24));
+  /* Two balanced lines, clear of the status on the right; narrower still on a narrow canvas. */
+  max-width: min(480px, 100% - var(--space-24));
   text-align: center;
   text-wrap: balance;
 }

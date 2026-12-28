@@ -173,3 +173,31 @@
     font-size: 16px;
   }
 }
+
+/* Windows High Contrast drops our fills, so pressed, selected, current and highlighted look like
+   their neighbours. They take the user's own Highlight pair instead, the way native controls do.
+   Unlayered, like the floor above, so no component layer can undercut it; :is() takes the
+   specificity of its strongest selector (0,2,2), which also outranks the app's unlayered rules. */
+@media (forced-colors: active) {
+  :is(
+    [aria-pressed="true"],
+    [aria-selected="true"],
+    [aria-current]:not([aria-current="false"]),
+    [data-highlighted],
+    label:has(> input[type="radio"]:checked)
+  ) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  :is(
+      [aria-pressed="true"],
+      [aria-selected="true"],
+      [aria-current]:not([aria-current="false"]),
+      [data-highlighted],
+      label:has(> input[type="radio"]:checked)
+    )
+    * {
+    color: HighlightText;
+  }
+}

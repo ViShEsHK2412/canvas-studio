@@ -243,12 +243,16 @@
   .gap > .add {
     opacity: 0;
   }
-  .gap:hover > .add,
   .gap > .add:focus-visible,
   .gap > .add[aria-expanded="true"] {
     opacity: 1;
   }
-  @media (hover: none) {
+  @media (hover: hover) and (pointer: fine) {
+    .gap:hover > .add {
+      opacity: 1;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
     .gap > .add {
       opacity: 1;
     }
@@ -374,12 +378,16 @@
     inset: 100% 0 auto;
     height: var(--space-8);
   }
-  .card:hover > .toolbar,
   .card:focus-visible > .toolbar,
   .card:has(:focus-visible) > .toolbar {
     visibility: visible;
   }
-  @media (hover: none) {
+  @media (hover: hover) and (pointer: fine) {
+    .card:hover > .toolbar {
+      visibility: visible;
+    }
+  }
+  @media (hover: none), (pointer: coarse) {
     .card[data-selected] > .toolbar {
       visibility: visible;
     }

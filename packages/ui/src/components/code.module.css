@@ -85,8 +85,10 @@
     cursor: pointer;
     text-underline-offset: 0.2em;
   }
-  .blockFileLink:hover {
-    text-decoration: underline;
+  @media (hover: hover) and (pointer: fine) {
+    .blockFileLink:hover {
+      text-decoration: underline;
+    }
   }
   .blockFileLink:focus-visible {
     outline: 1px solid var(--content-on-accent);

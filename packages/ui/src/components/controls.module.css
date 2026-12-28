@@ -241,6 +241,12 @@
     transition: none;
     background: var(--content-primary);
   }
+  /* The square is drawn by ::after; in High Contrast it takes Highlight with the button (tokens.css). */
+  @media (forced-colors: active) {
+    .iconButton.tool[aria-pressed="true"]::after {
+      background: Highlight;
+    }
+  }
 
   /* ---------- Field (number / text) ---------- */
   .field {

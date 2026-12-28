@@ -23,6 +23,9 @@
   let watch = 0
   let lastBox = ''
   let lone = false
+  // The elements an Up came from, so Down walks back the same way (DevTools).
+  let trail = []
+  let stepping = false
 
   // --- naming ------------------------------------------------------------------------------
   const WRAPPERS = new Set([
@@ -626,6 +629,7 @@
   function pickEl(el, at) {
     // The hover box would sit on the old layout once the element changes: the picked outline takes over.
     if (picking && hoverEl === el) send({ type: 'hover', name: null })
+    if (!stepping) trail = []
     picked = el
     lastBox = ''
     const m = match(el)
@@ -747,6 +751,48 @@
     hoverEl = null
     send({ type: 'hover', name: null })
   }
+  // Arrow keys move the pick: Up to the parent (never past body), Down back to the child it came from
+  // or else the first, Left and Right to the previous and next sibling. Only elements that render.
+  const renders = (n) =>
+    !/^(script|style|template|link|meta|noscript)$/i.test(n.tagName) &&
+    n.getClientRects().length > 0
+  function stepFrom(el, key) {
+    if (key === 'ArrowUp') return el === document.body ? null : el.parentElement
+    if (key === 'ArrowDown') {
+      const back = trail.at(-1)
+      return back?.parentElement === el ? back : ([...el.children].find(renders) ?? null)
+    }
+    const next = key === 'ArrowRight' ? 'nextElementSibling' : 'previousElementSibling'
+    for (let n = el[next]; n; n = n[next]) if (renders(n)) return n
+    return null
+  }
+  const STEPS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
+  function step(e) {
+    if (
+      e.type !== 'keydown' ||
+      using ||
+      measure ||
+      !STEPS.includes(e.key) ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.altKey ||
+      e.shiftKey ||
+      !picked?.isConnected ||
+      e.target.closest?.('input, textarea, select, [contenteditable]')
+    )
+      return false
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    const to = stepFrom(picked, e.key)
+    if (!to) return true
+    if (e.key === 'ArrowUp') trail.push(picked)
+    else if (e.key === 'ArrowDown' && trail.at(-1) === to) trail.pop()
+    else trail = []
+    stepping = true
+    pickEl(to)
+    stepping = false
+    return true
+  }
   // Ctrl pressed or let go re-checks the same point; a lone Alt toggles using the card.
   const onKey = (e) => {
     if (!picking) return
@@ -766,6 +812,7 @@
       }
       return
     }
+    if (step(e)) return
     // Shift over the page lets a Shift-drag through to select guides; an older stub won't say so.
     if (e.key === 'Shift' && !e.repeat && relayAt && !window.__canvasPointerRelay) {
       relayAt = { ...relayAt, shift: e.type === 'keydown' }
@@ -893,6 +940,7 @@
     picking = false
     commenting = false
     marked = []
+    trail = []
     lastBox = ''
     using = false
     cancelAnimationFrame(frame)

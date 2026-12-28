@@ -537,7 +537,7 @@ html[data-capturing] .obj.resizing::after {
   position: absolute;
   inset: -6px 0 -4px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .obj-open:hover {
     color: var(--content-primary);
   }
@@ -868,7 +868,7 @@ html[data-capturing] .obj.resizing::after {
   overflow: hidden;
   clip-path: inset(50%);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .present-tab:hover {
     background: var(--fill-hover);
     color: var(--content-primary);
@@ -1055,18 +1055,20 @@ html[data-capturing] .obj.resizing::after {
   position: absolute;
   inset: -4px;
 }
-.round:hover .round-btn,
 .round.active .round-btn,
 .round.collapsed .round-btn,
 .round:focus-within .round-btn {
   opacity: 1;
 }
-@media (hover: none) {
+@media (hover: none), (pointer: coarse) {
   .round-btn {
     opacity: 1;
   }
 }
 @media (hover: hover) and (pointer: fine) {
+  .round:hover .round-btn {
+    opacity: 1;
+  }
   .round-btn:hover {
     background: var(--fill-hover);
     color: var(--content-primary);
@@ -1249,8 +1251,10 @@ html[data-capturing] .obj.resizing::after {
   color: var(--content-tertiary);
   cursor: default;
 }
-.ruler-clear:hover {
-  color: var(--danger);
+@media (hover: hover) and (pointer: fine) {
+  .ruler-clear:hover {
+    color: var(--danger);
+  }
 }
 .ruler-clear:focus-visible {
   outline: 1px solid var(--accent);

@@ -635,6 +635,7 @@ export function Inspector({
         <PickOutline
           box={pickedRect}
           name={picked.name}
+          path={picked.crumbs.slice(-3, -1)}
           variant="picked"
           size={ownSize(elBox as Box)}
         />
@@ -776,8 +777,8 @@ export function Inspector({
       ) : null}
       {picking && !picked ? (
         <p className={s.hint} role="status">
-          Click an element to see its CSS · Ctrl-click: innermost · Alt-click: whole object · Esc to
-          stop
+          Click an element to see its CSS · Ctrl-click: innermost · Alt-click: whole object · Then
+          arrow keys: parent, child, sibling · Esc to stop
         </p>
       ) : null}
     </div>

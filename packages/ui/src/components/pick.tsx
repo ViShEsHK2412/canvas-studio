@@ -17,6 +17,7 @@ const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(' ')
 export function PickOutline({
   box,
   name,
+  path = [],
   variant = 'hover',
   deep = false,
   showTag = true,
@@ -30,6 +31,11 @@ export function PickOutline({
   box: Rect
   /** What the tag says, e.g. `h1 "Pro plan"`; the size follows it. */
   name: string
+  /**
+   * The ancestors above it, outermost first, e.g. `['section.plans', 'div.card']`: shown before the
+   * name so a keyboard step up or down says where it landed.
+   */
+  path?: readonly string[]
   variant?: 'hover' | 'picked'
   /** Deep pick (Ctrl held): the smallest element under the cursor. Drawn dashed. */
   deep?: boolean
@@ -58,8 +64,9 @@ export function PickOutline({
     >
       {showTag ? (
         <span className={s.tagAnchor}>
-          <Tag tone="accent" title={`${name}  ${size}`} className={s.tag}>
-            {name}
+          <Tag tone="accent" title={`${[...path, name].join(' › ')}  ${size}`} className={s.tag}>
+            {path.length ? <span className={s.path}>{`${path.join(' › ')} › `}</span> : null}
+            <span className={s.name}>{name}</span>
             <span className={s.size}>{size}</span>
           </Tag>
         </span>
