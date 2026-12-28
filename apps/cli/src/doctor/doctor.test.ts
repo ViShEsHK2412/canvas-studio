@@ -57,6 +57,28 @@ describe('canvas doctor', () => {
     )
   })
 
+  it('a fresh checkout: says Electron and the canvas page are missing, and how to get them', () => {
+    const checks = fails(run(facts({ missing: ['electron', 'build'] })))
+    expect(checks.map((c) => c.text)).toEqual([
+      "Electron hasn't been downloaded yet, so Canvas Studio can't start.",
+      "The canvas page isn't built yet, so every canvas would be blank.",
+    ])
+    expect(checks.every((c) => c.fix === 'In the canvas-studio folder, run npm run setup.')).toBe(
+      true,
+    )
+  })
+
+  it('names the port the canvas really runs on, and the npm way in from a checkout', () => {
+    const up = run(facts({ hub: 'up', running: { running: true, window: false, port: 53382 } }))
+    expect(up.find((c) => c.text.startsWith('Its canvas is running'))?.text).toBe(
+      'Its canvas is running on port 53382, no window.',
+    )
+    const checkout = { command: cli.command, args: ['D:/cs/apps/cli/src/main.ts'] }
+    expect(run(facts(), checkout).find((c) => c.text.includes('PATH'))?.fix).toBe(
+      `Type npm --prefix "D:/cs" run --silent canvas '--' <command> in the folder it should act on.`,
+    )
+  })
+
   it('with the Claude Code plugin on: no connect entries needed, and both at once is a warning', () => {
     const settings = join(home, '.claude', 'settings.json')
     const withHooks = readFileSync(settings, 'utf8')
@@ -137,7 +159,7 @@ describe('canvas doctor', () => {
       ),
     ).toBe(true)
     expect(fails(run(facts({ port: 'taken' }))).map((c) => c.text)).toEqual([
-      "Its port 4400 is held by another program, so its canvas can't start.",
+      "Its port 4400 is held by another program, so its canvas will start on another port. Data its objects saved in the browser won't be there.",
     ])
     expect(fails(run(facts({ hub: 'other' })))[0]?.text).toBe(
       "Another program holds port 4317, so agents can't reach any canvas. It is probably an older Canvas Studio.",

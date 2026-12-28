@@ -21,11 +21,13 @@ export interface Facts {
   hub: 'up' | 'down' | 'other'
   hubPort: number
   /** The project's canvas as the hub sees it (only when the hub is up). */
-  running?: { running: boolean; window: boolean } | null
+  running?: { running: boolean; window: boolean; port?: number } | null
   /** Who holds the project's port when the hub doesn't run it. */
   port?: 'free' | 'taken'
   /** Where `canvas` is on PATH, or null. */
   onPath: string | null
+  /** A checkout missing what `npm run setup` makes: Electron's binary, the built canvas page. */
+  missing?: ('electron' | 'build')[]
 }
 
 export interface Where {
@@ -34,6 +36,9 @@ export interface Where {
   cwd: string
   cli: Cli
 }
+
+/** The checkout a source CLI runs from: main.ts sits in <checkout>/apps/cli/src. */
+const checkout = (cli: Cli) => join(cli.args[0] ?? '', '../../../..').replaceAll('\\', '/')
 
 const short = (file: string, home: string) =>
   file.toLowerCase().startsWith(home.toLowerCase())
@@ -73,6 +78,12 @@ export function diagnose(facts: Facts, w: Where): Check[] {
       `Another program holds port ${facts.hubPort}, so agents can't reach any canvas. It is probably an older Canvas Studio.`,
       'Close it, then try again.',
     )
+  const lacks = {
+    electron: "Electron hasn't been downloaded yet, so Canvas Studio can't start.",
+    build: "The canvas page isn't built yet, so every canvas would be blank.",
+  }
+  for (const m of facts.missing ?? [])
+    add('App', 'fail', lacks[m], 'In the canvas-studio folder, run npm run setup.')
   if (!existsSync(w.cli.command))
     add(
       'App',
@@ -86,7 +97,10 @@ export function diagnose(facts: Facts, w: Where): Check[] {
       'App',
       'info',
       "canvas isn't on PATH, so typing canvas in a terminal won't work. Agents don't need it.",
-      'Reinstall Canvas Studio with "Add to PATH" on.',
+      // A checkout runs the CLI's source (Node plus main.ts); the installed app has its own exe.
+      w.cli.args.length
+        ? `Type npm --prefix "${checkout(w.cli)}" run --silent canvas '--' <command> in the folder it should act on.`
+        : 'Reinstall Canvas Studio with "Add to PATH" on.',
     )
 
   // --- agents ----------------------------------------------------------------------------------
@@ -195,13 +209,15 @@ export function diagnose(facts: Facts, w: Where): Check[] {
     add(
       'Project',
       'ok',
-      `Its canvas is running on port ${entry.port}${facts.running.window ? ', window open' : ', no window'}.`,
+      `Its canvas is running on port ${facts.running.port ?? entry.port}${facts.running.window ? ', window open' : ', no window'}.`,
     )
   else if (facts.port === 'taken')
     add(
       'Project',
-      'fail',
-      `Its port ${entry.port} is held by another program, so its canvas can't start.`,
+      // The server then starts on a free port the system picks (apps/server/src/main.ts freePort),
+      // so it still works; only data its objects saved in the browser stays with the old port.
+      'warn',
+      `Its port ${entry.port} is held by another program, so its canvas will start on another port. Data its objects saved in the browser won't be there.`,
       'Close that program, then canvas open.',
     )
   else

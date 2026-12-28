@@ -737,7 +737,12 @@ async function runHub() {
       },
       status: (id) => {
         const c = byId(id)
-        return { running: !!c?.server, window: !!c && hasWindow(c) }
+        // The port it really runs on: a taken registry port moves the server to a free one.
+        return {
+          running: !!c?.server,
+          window: !!c && hasWindow(c),
+          ...(c?.server && c.port ? { port: c.port } : {}),
+        }
       },
       touch: (id) => {
         const c = byId(id)

@@ -23,3 +23,7 @@ bug/
 bench/
 Books/
 docs/
+
+# Kept on this machine only: the old Figma-style editor and the phase log.
+legacy/
+PLAN.md

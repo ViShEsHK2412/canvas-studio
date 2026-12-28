@@ -1,12 +1,28 @@
 // `canvas doctor` (every check) and `canvas status` (the short version), planning 17 A8.
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { connect } from 'node:net'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { projectRoot, Registry, readCanvasFile } from '@canvas/projects'
 import { cliCommand } from '../connect/connect.ts'
-import { hubPlace, hubState, resolveProject } from '../hub.ts'
+import { appCommand, hubPlace, hubState, resolveProject } from '../hub.ts'
 import { type Check, diagnose, type Facts, formatDoctor } from './doctor.ts'
+
+/** What a checkout still needs from `npm run setup`; the installed app ships both. */
+function missing(): NonNullable<Facts['missing']> {
+  if (!cliCommand().args.length) return []
+  const out: NonNullable<Facts['missing']> = []
+  try {
+    appCommand()
+  } catch {
+    out.push('electron')
+  }
+  const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..')
+  if (!existsSync(join(repo, 'apps/canvas/dist/index.html'))) out.push('build')
+  return out
+}
 
 /** Whether something accepts connections on a local port. */
 const taken = (port: number) =>
@@ -35,14 +51,21 @@ async function gather(
   const home = homedir()
   const canvasHome = process.env.CANVAS_HOME ?? join(home, '.canvas-studio')
   const h = hubPlace()
-  const facts: Facts = { hub: await hubState(h), hubPort: h.port, onPath: onPath() }
+  const facts: Facts = {
+    hub: await hubState(h),
+    hubPort: h.port,
+    onPath: onPath(),
+    missing: missing(),
+  }
   try {
     const root = projectRoot(cwd)
     const entry = readCanvasFile(root) ? new Registry(canvasHome).byRoot(root) : undefined
     if (entry) {
       if (facts.hub === 'up') {
         const r = await resolveProject(h, root, false).catch(() => null)
-        facts.running = r?.project ? { running: r.project.running, window: r.project.window } : null
+        facts.running = r?.project
+          ? { running: r.project.running, window: r.project.window, port: r.project.port }
+          : null
       }
       if (!facts.running?.running) facts.port = (await taken(entry.port)) ? 'taken' : 'free'
     }

@@ -15,6 +15,12 @@
 
 const [command, ...rest] = process.argv.slice(2)
 
+// `npm --prefix <canvas-studio> run canvas -- open` starts in canvas-studio; npm keeps the folder it was
+// typed in as INIT_CWD, and the commands people type act on that folder. Agents run mcp and hook
+// directly, from their own repo, so those keep the real working folder.
+const PEOPLE = ['open', 'init', 'trust', 'status', 'doctor']
+if (process.env.INIT_CWD && PEOPLE.includes(command ?? '')) process.chdir(process.env.INIT_CWD)
+
 switch (command) {
   case 'mcp':
     await (await import('./bridge.ts')).runBridge()

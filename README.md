@@ -1,57 +1,104 @@
-# canvas-studio
+# Canvas Studio
 
-A personal, local infinite canvas for Windows where every object is real, running HTML/CSS/JS. Claude Code creates and edits objects through MCP, and you edit their code beside them.
+A local desktop app with an infinite canvas of live HTML/CSS/JS objects, built to work with Claude
+Code. Claude builds designs on the canvas over MCP, one row (a *round*) per request. You select,
+compare and comment on them, and Claude reads the comments and edits the code. Each repo keeps its
+canvas in its own `.canvas/` folder.
 
-- Plan and phases: [PLAN.md](PLAN.md)
-- Design system: [DESIGN.md](DESIGN.md)
-- Research and planning: [docs/research/](docs/research/), [docs/planning/](docs/planning/)
+- Objects are real pages: each is a small folder (`index.html`, `styles.css`, `script.js`,
+  `assets/`) that runs live.
+- Click any element to see the CSS rules that style it, and edit them in the code panel.
+- Comments pinned to an object wake an idle Claude Code session.
+- Live screens show your repo's own dev server on the canvas. Picking an element there tells Claude
+  its source file and line.
+- Skill flows: a list of skills Claude has to run at each step, checked by hooks.
 
-> **Status:** Phases 0–9 done on branch `restructure/code-canvas`: a desktop app (Electron) with an infinite canvas of live HTML objects in round rows, a CSS-first code panel, comments that wake Claude Code, skill flows, version history, rulers and guides, and a hang guard for objects stuck in a loop. Claude Code creates, reads, edits, arranges and captures objects over MCP. The previous Figma-style editor is kept in `legacy/` for reference and is not built.
+Built and tested on Windows. The code is cross-platform (Electron) but untested on macOS and Linux.
 
-## Scripts
+## Set it up with Claude Code
 
-Requires npm 11+. The `node` dev dependency supplies Node 24 to every npm script.
+Open Claude Code in the repo you want a canvas for and paste:
 
-| Command | What it does |
-|---|---|
-| `npm install` | Install workspace packages |
-| `npm start` | Build the canvas and open the desktop app (workspace: `./workspace`; add `-- --workspace DIR` for another) |
-| `npm run dev` | The desktop app with Vite hot reload |
-| `npm run dev:chrome` / `npm run start:chrome` | The same in a Chrome window instead of Electron (fallback) |
-| `npm run desktop:build` | Package the desktop app (`apps/desktop/build/`) |
-| `npm run standins` | Generate stand-in objects (`-- --out workspace-bench`) |
-| `npm test` | Unit and integration tests (Vitest) |
-| `npm run e2e` | Acceptance A1–A19 end to end: builds, launches the app on a temp workspace (port 4332), drives it as you and as an agent, restarts it |
-| `npm run typecheck` | Type-check every package |
-| `npm run lint` / `npm run format` | Biome lint / auto-format |
+```text
+Set up Canvas Studio for this repo: read https://raw.githubusercontent.com/ViShEsHK2412/canvas-studio/main/INSTALL.md and follow it.
+```
 
-## Connect Claude Code
+It installs Canvas Studio into `~/canvas-studio` (or uses a copy that's already there), connects
+Claude Code, sets up the repo and checks the result with `canvas doctor`. Then restart Claude Code.
 
-Start the app (`npm start` or `npm run dev`), then once:
+## Set it up by hand
+
+You need git, Claude Code (run once) and npm 11 or newer. Node.js 24 ships npm 11.
 
 ```sh
-claude mcp add --transport http --scope user canvas http://127.0.0.1:4317/mcp
+git clone https://github.com/ViShEsHK2412/canvas-studio.git "$HOME/canvas-studio"
+cd "$HOME/canvas-studio"
+npm install
+npm run setup
+npm run canvas '--' connect claude --yes
 ```
 
-From any folder, ask Claude Code things like "5 variants of a pricing card" (a new named round appears live) or select a card and say "make the selected one tighter". If Claude Code says the `canvas` server failed to connect, the app is not running: start it in canvas-studio.
+`connect` adds the `canvas` MCP server to `~/.claude.json` and its hooks to
+`~/.claude/settings.json`, once for every repo. Add `--dry-run` to see the changes first.
+`npm run canvas '--' disconnect` takes them out again.
 
-This repo's `.claude/settings.json` adds the hooks: canvas comments wake an idle session (`scripts/comments-hook.mjs`) and the skill flow is enforced per turn (`scripts/flow-hook.mjs`), which also hands Claude the flow's prompt blocks with every message and again after compaction. Copy the `hooks` block into another project's settings to get them there too.
+Then set up each repo, running the command from that repo:
 
-Tools: `get_workspace` (rounds, objects, your selection in detail, what's on screen, what you did since its last look, the element you picked with its CSS cascade, the skill flow), `get_object` (files, line ranges or an outline), `create_objects` (from scratch or from an object plus edits), `update_objects` and `set_style` (revision-checked edits; each answers with what changed on the page and the rule that did it), `find`, `inspect` (layout tree and problems), `capture` (pictures: crops, full page, widths, dark, hover; max 8 per call), `check_spacing`, `arrange`, `delete_objects` (to the trash), `comments` (your sent comments; resolve and wait in the same tool), `report_skill`.
-
-An object stuck in a loop is stopped after 5 s without an answer and marked "not responding"; the others keep running. It runs again when its code changes or when you double-click it.
-
-With `/prototype` or `/variant`-style skills, ask for variants "as a round on the canvas": each variant becomes one object in one round.
-
-## Layout
-
+```sh
+npm --prefix "$HOME/canvas-studio" run --silent canvas '--' init --yes   # creates .canvas/, kept out of git
+npm --prefix "$HOME/canvas-studio" run --silent canvas '--' doctor       # no ✗ lines: "All good."
 ```
-apps/canvas        The canvas page (React + the canvas engine)
-apps/server        Local server: object store, REST, WebSocket events, MCP
-apps/desktop       Electron shell: window, object renderer, offscreen pictures
-packages/runtime   The stub injected into every object page (messages, picking, hang pings)
-packages/geometry  Camera, wheel and level-of-detail math (kept)
-packages/ui        Design-system components and tokens (kept)
-legacy/            The old Figma-style editor, server and packages (not built)
-docs/legacy/       The old plan, research and reviews
-```
+
+Restart Claude Code in that repo and ask for something, such as "five variants of a pricing card
+on the canvas". The app starts by itself when Claude first uses the canvas. To see it, run
+`canvas open` (below) or `npm start` from `~/canvas-studio`.
+
+## The canvas command
+
+From a checkout, `canvas <command>` is
+`npm --prefix "$HOME/canvas-studio" run --silent canvas '--' <command>`, run from the folder it should
+act on. Keep the quotes around `'--'`: PowerShell drops a bare `--`, and npm then swallows flags
+such as `--yes`. In bash the quotes change nothing. The packaged app installs a real `canvas` command instead.
+
+| Command | What it does |
+| --- | --- |
+| `connect [claude]` | Connect Claude Code: MCP server and hooks. `--dry-run` shows the changes, `--plugin` installs it as a Claude Code plugin instead |
+| `disconnect` | Undo `connect` |
+| `init [dir]` | Give a repo a canvas (`.canvas/`). `--share` puts designs and comments in git for a team, `--undo` takes it out, `--from <folder>` moves an old canvas in |
+| `open [dir]` | `init`, then open the repo's canvas window |
+| `trust [dir]` | Let the repo's own code run in its canvas: Tailwind config and plugins, its dev server for live screens. `--off` goes back to safe mode |
+| `status` | Whether the app runs, what's connected, whether this folder has a canvas |
+| `doctor` | Check everything and say how to fix what's wrong |
+| `path add\|remove` | Put `canvas` on the Windows PATH (the installer's option) |
+| `update [on\|off]` | Automatic updates for the packaged app |
+| `mcp`, `hook` | Run by Claude Code itself, not by you |
+
+## When something's wrong
+
+Run `canvas doctor` in the repo. Every problem comes with the fix on its `→` line.
+
+- **Claude can't see the canvas tools.** Restart Claude Code: a session loads MCP servers and hooks
+  when it starts.
+- **The app won't start, or the canvas is blank.** Run `npm run setup` in `~/canvas-studio`: it
+  downloads Electron and builds the canvas page. Do it again after each `git pull`.
+- **Port 4317 is taken.** An older Canvas Studio window is still running. Close it.
+- **Remove everything.** `canvas disconnect`, `canvas init --undo` in each repo, then delete
+  `~/canvas-studio` and `~/.canvas-studio`.
+
+## Working on Canvas Studio
+
+[AGENTS.md](AGENTS.md) has the commands, rules and folder map for changing this repo, and
+[DESIGN.md](DESIGN.md) the design system every piece of UI follows.
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | The app with hot reload, on this repo's own canvas |
+| `npm start` | Build, then open the app |
+| `npm run dev:chrome` | The canvas in Chrome instead of Electron |
+| `npm test` | Unit and integration tests (Vitest) |
+| `npm run e2e` | End-to-end acceptance run against a temporary canvas on port 4332 |
+| `npm run typecheck` | Type-check every package |
+| `npm run lint` / `npm run format` | Biome |
+| `npm run desktop:build` | Package the Windows installer into `apps/desktop/build/` |
+
+Third-party code and its licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
